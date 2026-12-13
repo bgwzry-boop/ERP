@@ -77,7 +77,10 @@ try {
   await confirm.click(); await expect(panel.getByRole("status")).toContainText("2 个包裹已保存");
   assert.equal(writes.length, 3); assert.equal(new Set(writes.map(item => item.key)).size, 1);
   assert.deepEqual(writes[0].body, writes[1].body); assert.deepEqual(writes[1].body, writes[2].body);
-  assert.deepEqual(writes[0].body.packages, [{ packedQty: 6, orderLineId: "OL-CUSTOM" }, { packedQty: 6, orderLineId: "OL-CUSTOM" }]);
+  assert.deepEqual(writes[0].body.packages, [
+    { packedQty: 6, orderLineId: "OL-CUSTOM", confirmed: true },
+    { packedQty: 6, orderLineId: "OL-CUSTOM", confirmed: true },
+  ]);
   assert.equal(await page.evaluate(() => window.saved), 1);
   mode = "reject";
   await panel.getByRole("button", { name: "刷新本明细", exact: true }).click(); await fill(); await prepare.click(); await confirm.click();
