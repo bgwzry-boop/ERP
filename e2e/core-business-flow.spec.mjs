@@ -470,19 +470,25 @@ test("订单确认到收款凭证形成可追溯闭环", async ({ page, request 
   const paymentDialog = page.getByRole("dialog", { name: "登记本期累计实收", exact: true });
   await expect(paymentDialog).toBeVisible();
   expect(Number(createdLine.amount)).toBeGreaterThan(0);
-  // Payment amount is the maintained cumulative received value. Updating 20 to
-  // 50 must leave the statement at 50, never silently add another 50.
+  // The first receipt must be exact: a short receipt settles the period with
+  // rounding and an overpayment cannot be overwritten before reconciliation.
+  // A later-discovered second transfer updates the cumulative receipt, while
+  // retaining the explicit overpayment workflow for the excess.
   const statementBeforePayment = (await apiGet(request, "/statements/customers?page=1&pageSize=200")).items
     .find(item => item.customerId === "C001");
   expect(statementBeforePayment?.statementId).toBeTruthy();
-  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill("20");
+  const initialPayment = Number(statementBeforePayment.currentReceivable);
+  expect(initialPayment).toBeGreaterThan(0);
+  const updatedPayment = (Math.round(initialPayment * 100) + 3000) / 100;
+  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill(String(initialPayment));
   await paymentDialog.getByRole("checkbox", { name: "付款截图/附件", exact: true }).uncheck();
   await paymentDialog.getByRole("button", { name: "确认提交", exact: true }).click();
-  await waitForApiDetail(request, `/statements/${encodeURIComponent(statementBeforePayment.statementId)}`, detail => Number(detail.received) === 20);
+  const firstReceipt = await waitForApiDetail(request, `/statements/${encodeURIComponent(statementBeforePayment.statementId)}`, detail => Number(detail.received) === initialPayment);
+  expect(firstReceipt.status).toBe("收款待确认");
   await page.getByRole("button", { name: "登记实收", exact: true }).click();
   await expect(paymentDialog).toBeVisible();
-  await expect(paymentDialog.getByLabel("本期累计实收金额", { exact: true })).toHaveValue("20");
-  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill("50");
+  await expect(paymentDialog.getByLabel("本期累计实收金额", { exact: true })).toHaveValue(String(initialPayment));
+  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill(String(updatedPayment));
   await paymentDialog.locator('input[type="file"]').setInputFiles({
     name: "e2e-payment-proof.png",
     mimeType: "image/png",
@@ -505,10 +511,11 @@ test("订单确认到收款凭证形成可追溯闭环", async ({ page, request 
   expect(paymentProof).toBeTruthy();
   const linkedPayments = statementDetail.payments.filter(payment => payment.attachmentIds.includes(paymentProof.attachmentId));
   expect(linkedPayments).toHaveLength(1);
-  expect(Number(linkedPayments[0].amount)).toBe(50);
+  expect(Number(linkedPayments[0].amount)).toBe(updatedPayment);
   expect(linkedPayments[0].statementId).toBe(customerStatement.statementId);
   expect(linkedPayments[0].customerId).toBe("C001");
-  expect(Number(statementDetail.received)).toBe(50);
+  expect(Number(statementDetail.received)).toBe(updatedPayment);
+  expect(statementDetail.status).toBe("多收待处理");
 
   const proofRow = page.locator(".payment-proof-row").filter({ hasText: "e2e-payment-proof.png" });
   const auditUrl = `**/api/attachments/${paymentProof.attachmentId}/access-logs*`;
