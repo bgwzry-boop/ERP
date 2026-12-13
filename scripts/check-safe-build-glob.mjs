@@ -21,10 +21,11 @@ for (const project of roots) {
     assert.equal(await digest(resolve(entry, "..", file)), await digest(resolve(root, "build-tools/safe-glob", file)), `${project}: stale local adapter`);
   }
   const engine = createRequire(entry)("minimatch/package.json");
-  assert.equal(engine.version, "11.0.9");
+  assert.equal(engine.version, "11.0.13");
   assert.equal(from("vite/package.json").version, "8.3.8");
   assert.throws(() => from.resolve("rollup"), { code: "MODULE_NOT_FOUND" }, "Old Rollup embeds a second vulnerable regex compiler");
 }
+assert.equal(require("cross-spawn/package.json").version, "7.1.2");
 
 const fixture = JSON.parse(await readFile(new URL("../build-tools/safe-glob/compatibility.json", import.meta.url)));
 let index = 0;

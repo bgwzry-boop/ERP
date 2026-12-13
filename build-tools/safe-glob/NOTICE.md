@@ -2,7 +2,7 @@
 
 This is **not** Picomatch with a fabricated fixed version. The implementation
 and package identity are `@bagwin/build-glob`, and matching is delegated to
-`Minimatch 11.0.9.match()` / `@isaacs/nonrecursive-glob-match` rather than to a
+`Minimatch 11.0.13.match()` / `@isaacs/nonrecursive-glob-match` rather than to a
 glob-derived JavaScript regular expression. Never call the removed/unsupported
 regex-producing APIs as a fallback.
 
