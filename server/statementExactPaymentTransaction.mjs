@@ -79,7 +79,12 @@ export function buildExactPaymentQuery({ statement, body, operatorId, record, op
         AND payment_method IN ('wechat','alipay') AND (evidence_attachment_ids ? ${s(body.paymentAttachmentId)} OR evidence_attachment_id=${s(body.paymentAttachmentId)}))
       AND EXISTS (SELECT 1 FROM locked_confirmation WHERE statement_id=${s(statement.id)} AND send_record_id=${s(e.sendRecordId)}
         AND content=${s(e.confirmationContent)} AND attachment_ids_json ? ${s(body.customerAttachmentId)})
-      AND EXISTS (SELECT 1 FROM locked_send WHERE statement_id=${s(statement.id)})
+      AND EXISTS (
+        SELECT 1 FROM locked_statement bill CROSS JOIN locked_send sent CROSS JOIN locked_confirmation reply
+        WHERE sent.statement_id=bill.id AND reply.send_record_id=sent.id
+          AND (bill.corrected_after_send_at IS NULL OR
+            (sent.sent_at >= bill.corrected_after_send_at AND reply.confirmed_at >= sent.sent_at))
+      )
       AND (SELECT count(*) FROM locked_payment_attachment)=1 AND (SELECT count(*) FROM locked_customer_attachment)=1,
       'ERP_STATEMENT_EXACT_PAYMENT_CONFLICT') AS ok
   ), updated_statement AS (

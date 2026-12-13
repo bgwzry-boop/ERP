@@ -1,3 +1,4 @@
+import { AUTO_QUANTITY_TOLERANCE_RATE } from "../shared/quantityTolerance.js";
 import { noteDocumentTypes, productionLineStages, shippedNoteStatuses, stockPreparationAction, voidNoteStatuses } from "../shared/fulfillmentNoteReadiness.js";
 import { orderTypeAliasesFor, REPLENISHMENT_FULFILLMENT } from "../shared/orderRouting.js";
 import { invalidPackageStatuses } from "../shared/packageContents.js";
@@ -96,6 +97,24 @@ export function fulfillmentNoteReadinessSql(printRecord, fulfillment, parameters
           AND ${correctedStockPackagesCurrent})
         OR (
           f.actual_qty > 0 AND (${printedQuantityMatches}) AND f.actual_qty = ${parameters.nullableInteger(fulfillment.actualQty)}
+          AND (l.order_type = ANY(${parameters.textArray(stockTypes)}) OR l.qty_basis='incoming_rolls' OR (
+            f.status <> '数量差异待处理'
+            AND NOT EXISTS (SELECT 1 FROM fulfillment_exceptions e WHERE e.fulfillment_id=f.id
+              AND e.exception_type='quantity_mismatch' AND e.status NOT IN ('已解决','已作废'))
+            AND ((
+              f.expected_qty > 0 AND abs(f.actual_qty::bigint-f.expected_qty)<=floor(f.expected_qty*${AUTO_QUANTITY_TOLERANCE_RATE})
+              AND NOT EXISTS (SELECT 1 FROM fulfillment_quantity_variance_resolutions r WHERE r.fulfillment_id=f.id)
+            ) OR EXISTS (
+              SELECT 1 FROM fulfillment_quantity_variance_resolutions r JOIN business_decision_records d ON d.id=r.business_decision_id
+              WHERE r.fulfillment_id=f.id AND r.expected_qty=f.expected_qty AND r.actual_qty=f.actual_qty
+                AND (r.resolution_result='按实际数量出库' OR (r.resolution_result='赠送数量' AND r.actual_qty>=r.expected_qty))
+                AND d.business_type='fulfillment'
+                AND d.business_id=f.id AND d.decision_scope='fulfillment_quantity_variance' AND d.status='active'
+                AND NOT EXISTS (SELECT 1 FROM fulfillment_quantity_variance_resolutions newer
+                  WHERE newer.fulfillment_id=f.id AND (newer.created_at,newer.id)>(r.created_at,r.id))
+              FOR SHARE OF r,d
+            ))
+          ))
           AND EXISTS (
             SELECT 1 FROM LATERAL (
               SELECT CASE WHEN count(*) FILTER (WHERE sibling.actual_qty IS NULL OR sibling.actual_qty<=0)=0

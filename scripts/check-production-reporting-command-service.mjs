@@ -302,6 +302,7 @@ const completedBody = {
   productionTaskId: "PT-1",
   inventoryItemId: "INV-1",
   qualifiedQty: 40,
+  additionalQualifiedQty: 20,
   machineCount: 8888,
   packages: [{ createdBy: "U-SPOOFED" }],
   operatorId: "U-SPOOFED",

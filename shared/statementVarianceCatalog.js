@@ -13,5 +13,15 @@ export function resolveStatementVarianceHandling(value,legacyReason) {
   return statementVarianceOptions.find(row=>row.label===legacy) ?? null;
 }
 export function statementVarianceLabel(value) {
-  return statementVarianceOptions.find(row=>row.value===value||row.label===value)?.label || String(value || '处理结果未记录');
+  return statementFundsOptions.concat(statementVarianceOptions).find(row=>row.value===value||row.label===value)?.label || String(value || '处理结果未记录');
 }
+
+// Keep excess receipts separate from shortage decisions. The server chooses
+// the amount from the locked ledger, never from a UI-supplied variance.
+export const overpaymentOptions = Object.freeze([
+  Object.freeze({ value: "overpayment_credit", label: "转客户余额" }),
+  Object.freeze({ value: "overpayment_refund", label: "登记已退款" }),
+  Object.freeze({ value: "overpayment_offset", label: "冲抵其他账单" }),
+]);
+export const applyCreditOption = Object.freeze({ value: "apply_credit", label: "使用客户余额" });
+export const statementFundsOptions = Object.freeze([...overpaymentOptions, applyCreditOption]);

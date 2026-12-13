@@ -2,6 +2,8 @@ import { isStockOrderType, REPLENISHMENT_FULFILLMENT } from "../../shared/orderR
 import { makeFulfillment, makeOrderLine } from "./officeRecordFactories.js";
 import { enrichDraftRow } from "../lib/orderDraftProjection.js";
 import {
+  draftPrintProduct,
+  isCustomPrintDraft,
   findCustomerByName,
   findStockForDraft,
   getDraftBlockingRows,
@@ -69,7 +71,7 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
       orderNo,
       lineNo: String(index + 1).padStart(2, "0"),
       customerId: row.customerId || findCustomerByName(customers, row.customer)?.id || "C001",
-      product: row.product,
+      product: isCustomPrintDraft(row) ? draftPrintProduct(row) : row.product,
       size: row.size,
       color: row.color,
       handle: row.handle,
@@ -87,7 +89,8 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
       printColor: row.printColor === "非印刷" ? "" : row.printColor,
       artworkStatus: row.artworkStatus,
       artworkAttachment: row.artworkAttachment,
-      note: getDraftNote(row),
+      // Goods labels and public documents use this field. Keep private text out.
+      note: getDraftNote({ ...row, note: row.customerNote ?? row.note }),
       handleColor: getOptionalColor(row.handleColor),
       qtyBasis: row.qtyBasis,
       incomingRollCount: row.incomingRollCount,

@@ -43,7 +43,7 @@ export function getTrustedWorkerMachine(workspace, permissionContext) {
   return String(value ?? "").trim();
 }
 
-const operationalOrderFields = ["id", "orderLineId", "orderId", "orderNo", "lineNo", "shortNo", "customerId", "customerName", "productName", "product", "size", "bagColor", "color", "handleType", "handle", "handleColor", "style", "printFlag", "print", "printColor", "printSide", "qty", "originalQty", "orderType", "lineStatus", "status", "fulfillmentMethod", "fulfillment", "latestNeededAt", "latest", "remark", "notes", "revision", "finishedGoodsPhoto", "requirements"];
+const operationalOrderFields = ["id", "orderLineId", "orderId", "orderNo", "lineNo", "shortNo", "customerId", "customerName", "productName", "product", "size", "bagColor", "color", "handleType", "handle", "handleColor", "style", "printFlag", "print", "printColor", "printSide", "qty", "originalQty", "orderType", "qtyBasis", "incomingRollCount", "lineStatus", "status", "fulfillmentMethod", "fulfillment", "latestNeededAt", "latest", "remark", "notes", "revision", "finishedGoodsPhoto", "requirements"];
 const operationalProductionFields = ["productionTaskId", "orderLineId", "productionTask", "finishedGoodsPhoto", "reports", "latestReport", "exceptions", "latestException", "dailyProgress"];
 const operationalPackingFields = ["packingTaskId", "orderLineId", "packingTask", "packages", "packageCount", "inventoryDeducted"];
 function pick(value, fields) {

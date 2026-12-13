@@ -95,6 +95,7 @@ const allowedRoutes = [
   "/api/raw-material-inbounds/RMI-1/issue-to-machine",
   "/api/raw-material-inbounds/RMI-1/issue_to_machine",
   "/api/raw-material-inbounds/RMI-1/exception",
+  "/api/raw-material-inbounds/RMI-1/resolve-exception",
   "/api/raw-material-supplier-statement-reviews",
   "/api/raw-material-supplier-statement-reviews/RMSSR-1/confirm-review",
   "/api/raw-material-supplier-statement-reviews/RMSSR-1/confirm-statement",

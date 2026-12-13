@@ -1849,6 +1849,8 @@ try {
   }
   const productionReportBody = {
     orderLineId: "ORD-0629-003-01",
+    previousQualifiedQty: 420,
+    additionalQualifiedQty: 580,
     qualifiedQty: 1000,
     exceptionQty: 0,
     machineCount: 1888,
@@ -1966,9 +1968,9 @@ try {
       actualPackedQty: 1000,
       packageCount: 3,
       packages: [
-        { packedQty: 334, createdBy: "U-SPOOFED" },
-        { packedQty: 333, createdBy: "U-SPOOFED" },
-        { packedQty: 333, createdBy: "U-SPOOFED" },
+        { packedQty: 334, confirmed: true, createdBy: "U-SPOOFED" },
+        { packedQty: 333, confirmed: true, createdBy: "U-SPOOFED" },
+        { packedQty: 333, confirmed: true, createdBy: "U-SPOOFED" },
       ],
       labelsPrinted: false,
       operatorId: "U-SPOOFED",

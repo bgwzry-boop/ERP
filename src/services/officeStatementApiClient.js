@@ -398,7 +398,14 @@ export async function handleOfficeStatementVariance(input, options = {}) {
         handlingResult: handlingResult || mapStatementVarianceHandlingResult(reason),
         reason,
         customerConfirmed: reason === "未收差额转欠款",
-        attachmentIds: [],
+        attachmentIds: handlingResult === "overpayment_refund" ? input.attachmentIds ?? [] : [],
+        ...(handlingResult === "overpayment_refund" ? { refundMethod: input.refundMethod } : {}),
+        ...(handlingResult === "overpayment_offset" ? {
+          targetStatementId: input.targetStatementId, targetRevision: input.targetRevision,
+        } : {}),
+        ...(handlingResult === "apply_credit" ? {
+          creditId: input.creditId, expectedCreditRemaining: input.expectedCreditRemaining,
+        } : {}),
         operatorId,
       },
     });

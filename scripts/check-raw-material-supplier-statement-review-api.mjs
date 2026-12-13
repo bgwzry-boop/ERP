@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createApiServer } from "../server/apiServer.mjs";
-import { initialRawMaterialSupplierStatementReviews } from "../src/data/fixtures.js";
+import { initialRawMaterialSupplierStatementReviews, initialRawMaterialInbounds } from "../src/data/fixtures.js";
 import {
   buildListReviewsPayloadQuery,
   buildListReviewsPayloadSql,
@@ -63,6 +63,7 @@ async function checkRepository() {
 
   const repository = createLocalRawMaterialSupplierStatementReviewRepository({ storageRoot: repositoryStorageRoot });
   const workspace = repository.loadState();
+  workspace.rawMaterialInbounds = initialRawMaterialInbounds;
   const created = repository.createReviewDraft({
     workspace,
     statementResult: buildStatementResult({ fileName: "baihou-2026-07.xlsx" }),
@@ -247,7 +248,7 @@ async function checkSupplierReturnReconciliation() {
   const storageRoot = join(checkStorageRoot, "supplier-return-reconciliation");
   const repository = createLocalRawMaterialSupplierStatementReviewRepository({ storageRoot });
   const workspace = repository.loadState();
-  workspace.rawMaterialInbounds = [buildReviewedSupplierReturn()];
+  workspace.rawMaterialInbounds = [...initialRawMaterialInbounds, buildReviewedSupplierReturn()];
 
   const added = repository.createReviewDraft({
     workspace,
@@ -370,7 +371,7 @@ async function checkSupplierReturnReconciliation() {
   });
   assert.equal(outsidePeriod.review.adjustments.some((item) => item.sourceReturnInboundId), false, "a July return must not enter an August payable draft");
 
-  workspace.rawMaterialInbounds = [buildReviewedSupplierReturn({
+  workspace.rawMaterialInbounds = [{ ...initialRawMaterialInbounds.find(row => row.id === "RMI-0704-002"), supplierName: "振恒" }, buildReviewedSupplierReturn({
     id: "RMI-RETURN-RENYI-001",
     supplierName: "人意无纺布销售单",
     deliveryNoteNo: "RY-RET-20260715-001",
@@ -487,7 +488,7 @@ async function checkPostgresRepositoryBoundary() {
     query: { keyword: "O'Brien", supplierName: "白侯无纺布", status: "待人工复核", reviewStatus: "draft" },
   }).values, ["待人工复核", "draft", "白侯无纺布", "%O'Brien%"]);
 
-  const workspace = { rawMaterialSupplierStatementReviews: [] };
+  const workspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: initialRawMaterialInbounds };
   const created = await repository.createReviewDraft({
     workspace,
     statementResult: matchingStatementResult("pg.xlsx"),
@@ -746,7 +747,7 @@ function matchingStatementResult(fileName) {
   return {
     ...result,
     summary: { ...result.summary, matchedRowCount: result.rows.length, candidateRowCount: 0 },
-    rows: result.rows.map((row) => ({ ...row, matchingStatus: "matched" })),
+    rows: result.rows.map((row) => ({ ...row, documentNo: "BH-240704-015", matchingStatus: "matched" })),
   };
 }
 

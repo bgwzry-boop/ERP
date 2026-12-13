@@ -1,3 +1,5 @@
+import { statementFundsView } from "./statementFundsService.mjs";
+import { statementReplyIsCurrent, statementSendIsCurrent } from "../../shared/statementCorrectionEvidence.js";
 import { isVoidedStatement } from "../../shared/statementPaymentPolicy.js";
 import { verifyStatementOutput } from "./statementOutputAccountingService.mjs";
 import { createStatementPreviewProjectionService } from './statementPreviewProjectionService.mjs';
@@ -24,7 +26,7 @@ export function buildStatementDetail(workspace, item, { includeAttachments = fal
     attachmentIds: rows(row.attachmentIds).map(text).filter(Boolean),
   }));
   const varianceRecords = rows(workspace.varianceRecords).filter(belongs).map(row => ({
-    ...pick(row, ['statementId', 'paymentRecordId', 'handlingResult', 'reason', 'status', 'attachmentId', 'operatorId', 'createdAt']),
+    ...pick(row, ['statementId', 'paymentRecordId', 'fundsMovement', 'handlingResult', 'reason', 'status', 'attachmentId', 'operatorId', 'createdAt']),
     varianceRecordId: text(row.varianceRecordId ?? row.id),
     amount: row.amount ?? row.varianceAmount ?? null,
   }));
@@ -64,7 +66,7 @@ export function buildStatementDetail(workspace, item, { includeAttachments = fal
   const operationLogs = rows(workspace.operationLogs).filter(row => targetIds.get(row.targetType)?.has(text(row.targetId)))
     .map(row => ({ ...pick(row, ['id', 'targetType', 'targetId', 'action', 'reason', 'operatorId', 'occurredAt', 'createdAt']), operationLogId: text(row.operationLogId ?? row.id) }));
   const latestSend = sendRecords[0];
-  const latestConfirmation = confirmationRecords[0];
+  const latestConfirmation = confirmationRecords.find(row => statementReplyIsCurrent(item, row, sendRecords));
   const paymentAttachmentIds = safeIds(payments.flatMap(row => row.attachmentIds), 'payment_screenshot');
   const customerConfirmationAttachmentIds = safeIds(confirmationRecords.flatMap(row => row.attachmentIds), 'statement_customer_confirmation');
   const receiptLabels = { pending: '待回执', delivered: '已送达', read: '客户已读', confirmed: '客户已确认', no_response: '未回复' };
@@ -78,12 +80,12 @@ export function buildStatementDetail(workspace, item, { includeAttachments = fal
   }, annualYear) : null;
   const presentedVariance = presentedStatementVariance(item);
   const statement = {
-    ...item, roundingAmount, annualReceiptSummary, ...getStatementFinancialSummary({ ...item, roundingAmount }, workspace.customers), statementId,
+    ...item, ...statementFundsView(workspace, item), roundingAmount, annualReceiptSummary, ...getStatementFinancialSummary({ ...item, roundingAmount }, workspace.customers), statementId,
     ...(presentedVariance !== null ? { variance: presentedVariance, varianceAmount: presentedVariance } : {}),
     customerName: text(item.customerName || findCustomer(workspace, customerId)?.name),
     sent: Boolean(latestSend), sendRecordId: latestSend?.sendRecordId || '',
     // 负责人 2026-11-12：发给客户以后又作废重打改过的，要重新发一次。
-    needsResendAfterCorrection: Boolean(item.correctedAfterSendAt) && !(latestSend?.sentAt && Date.parse(latestSend.sentAt) >= Date.parse(item.correctedAfterSendAt)),
+    needsResendAfterCorrection: !statementSendIsCurrent(item, latestSend),
     sendRecordRevision: latestSend?.revision ?? null,
     sentAt: latestSend?.sentAt || '', sendChannel: latestSend?.channel || '', sendRecipient: latestSend?.sentTo || '',
     sendOperator: latestSend?.sentBy || '', sendReceiptStatus: latestSend ? receiptLabels[latestSend.receiptStatus] || '待回执' : '',

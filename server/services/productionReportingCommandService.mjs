@@ -35,12 +35,21 @@ export function createProductionReportingCommandService({
       if (body.productionTaskId && body.productionTaskId !== productionTaskId) {
         return businessError(422, "VALIDATION_ERROR", "productionTaskId in path and body must match");
       }
+      if (body.idempotencyKey) {
+        const replay = await workspace.productionPackingTransactionRepository.findDailyProgressIdempotentReplay?.({
+          idempotencyKey: body.idempotencyKey, idempotencyPayload: { ...body, productionTaskId, operatorId },
+        });
+        if (replay) return dailyProgressResponse(replay);
+      }
       if (isProductionTaskCompletedStatus(beforeTask.taskStatus ?? beforeTask.status)) {
         return businessError(
           409,
           "PRODUCTION_TASK_ALREADY_COMPLETED",
           "Completed production tasks cannot record daily progress.",
         );
+      }
+      if ((beforeTask.taskStatus ?? beforeTask.status) === "待完工确认") {
+        return businessError(409, "PRODUCTION_COMPLETION_PENDING", "已达到计划数量，请核对累计和新增数量后提交完工。");
       }
       if (isProductionTaskExceptionPaused(beforeTask.taskStatus ?? beforeTask.status)) {
         return businessError(409, "PRODUCTION_TASK_EXCEPTION_PAUSED", "Paused production tasks require an explicit follow-up decision before daily progress.");
@@ -159,29 +168,7 @@ export function createProductionReportingCommandService({
         idempotencyKey: body.idempotencyKey,
         idempotencyPayload: { ...body, productionTaskId, operatorId },
       });
-      const savedEvidence = transaction.workshopReport.evidence ?? {};
-
-      return success({
-        productionTaskId,
-        reportId: transaction.workshopReport.reportId,
-        orderLineId,
-        status: transaction.productionTask.taskStatus,
-        taskStatus: transaction.productionTask.taskStatus,
-        plannedQty: Number(savedEvidence.plannedQty ?? plannedQty),
-        progressDate: savedEvidence.progressDate ?? reportDate,
-        dailyQualifiedQty: transaction.workshopReport.qualifiedQty,
-        previousQualifiedQty: Number(savedEvidence.previousQualifiedQty ?? previousQualifiedQty),
-        cumulativeQualifiedQty: Number(savedEvidence.cumulativeQualifiedQty ?? cumulativeQualifiedQty),
-        remainingQty: Number(savedEvidence.remainingQty ?? remainingQty),
-        carryOver: savedEvidence.carryOver ?? remainingQty > 0,
-        nextWorkDate: savedEvidence.nextWorkDate ?? nextWorkDate,
-        machineCount: transaction.workshopReport.machineCount ?? null,
-        machineCountAffectsInventory: false,
-        inventoryCreated: false,
-        reservationCreated: false,
-        packingTaskCreated: false,
-        operationLogId: transaction.operationLogId,
-      });
+      return dailyProgressResponse(transaction);
     },
 
     async recordProductionException({ workspace, productionTaskId, body = {}, operatorId }) {
@@ -540,6 +527,22 @@ export function createProductionReportingCommandService({
       if (!Number.isSafeInteger(qualifiedQty) || qualifiedQty <= 0) {
         return businessError(422, "VALIDATION_ERROR", "qualifiedQty must be greater than 0.");
       }
+      const previousQualifiedQty = sumProductionDailyProgressQty(workspace, { productionTaskId, orderLineId });
+      if (body.previousQualifiedQty !== undefined && body.previousQualifiedQty !== previousQualifiedQty) {
+        return businessError(409, "PRODUCTION_PROGRESS_CHANGED", "已报累计数量已变动，请刷新后重新核对完工数。");
+      }
+      const additionalQualifiedQty = body.additionalQualifiedQty ?? (previousQualifiedQty > 0 ? 0 : qualifiedQty);
+      if (!Number.isSafeInteger(additionalQualifiedQty) || additionalQualifiedQty < 0 ||
+        !Number.isSafeInteger(previousQualifiedQty + additionalQualifiedQty)) {
+        return businessError(422, "PRODUCTION_ADDITIONAL_QUANTITY_INVALID", "本次新增合格数必须为非负整数。");
+      }
+      const quantityCorrectionReason = typeof body.quantityCorrectionReason === "string" ? body.quantityCorrectionReason.trim() : "";
+      const correctionQty = qualifiedQty - previousQualifiedQty - additionalQualifiedQty;
+      if (correctionQty && !quantityCorrectionReason) {
+        return businessError(422, "PRODUCTION_QUANTITY_CORRECTION_REQUIRED",
+          `已报累计 ${previousQualifiedQty} 个、本次新增 ${additionalQualifiedQty} 个，完工数与合计不同，请填写校正原因。`);
+      }
+      const quantityEvidence = { previousQualifiedQty, additionalQualifiedQty, correctionQty, quantityCorrectionReason };
       if (!cleanText(beforeTask.machineId)) return businessError(409, "PRODUCTION_MACHINE_ASSIGNMENT_REQUIRED", "任务尚未排定机台，不能确认工序完成。");
       if (beforeTask.taskType === "丝印" && !externalPrint) {
         const machineCount = Number(body.machineCount);
@@ -594,6 +597,7 @@ export function createProductionReportingCommandService({
           createdAt: completedAt,
           remark: body.remark ?? "",
           evidence: {
+            ...quantityEvidence,
             calculatedExceptionQty,
             reportedExceptionQty: exceptionQty,
             exceptionQtyOverridden: exceptionQty !== calculatedExceptionQty,
@@ -708,6 +712,8 @@ export function createProductionReportingCommandService({
         remark: body.remark ?? "",
         evidence: {
           ...(body.evidence ?? {}),
+          ...quantityEvidence,
+          reportKind: "completion",
           machineCountLabel: machineCount === undefined ? "" : "机器计数/动作次数，非合格成品数量",
         },
         createdAt: completedAt,
@@ -940,6 +946,32 @@ function buildProductionMachineCapacityBaseline({
     createdBy: operatorId,
     createdAt: completedAt,
   };
+}
+
+function dailyProgressResponse(transaction) {
+  const { productionTask, workshopReport } = transaction;
+  const evidence = workshopReport.evidence ?? {};
+  return success({
+    productionTaskId: workshopReport.productionTaskId,
+    reportId: workshopReport.reportId,
+    orderLineId: workshopReport.orderLineId,
+    status: productionTask.taskStatus,
+    taskStatus: productionTask.taskStatus,
+    plannedQty: Number(evidence.plannedQty),
+    progressDate: evidence.progressDate,
+    dailyQualifiedQty: workshopReport.qualifiedQty,
+    previousQualifiedQty: Number(evidence.previousQualifiedQty),
+    cumulativeQualifiedQty: Number(evidence.cumulativeQualifiedQty),
+    remainingQty: Number(evidence.remainingQty),
+    carryOver: evidence.carryOver,
+    nextWorkDate: evidence.nextWorkDate,
+    machineCount: workshopReport.machineCount ?? null,
+    machineCountAffectsInventory: false,
+    inventoryCreated: false,
+    reservationCreated: false,
+    packingTaskCreated: false,
+    operationLogId: transaction.operationLogId,
+  });
 }
 
 function sumProductionDailyProgressQty(workspace, input = {}) {

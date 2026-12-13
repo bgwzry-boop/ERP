@@ -731,12 +731,18 @@ workspace.attachments = [
   { ...payrollEvidenceAttachment, attachmentId: "ATT-PAYROLL-NO-EMPLOYEE", metadata: {} },
   { ...payrollEvidenceAttachment, attachmentId: "ATT-PAYROLL-NO-CONTENT", hasContent: false },
 ];
+const readAdjustmentValues = () => {
+  const { performanceAward, leaveDeduction, otherDeduction } = workspace.payrollLines.find(line =>
+    line.payrollRunId === draft.payrollRun.id && line.employeeId === "ERP-0001");
+  return { performanceAward, leaveDeduction, otherDeduction };
+};
 const adjustmentAttempt = (evidenceAttachmentIds) => service.updatePayrollLineAdjustment({
   workspace,
   payrollRunId: draft.payrollRun.id,
   employeeId: "ERP-0001",
   operatorId: "U-FINANCE-A",
   body: {
+    expectedValues: readAdjustmentValues(),
     performanceAward: 300,
     leaveDeduction: 50,
     otherDeduction: 25,
@@ -799,6 +805,7 @@ const lossAdjusted = await service.updatePayrollLineAdjustment({
   employeeId: "ERP-0001",
   operatorId: "U-FINANCE-A",
   body: {
+    expectedValues: readAdjustmentValues(),
     performanceAward: -60,
     leaveDeduction: 50,
     otherDeduction: 25,

@@ -25,8 +25,9 @@ export function createFulfillmentReadProjectionService() {
     listFulfillments({ workspace = {}, searchParams } = {}) {
       const filters = readFilters(searchParams);
       const preparationLogs = indexStockPreparationLogs(workspace.operationLogs);
+      const corrections = indexQuantityCorrections(workspace.operationLogs);
       const projected = list(workspace.fulfillments).map((item, index) => ({
-        item: projectFulfillment(workspace, item, preparationLogs),
+        item: projectFulfillment(workspace, item, preparationLogs, corrections),
         index,
       }));
       const metrics = buildMetrics(projected.map(({ item }) => item));
@@ -62,7 +63,18 @@ export function getFulfillmentMethodLabel(value) {
   return methodLabelByValue.get(normalized) ?? "待确认";
 }
 
-function projectFulfillment(workspace, value, preparationLogs) {
+function indexQuantityCorrections(logs) {
+  const corrections = new Map();
+  for (const log of list(logs)) {
+    if (log.targetType !== "fulfillment" || log.action !== "correct_fulfillment_note"
+      || !Number.isSafeInteger(log.after?.stockShortfallQty)) continue;
+    const previous = corrections.get(log.targetId);
+    if (!previous || log.after.fulfillmentRevision > previous.fulfillmentRevision) corrections.set(log.targetId, log.after);
+  }
+  return corrections;
+}
+
+function projectFulfillment(workspace, value, preparationLogs, corrections = indexQuantityCorrections(workspace.operationLogs)) {
   const item = record(value);
   const fulfillmentId = cleanText(item.id ?? item.fulfillmentId ?? item.fulfillment_id);
   const orderLineId = cleanText(item.lineId ?? item.orderLineId ?? item.order_line_id);
@@ -227,6 +239,8 @@ function projectFulfillment(workspace, value, preparationLogs) {
       item.paperOutboundDocumentVersion ?? item.paper_outbound_document_version ?? paperOutboundDocument?.documentVersion ?? paperOutboundDocument?.document_version,
     ),
     physicalOutboundAt,
+    lastCorrectionStockShortfallQty: corrections.get(fulfillmentId)?.stockShortfallQty ?? 0,
+    receiverName: cleanText(item.receiverName ?? item.receiver_name),
     stockDeductedAt: cleanText(item.stockDeductedAt ?? item.stock_deducted_at),
     stockDeductionNote: cleanText(item.stockDeductionNote ?? item.stock_deduction_note),
     physicalExecutorEmployeeId: cleanText(item.physicalExecutorEmployeeId ?? item.physical_executor_employee_id),

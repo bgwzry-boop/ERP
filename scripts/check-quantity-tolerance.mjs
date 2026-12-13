@@ -1,5 +1,11 @@
 // P2-05 多做少做：生产出来的单子差 1% 以内自动处理（少了按实际，多了按下单、多出赠送）。
 import assert from "node:assert/strict";
+import { createApiSharedServiceRegistry } from "../server/apiSharedServiceRegistry.mjs";
+import { createLocalProductionPackingTransactionRepository } from "../server/productionPackingTransactionRepository.mjs";
+import { createLocalFulfillmentActionTransactionRepository } from "../server/fulfillmentActionTransactionRepository.mjs";
+import { createLocalBusinessDecisionEvidenceRepository } from "../server/businessDecisionEvidenceRepository.mjs";
+import { captureWarehouseInstruction } from "../server/services/warehouseInstructionQuantityService.mjs";
+import { fulfillmentNoteReadiness } from "../shared/fulfillmentNoteReadiness.js";
 import { autoQuantityDifference, autoQuantityToleranceFor, isProductionMadeOrderLine } from "../shared/quantityTolerance.js";
 import { resolveFulfillmentBillingQuantity } from "../server/services/fulfillmentBillingQuantityService.mjs";
 import { resolveFulfillmentPrintPricing } from "../server/services/fulfillmentPrintPricingService.mjs";
@@ -73,6 +79,70 @@ for (const [packedQty, expectAuto] of [[1010, true], [1020, false]]) {
   assert.equal(receipt.quantityDifferences.length, expectAuto ? 0 : 1, `${packedQty}`);
   assert.equal(Boolean(receipt.autoAcceptedDifferences?.length), expectAuto);
   assert.equal(ws.fulfillments[0].status, expectAuto ? "待打印标签" : "数量差异待处理", `${packedQty}`);
+}
+
+// A recount of a previously approved pack needs a fresh decision, even if
+// the replacement is within tolerance or restores the ordered quantity.
+const { fulfillmentActionCommandService: actions, packingCommandService: packing } = createApiSharedServiceRegistry();
+for (const [prior, actual, chargeable, free] of [[601, 995, 995, 0], [601, 1005, 1000, 5], [1100, 1000, 1000, 0]]) {
+  const ws = {
+    productionPackingTransactionRepository: createLocalProductionPackingTransactionRepository(),
+    fulfillmentActionTransactionRepository: createLocalFulfillmentActionTransactionRepository(),
+    businessDecisionEvidenceRepository: createLocalBusinessDecisionEvidenceRepository(),
+    users: [{ userId: "U", employeeId: "E" }], employees: [{ id: "E", name: "经手人", profileStatus: "active" }],
+    businessDecisionAuthorizations: [{ id: "AUTH", employeeId: "E", decisionScope: "fulfillment_quantity_variance",
+      activeFrom: "2020-01-01", status: "active" }],
+    customers: [{ id: "C", name: "客户" }],
+    orderLines: [{ id: "L", orderId: "O", customerId: "C", orderType: "custom_print", qty: 1000, amount: 400, status: "待打包" }],
+    fulfillments: [{ id: "F", orderLineId: "L", customerId: "C", method: "自提", expectedQty: 1000, status: "待打包", revision: 1 }],
+    packingTasks: [{ id: "P", orderLineId: "L", status: "待打包", revision: 1 }],
+    productionTasks: [{ id: "T", taskType: "制袋", orderLineId: "L", status: "已完成" }],
+    workshopReports: [{ productionTaskId: "T", orderLineId: "L", completedAt: "2026-01-01", processType: "制袋", qualifiedQty: 1000 }],
+    operationLogs: [], packages: [], todos: [], fulfillmentExceptions: [],
+  };
+  const cmd = { workspace: ws, fulfillmentId: "F", operatorId: "U" };
+  const approve = async (qty, key) => {
+    const approved = await actions.resolveFulfillmentQuantityVariance({ ...cmd,
+      actionPermissions: ["business_decision.act_directly", "fulfillment.quantity_variance.direct"],
+      body: { expectedRevision: ws.fulfillments[0].revision, resolutionResult: qty > 1000 ? "赠送数量" : "按实际数量出库",
+        directDecisionContent: "实物已核对 " + qty, idempotencyKey: key } });
+    assert.equal(approved.response?.quantityVarianceResolution.actualQty, qty, JSON.stringify(approved));
+  };
+  const ready = () => fulfillmentNoteReadiness(ws, ws.fulfillments[0], ws.orderLines[0]).ready;
+  const original = await packing.completePackingTask({ ...cmd, packingTaskId: "P", body: {
+    fulfillmentId: "F", actualPackedQty: prior, packageCount: 1, packages: [{ packedQty: prior, confirmed: true }],
+    remark: "逐包核对", idempotencyKey: "initial-pack" } });
+  assert.equal(original.response?.actualPackedQty, prior, JSON.stringify(original));
+  await approve(prior, "initial-approval");
+  assert.equal(ready(), true);
+  const correct = qty => replacePackageGroup({ ...cmd, body: {
+    snapshotToken: getPackageGroupContext(ws, { fulfillmentId: "F" }).snapshotToken, fulfillmentIds: ["F"],
+    physicalContentsConfirmed: true, reason: "清点更正", idempotencyKey: "recount-" + qty,
+    packages: [{ confirmed: true, items: [{ fulfillmentId: "F", orderLineId: "L", packedQty: qty }] }] } });
+  const changed = await correct(actual);
+  assert.equal(changed.quantityDifferences.length, 1);
+  assert.equal(changed.autoAcceptedDifferences, undefined);
+  assert.equal(ws.fulfillments[0].status, "数量差异待处理");
+  assert.equal(ws.fulfillmentExceptions.filter(e => e.status === "待办公室处理" && e.actualQty === actual).length, 1);
+  assert.equal(ws.todos.filter(t => t.type === "数量差异待处理" && !t.handled).length, 1);
+  assert.equal(ready(), false);
+  assert.throws(() => resolveFulfillmentBillingQuantity({ workspace: ws, fulfillment: ws.fulfillments[0], actualQty: actual }),
+    { code: "PACKING_QUANTITY_REVIEW_REQUIRED" });
+  await approve(actual, "second-approval");
+  assert.equal(ws.fulfillmentQuantityVarianceResolutions.length, 2);
+  assert.equal(ready(), true);
+  const latest = ws.fulfillments[0];
+  assert.equal(captureWarehouseInstruction(ws, latest).instructionQty, actual);
+  assert.deepEqual(resolveFulfillmentBillingQuantity({ workspace: ws, fulfillment: latest, actualQty: actual }),
+    { deliveredQty: actual, chargeableQty: chargeable, freeQty: free });
+  const { pricing } = resolveFulfillmentPrintPricing({ workspace: ws, orderLine: ws.orderLines[0], fulfillment: latest });
+  assert.deepEqual([pricing.deliveredQty, pricing.chargeableQty, pricing.freeQty], [actual, chargeable, free]);
+  const unchanged = await replacePackageGroup({ ...cmd, body: {
+    snapshotToken: getPackageGroupContext(ws, { fulfillmentId: "F" }).snapshotToken, fulfillmentIds: ["F"],
+    physicalContentsConfirmed: true, reason: "同数量更正分包", idempotencyKey: "same-quantity",
+    packages: [500, actual - 500].map(packedQty => ({ confirmed: true, items: [{ fulfillmentId: "F", orderLineId: "L", packedQty }] })) } });
+  assert.equal(unchanged.quantityDifferences.length, 0);
+  assert.equal(ready(), true);
 }
 
 console.log("quantity tolerance ok");

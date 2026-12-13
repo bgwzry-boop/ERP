@@ -154,7 +154,13 @@ export function createPostgresOrderConfirmationTransactionRepository(options = {
         ],
         query,
       });
-      const saved = normalizeOrderConfirmationTransactionResult(await idempotentTransactionJson(idempotencyRequest));
+      let saved;
+      try {
+        saved = normalizeOrderConfirmationTransactionResult(await idempotentTransactionJson(idempotencyRequest));
+      } catch (error) {
+        if (error.message !== "ERP_ORDER_ARTWORK_INVALID" && error.code !== "ERP_ORDER_ARTWORK_INVALID") throw error;
+        throw Object.assign(new Error("印刷稿件已失效，请重新核对。"), { code: "ORDER_ARTWORK_INVALID", statusCode: 409 });
+      }
       if (!saved.orderDraft || !saved.order || saved.orders.length === 0 || saved.orderLines.length === 0) {
         throw new Error("PostgreSQL order confirmation transaction returned an invalid result");
       }
@@ -233,6 +239,10 @@ function buildConfirmOrderTransactionText(input, parameters) {
   const orders = normalizeOriginalOrders(input.orders ?? [input.order]);
   const order = orders[0] ?? null;
   const orderLines = normalizeOrderLines(input.orderLines ?? [], order?.orderId);
+  const officeArtwork = orderLines.filter(line => line.instructions.artworkAttachment?.attachmentId).map(line => ({
+    id: line.instructions.artworkAttachment.attachmentId,
+    owner: `${orderDraft.id}:${line.instructions.draftLineId}`,
+  }));
   const productionTasks = normalizeProductionTasks(input.productionTasks ?? [], orderLines);
   const priceSnapshots = normalizePriceSnapshots([...(input.priceSnapshots ?? []), ...(input.officePriceQuote?.relatedRevisions ?? []).map(row => row.nextPrice)], orderLines);
   const publishedPriceSource = input.publishedPriceSource ?? input.officePriceQuote?.baseSource;
@@ -287,6 +297,19 @@ ${buildOfficePricingConfirmationCtes(input.officePriceQuote, parameters, orderLi
 miniapp_source_write_guard AS MATERIALIZED (
   SELECT erp_require(${buildMiniappConfirmationSourceGuard(input.miniappPriceSource, { draftId: orderDraft.id, customerId: orderDraft.customerId }, parameters)}, 'ERP_MINIAPP_CONFIRMATION_SOURCE_CONFLICT') AS ok
 ),
+office_artwork_write_guard AS MATERIALIZED (
+  SELECT erp_require(${officeArtwork.length ? `(
+    SELECT count(*) FROM (
+      SELECT a.id FROM attachments a
+      JOIN attachment_links link ON link.attachment_id = a.id
+      JOIN jsonb_to_recordset(${parameters.json(officeArtwork)}) AS expected(id text, owner text)
+        ON a.id = expected.id AND link.owner_id = expected.owner
+      WHERE link.owner_type = 'order_draft_line' AND link.purpose = 'print_artwork'
+        AND a.purpose = 'print_artwork' AND a.status = 'uploaded' AND a.has_content
+      ORDER BY a.id FOR SHARE OF a, link
+    ) AS locked_artwork
+  ) = ${parameters.integer(officeArtwork.length)}` : "true"}, 'ERP_ORDER_ARTWORK_INVALID') AS ok
+),
 miniapp_artwork_write_guard AS MATERIALIZED (
   SELECT erp_require(
     NOT EXISTS (
@@ -316,11 +339,12 @@ updated_order_draft AS (
       updated_at = now()
   FROM order_draft_write_guard AS guard
   CROSS JOIN miniapp_artwork_write_guard AS artwork_guard
+  CROSS JOIN office_artwork_write_guard AS office_artwork_guard
   CROSS JOIN miniapp_source_write_guard AS source_guard
   CROSS JOIN published_price_write_guard AS price_guard
   CROSS JOIN office_pricing_write_guard AS office_price_guard
   WHERE draft.id = ${parameters.text(orderDraft.id)}
-    AND guard.ok AND artwork_guard.ok AND source_guard.ok AND price_guard.ok AND office_price_guard.ok
+    AND guard.ok AND artwork_guard.ok AND office_artwork_guard.ok AND source_guard.ok AND price_guard.ok AND office_price_guard.ok
   RETURNING draft.id, ${orderDraftJsonExpression("draft")} AS result
 ),
 deleted_order_draft_lines AS (
@@ -605,7 +629,8 @@ function normalizeOrderLine(line, fallbackOrderId = "") {
     amount: toFiniteNumber(line.amount ?? 0),
     ...(line.splitFromOrderLineId || line.split_from_order_line_id ? { splitFromOrderLineId: String(line.splitFromOrderLineId ?? line.split_from_order_line_id).trim() } : {}),
     inventory: String(line.inventory ?? "").trim(),
-    note: String(line.note ?? "").trim(),
+    note: String(line.instructions?.customerNote ?? line.note ?? "").trim(),
+    instructions: normalizeObject(line.instructions),
   };
 }
 
@@ -800,6 +825,11 @@ function applyOrderConfirmationWorkspaceMutation({
     ...orderLines.map(toWorkspaceOrderLine),
     ...(workspace.orderLines ?? []).filter((item) => !orderLines.some((line) => line.orderLineId === item.id)),
   ];
+  // Keep internal details separate from order lines used by public projections.
+  workspace.orderLineInstructions ??= {};
+  for (const line of orderLines) {
+    if (line.instructions?.draftLineId) workspace.orderLineInstructions[line.orderLineId] = line.instructions;
+  }
   workspace.productionTasks = [
     ...productionTasks.map(toWorkspaceProductionTask),
     ...(workspace.productionTasks ?? []).filter(
@@ -865,6 +895,7 @@ function toWorkspaceOrderLine(line) {
     style: line.style,
     print: line.printFlag ? "是" : "否",
     qty: line.originalQty,
+    ...(line.qtyBasis === "incoming_rolls" ? { qtyBasis: line.qtyBasis, incomingRollCount: line.incomingRollCount } : {}),
     ...(line.splitFromOrderLineId ? { splitFromOrderLineId: line.splitFromOrderLineId } : {}),
     orderType: line.orderType,
     status: line.lineStatus,
@@ -926,6 +957,7 @@ function toWorkspaceFulfillment(record) {
     id: record.fulfillmentId,
     method: record.method,
     customerId: record.customerId,
+    customerSnapshot: record.customerSnapshot,
     lineId: record.orderLineId,
     goods: record.goods,
     qty: record.expectedQty,
@@ -1175,6 +1207,7 @@ function buildInsertOrderLinesSql(orderLines, parameters) {
     ${parameters.text(line.lineStatus)},
     ${parameters.textArray(line.exceptionTags)},
     ${parameters.nullableText(line.splitFromOrderLineId)},
+    ${parameters.json(line.instructions)},
     ${parameters.nullableText(line.createdBy)},
     ${parameters.timestamp(line.createdAt)},
     now()
@@ -1204,6 +1237,7 @@ function buildInsertOrderLinesSql(orderLines, parameters) {
   line_status,
   exception_tags,
   split_from_order_line_id,
+  instructions_json,
   created_by,
   created_at,
   updated_at
@@ -1819,6 +1853,7 @@ function orderLineJsonExpression(alias) {
     'qtyBasis', ${alias}.qty_basis,
     'incomingRollCount', ${alias}.incoming_roll_count,
     'splitFromOrderLineId', ${alias}.split_from_order_line_id,
+    'instructions', ${alias}.instructions_json,
     'latestNeededAt', ${alias}.latest_needed_at,
     'fulfillmentMethod', ${alias}.fulfillment_method,
     'lineStatus', ${alias}.line_status,

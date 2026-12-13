@@ -127,6 +127,11 @@ export function isCustomPrintDraft(row) {
   return type === "custom_print" || (type === "custom_special" && row?.print === "是");
 }
 
+// Bracketed workshop messages carry the design in printContent, older orders in product.
+export function draftPrintProduct(row) {
+  return String(row.printContent ?? "").trim() || String(row.product ?? "").trim();
+}
+
 export function isArtworkReady(status) {
   return status === "已上传" || status === "已有稿件";
 }
@@ -146,7 +151,7 @@ export function getDraftMissingFields(row) {
   if (isReplenishmentRow(row) && !isStockOrderType(normalizeOrderType(row?.orderType))) missing.push("补库只能下通货");
 
   if (isCustomPrintDraft(row)) {
-    if (!row.product || row.product === "空白袋") missing.push("印刷内容/品名");
+    if (["", "空白袋", "待确认"].includes(draftPrintProduct(row))) missing.push("印刷内容/品名");
     if (!row.printColor || row.printColor === "待确认" || row.printColor === "非印刷") missing.push("印刷颜色");
     if (!row.printSide || row.printSide === "待确认" || row.printSide === "非印刷") missing.push("印刷面");
     if (!isArtworkReady(row.artworkStatus)) missing.push("印刷图/稿件");
@@ -446,6 +451,7 @@ export function getOrderExceptionState(row) {
 export function getOrderFinanceState(row, statements, customers) {
   const statement = getStatementForLine(statements, row.id);
   const customer = findCustomer(customers, row.customerId);
+  if (statement?.status === "多收待处理") return "多收待处理";
   if (row.status.includes("收款") || statement?.status.includes("收款")) return "收款待确认";
   if (statement?.variance > 0 || statement?.status.includes("差额") || statement?.status.includes("欠款") || customer.debt > 0) return "差额/欠款";
   if (row.status.includes("对账") || statement?.status.includes("待生成") || statement?.status.includes("待发送")) return "待对账";
@@ -513,6 +519,7 @@ export function getStatementBucket(statement, customers) {
   if (isVoidedStatement(statement)) return "已作废";
   const blockingAmount = getStatementBlockingAmount(statement, customers);
   if ((statement.status.includes("已核销") || statement.status.includes("已结清")) && blockingAmount <= 0) return "已结清";
+  if (statement.status === "多收待处理") return "欠款/差额";
   if (statement.status.includes("收款")) return "收款待确认";
   if (statement.status.includes("差额") || statement.status.includes("欠款") || statement.status.includes("少付") || blockingAmount > 0) return "欠款/差额";
   if (statement.status.includes("待生成") || statement.status.includes("待发送") || statement.status.includes("已发送")) return "本期待对账";

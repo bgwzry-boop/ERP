@@ -23,6 +23,8 @@ const ORDER_TYPE_ALIASES = new Map([
   ["特殊尺寸印刷", "custom_special"],
   ["external_print", "external_print"],
   ["外加工印刷", "external_print"],
+  ["外加工", "external_print"],
+  ["同行加工印刷", "external_print"],
 ]);
 
 export function normalizeOrderType(value) {

@@ -1,3 +1,4 @@
+import { payrollAttendanceChanged } from "./services/payrollAttendanceBasis.mjs";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 import { createPostgresParameterBinder } from "./postgresSqlParameters.mjs";
 import { createPostgresTransactionExecutor } from "./postgresTransactionExecutor.mjs";
@@ -25,7 +26,16 @@ export function createLocalAttendancePayrollRepository() {
       return applyImportToWorkspace(input);
     },
     saveDayReview(input = {}) {
-      return applyDayReviewToWorkspace(input);
+      const { workspace, review } = input;
+      const prior = workspace.attendanceDayReviews?.find(item =>
+        item.employeeId === review.employeeId && item.workDate === review.workDate);
+      const priorReviews = [...(prior?.priorReviews ?? [])];
+      if (prior) {
+        const snapshot = structuredClone(prior);
+        delete snapshot.priorReviews;
+        priorReviews.push(snapshot);
+      }
+      return applyDayReviewToWorkspace({ workspace, review: { ...review, priorReviews } });
     },
     savePolicyVersion(input = {}) {
       return applyPolicyToWorkspace(input);
@@ -37,6 +47,11 @@ export function createLocalAttendancePayrollRepository() {
       return transitionLocalPayrollRun(input);
     },
     savePayrollLineAdjustment(input = {}) {
+      const current = input.workspace?.payrollLines?.find(line => line.id === input.payrollLine?.id);
+      const run = input.workspace?.payrollRuns?.find(item => item.id === current?.payrollRunId);
+      if (!current || run?.status !== "draft" || ["performanceAward", "leaveDeduction", "otherDeduction"].some(
+        key => money(current[key]) !== input.adjustment?.previousValues?.[key],
+      )) throw payrollRunConflict("工资明细已变化，请重新核对三项金额。", "PAYROLL_LINE_ADJUSTMENT_CONFLICT");
       return applyPayrollLineAdjustmentToWorkspace(input);
     },
     recordPayrollExport(input = {}) {
@@ -68,6 +83,15 @@ export function createPostgresAttendancePayrollRepository(options = {}) {
     databaseUrl,
     postgresClient,
   });
+  // Acquire the same month lock before taking the statement snapshot for imports,
+  // re-reviews, draft creation and all three approval steps. Import ranges can span months.
+  function writeMonthly(query, months) {
+    const resourceLocks = [...new Set(months.filter(Boolean))].sort().map(month => "payroll-run:" + month);
+    if (options.transactionJson || !postgresClient?.transactionJson) {
+      return transactionJson(query.text, query.values, { resourceLocks });
+    }
+    return postgresClient.transactionJson(query.text, query.values, { resourceLocks });
+  }
   return Object.freeze({
     kind: "postgres",
     async loadState() {
@@ -75,14 +99,15 @@ export function createPostgresAttendancePayrollRepository(options = {}) {
     },
     async importPunches(input = {}) {
       const query = buildImportPunchesQuery(input);
-      const result = normalizeImportResult(await transactionJson(query.text, query.values));
+      const months = (input.punches ?? []).map(row => row.localWorkDate?.slice(0, 7));
+      const result = normalizeImportResult(await writeMonthly(query, months));
       applyImportedResultToWorkspace(input.workspace, result);
       return result;
     },
     async saveDayReview(input = {}) {
       const query = buildSaveDayReviewQuery(input.review);
-      const result = normalizeDayReview(await transactionJson(query.text, query.values));
-      if (!result) throw new Error("Attendance day review persistence returned no record.");
+      const result = normalizeDayReview((await writeMonthly(query, [input.review.workDate.slice(0, 7)])) ?? {});
+      if (!result) throw payrollRunConflict("打卡记录已变化，请刷新后重新核对。", "ATTENDANCE_PUNCHES_CHANGED");
       applyDayReviewToWorkspace({ workspace: input.workspace, review: result });
       return { review: result };
     },
@@ -97,12 +122,15 @@ export function createPostgresAttendancePayrollRepository(options = {}) {
       const query = buildCreatePayrollRunQuery(input);
       let persisted;
       try {
-        persisted = await transactionJson(query.text, query.values);
+        persisted = await writeMonthly(query, [input.payrollRun.payrollMonth]);
       } catch (error) {
         if (isPayrollRevisionUniqueConflict(error)) {
           throw payrollRunConflict("工资草稿版本已由其他操作生成，请刷新后重试。", "PAYROLL_DRAFT_REVISION_CONFLICT");
         }
         throw error;
+      }
+      if (persisted?.attendanceChanged) {
+        throw payrollRunConflict("考勤记录已变化，请重新核对后再生成草稿。", "PAYROLL_ATTENDANCE_CHANGED");
       }
       const result = normalizePayrollRunResult(persisted);
       if (!result.payrollRun) throw payrollRunConflict("工资草稿版本已由其他操作生成，请刷新后重试。", "PAYROLL_DRAFT_REVISION_CONFLICT");
@@ -117,8 +145,10 @@ export function createPostgresAttendancePayrollRepository(options = {}) {
       const query = buildTransitionPayrollRunQuery(input);
       let result;
       try {
-        result = normalizePayrollRunResult(await transactionJson(query.text, query.values));
+        result = normalizePayrollRunResult(await writeMonthly(query, [input.payrollRun.payrollMonth]));
       } catch (error) {
+        if (error?.constraint === "payroll_current_revision") throw supersededPayrollRun();
+        if (error?.constraint === "payroll_attendance_basis") throw changedPayrollAttendance();
         if (error?.code === "23505" && error.constraint === "payroll_paid_month_guards_pkey") {
           throw payrollMonthAlreadyPaid();
         }
@@ -215,6 +245,7 @@ SELECT json_build_object(
       'id', id, 'employeeId', employee_id, 'workDate', work_date::TEXT,
       'status', status, 'explanation', explanation,
       'adjustedWorkMinutes', adjusted_work_minutes,
+      'reviewedPunchIds', reviewed_punch_ids_json, 'priorReviews', prior_reviews_json,
       'evidenceAttachmentIds', evidence_attachment_ids_json,
       'reviewedBy', COALESCE(reviewed_by, ''), 'reviewedAt', COALESCE(reviewed_at::TEXT, ''),
       'createdAt', created_at::TEXT, 'updatedAt', updated_at::TEXT
@@ -364,18 +395,32 @@ export function buildSaveDayReviewQuery(value = {}) {
   const review = normalizeDayReview(value);
   if (!review) throw new Error("Attendance day review is required.");
   const parameters = createPostgresParameterBinder();
+  const punchIds = review.reviewedPunchIds === null ? "NULL::jsonb" : parameters.json(review.reviewedPunchIds);
   return {
     text: `INSERT INTO attendance_day_reviews (
       id, employee_id, work_date, status, explanation, adjusted_work_minutes,
-      evidence_attachment_ids_json, reviewed_by, reviewed_at, created_at, updated_at
-    ) VALUES (
+      evidence_attachment_ids_json, reviewed_by, reviewed_at, created_at, updated_at, reviewed_punch_ids_json
+    ) SELECT
       ${parameters.text(review.id)}, ${parameters.text(review.employeeId)},
       ${parameters.text(review.workDate)}::date, ${parameters.text(review.status)},
       ${parameters.text(review.explanation)}, ${parameters.nullableInteger(review.adjustedWorkMinutes)},
       ${parameters.json(review.evidenceAttachmentIds)}, ${parameters.nullableText(review.reviewedBy)},
       ${parameters.nullableTimestamp(review.reviewedAt)}, ${parameters.timestamp(review.createdAt)},
-      ${parameters.timestamp(review.updatedAt)}
-    ) ON CONFLICT (employee_id, work_date) DO UPDATE SET
+      ${parameters.timestamp(review.updatedAt)}, ${punchIds}
+    WHERE ${punchIds} IS NULL OR ${punchIds} = (
+      SELECT COALESCE(jsonb_agg(id ORDER BY id COLLATE "C"), '[]'::jsonb) FROM attendance_punches
+      WHERE employee_id = ${parameters.text(review.employeeId)} AND local_work_date = ${parameters.text(review.workDate)}::date
+    )
+    ON CONFLICT (employee_id, work_date) DO UPDATE SET
+      prior_reviews_json = attendance_day_reviews.prior_reviews_json || jsonb_build_array(jsonb_build_object(
+        'id', attendance_day_reviews.id, 'employeeId', attendance_day_reviews.employee_id,
+        'workDate', attendance_day_reviews.work_date, 'status', attendance_day_reviews.status,
+        'explanation', attendance_day_reviews.explanation, 'adjustedWorkMinutes', attendance_day_reviews.adjusted_work_minutes,
+        'reviewedPunchIds', attendance_day_reviews.reviewed_punch_ids_json,
+        'evidenceAttachmentIds', attendance_day_reviews.evidence_attachment_ids_json,
+        'reviewedBy', attendance_day_reviews.reviewed_by, 'reviewedAt', attendance_day_reviews.reviewed_at
+      )),
+      reviewed_punch_ids_json = EXCLUDED.reviewed_punch_ids_json,
       status = EXCLUDED.status, explanation = EXCLUDED.explanation,
       adjusted_work_minutes = EXCLUDED.adjusted_work_minutes,
       evidence_attachment_ids_json = EXCLUDED.evidence_attachment_ids_json,
@@ -384,6 +429,7 @@ export function buildSaveDayReviewQuery(value = {}) {
     RETURNING json_build_object(
       'id', id, 'employeeId', employee_id, 'workDate', work_date::TEXT,
       'status', status, 'explanation', explanation, 'adjustedWorkMinutes', adjusted_work_minutes,
+      'reviewedPunchIds', reviewed_punch_ids_json, 'priorReviews', prior_reviews_json,
       'evidenceAttachmentIds', evidence_attachment_ids_json, 'reviewedBy', COALESCE(reviewed_by, ''),
       'reviewedAt', COALESCE(reviewed_at::TEXT, ''), 'createdAt', created_at::TEXT,
       'updatedAt', updated_at::TEXT
@@ -436,6 +482,23 @@ export function buildCreatePayrollRunQuery(input = {}) {
     throw new Error("Payroll run revision does not follow the expected latest revision.");
   }
   const parameters = createPostgresParameterBinder();
+  // A different worker may have imported a late punch or corrected review after
+  // this workspace was hydrated. Compare on the insertion snapshot as well.
+  let attendanceCheck = "TRUE";
+  if (input.expectedAttendance) {
+    const staff = parameters.textArray(payrollLines.map(line => line.employeeId));
+    const start = parameters.text(payrollRun.payrollMonth + "-01") + "::date";
+    attendanceCheck = `(
+      SELECT COALESCE(jsonb_agg(id ORDER BY id COLLATE "C"), '[]'::jsonb)
+      FROM attendance_punches WHERE employee_id = ANY(${staff})
+        AND local_work_date >= ${start} AND local_work_date < ${start} + INTERVAL '1 month'
+    ) = ${parameters.json(input.expectedAttendance.punches)} AND (
+      SELECT COALESCE(jsonb_object_agg(id, jsonb_build_array(status, adjusted_work_minutes,
+        jsonb_array_length(prior_reviews_json))), '{}'::jsonb)
+      FROM attendance_day_reviews WHERE employee_id = ANY(${staff})
+        AND work_date >= ${start} AND work_date < ${start} + INTERVAL '1 month'
+    ) = ${parameters.json(input.expectedAttendance.reviews)}`;
+  }
   const lineRows = payrollLines.map((line) => `(
     ${parameters.text(line.id)}, ${parameters.text(payrollRun.id)}, ${parameters.text(line.employeeId)},
     ${parameters.integer(line.attendanceWorkMinutes)}, ${parameters.number(line.baseWage)},
@@ -451,6 +514,7 @@ export function buildCreatePayrollRunQuery(input = {}) {
 WITH payroll_month_lock AS MATERIALIZED (
   SELECT pg_advisory_xact_lock(hashtextextended(${parameters.text(`payroll-run:${payrollRun.payrollMonth}`)}::text, 0))
 ),
+attendance_basis AS MATERIALIZED (SELECT ${attendanceCheck} AS matches),
 inserted_run AS (
 INSERT INTO payroll_runs (
   id, payroll_month, policy_version_id, status, revision, generated_by, generated_at,
@@ -466,7 +530,7 @@ INSERT INTO payroll_runs (
   ${parameters.nullableTimestamp(payrollRun.paidAt)}, ${parameters.text(payrollRun.paymentReference)},
   ${parameters.timestamp(payrollRun.createdAt)}, ${parameters.timestamp(payrollRun.updatedAt)}
 FROM payroll_month_lock
-WHERE COALESCE((
+WHERE (SELECT matches FROM attendance_basis) AND COALESCE((
   SELECT MAX(revision) FROM payroll_runs WHERE payroll_month = ${parameters.text(payrollRun.payrollMonth)}
 ), 0) = ${parameters.integer(expectedLatestRevision)}
 RETURNING *
@@ -488,6 +552,7 @@ CROSS JOIN inserted_run
 RETURNING payroll_lines.*
 )
 SELECT json_build_object(
+  'attendanceChanged', (SELECT NOT matches FROM attendance_basis),
   'payrollRun', (SELECT json_build_object(
     'id', id, 'payrollMonth', payroll_month, 'policyVersionId', COALESCE(policy_version_id, ''),
     'status', status, 'revision', revision, 'generatedBy', COALESCE(generated_by, ''),
@@ -534,6 +599,8 @@ UPDATE payroll_runs SET
   updated_at = ${parameters.timestamp(payrollRun.updatedAt)}
 WHERE id = ${parameters.text(payrollRun.id)}
   AND status = ${parameters.text(expectedStatus)}
+  AND revision = ${parameters.integer(payrollRun.revision)}
+  AND payroll_month = ${parameters.text(payrollRun.payrollMonth)}
 RETURNING *
 )
 ${payrollRunResultSql("updated_run", payrollRun.id, parameters)}
@@ -611,6 +678,7 @@ WHERE id = ${parameters.text(payrollLine.id)}
     SELECT 1 FROM payroll_runs
     WHERE payroll_runs.id = payroll_lines.payroll_run_id
       AND payroll_runs.status = 'draft'
+    FOR UPDATE
   )
 RETURNING *
 )
@@ -803,6 +871,10 @@ function transitionLocalPayrollRun(input = {}) {
     run.id !== safeRun.id && run.payrollMonth === safeRun.payrollMonth && run.status === "paid")) {
     throw payrollMonthAlreadyPaid();
   }
+  if (current.revision !== safeRun.revision || (input.workspace.payrollRuns ?? []).some(
+    run => run.payrollMonth === safeRun.payrollMonth && Number(run.revision) > safeRun.revision,
+  )) throw supersededPayrollRun();
+  if (payrollAttendanceChanged(input.workspace, current)) throw changedPayrollAttendance();
   return applyPayrollRunToWorkspace({
     workspace: input.workspace,
     payrollRun: safeRun,
@@ -840,6 +912,14 @@ function payrollRunConflict(message, code) {
   error.statusCode = 409;
   error.code = code;
   return error;
+}
+
+function changedPayrollAttendance() {
+  return payrollRunConflict("本批工资生成后，打卡或复核记录已变化。请重新核对考勤并生成新版工资草稿。", "PAYROLL_ATTENDANCE_CHANGED");
+}
+
+function supersededPayrollRun() {
+  return payrollRunConflict("该月已有新工资版本，请重新读取并核对最新批次。", "PAYROLL_RUN_SUPERSEDED");
 }
 
 function payrollMonthAlreadyPaid() {
@@ -1016,6 +1096,8 @@ function normalizeDayReview(value = {}) {
     workDate,
     status: cleanText(value.status) || "pending",
     explanation: cleanText(value.explanation),
+    reviewedPunchIds: Array.isArray(value.reviewedPunchIds) ? [...value.reviewedPunchIds].sort() : null,
+    priorReviews: Array.isArray(value.priorReviews) ? value.priorReviews : [],
     adjustedWorkMinutes:
       value.adjustedWorkMinutes === null || value.adjustedWorkMinutes === undefined
         ? null

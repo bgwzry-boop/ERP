@@ -36,6 +36,7 @@ export function mapLocalStatementCustomerSummary(statement) {
 function mapLocalStatementStatus(status) {
   if (isVoidedStatement(status)) return "voided";
   const value = String(status ?? "");
+  if (value === "多收待处理") return "overpayment_pending";
   if (value.includes("欠款") || value.includes("差额")) return "debt_or_variance";
   if (value.includes("收款")) return "payment_pending";
   if (value.includes("结清") || value.includes("核销")) return "settled";
@@ -46,6 +47,7 @@ function mapStatementSummaryStatus(status) {
   const labels = {
     current_period: "待生成",
     debt_or_variance: "有欠款",
+    overpayment_pending: "多收待处理",
     payment_pending: "收款待确认",
     settled: "已结清",
     voided: "已作废",

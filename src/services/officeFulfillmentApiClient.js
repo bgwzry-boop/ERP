@@ -853,6 +853,7 @@ export async function correctOfficeFulfillmentNote(input, options = {}) {
     expectedRevision: Number(fulfillment.revision ?? 0),
     reason: cleanText(input.reason),
     ...(input.voidWhole === true ? { voidWhole: true } : {}),
+    ...(input.clearPickerName === true ? { clearPickerName: true } : {}),
     ...(cleanText(input.correctedQty) ? { correctedQty: Number(input.correctedQty) } : {}),
     ...(cleanText(input.correctedUnitPrice) ? { correctedUnitPrice: cleanText(input.correctedUnitPrice) } : {}),
     ...(input.address != null && cleanText(input.address) ? { address: cleanText(input.address) } : {}),

@@ -1,3 +1,4 @@
+import { matchesDeliveryPeriod, deliveryPeriodGuardSql } from "./services/customerStatementPeriod.mjs";
 import {
   createLocalNoteCorrectionMethods, createPostgresNoteCorrectionMethods, netDeductedFulfillmentQuantity,
   netDeductedFulfillmentQuantitySql, operationalPaperNetDeduction,
@@ -177,6 +178,9 @@ function commitLocalFulfillmentAction(input) {
   assertDriverResolutionInput(input);
   const stagedWorkspace = stageLocalFulfillmentWorkspace(workspace);
   assertLocalFulfillmentOperationalBounds(input);
+  if (input.statementCandidate?.periodEvidence && !matchesDeliveryPeriod(workspace, input.statementCandidate)) {
+    throw fulfillmentConflict(input.fulfillment.revision);
+  }
   assertLocalOutboundInventoryConservation(input);
   assertLocalPrintPricingSnapshot(input);
   const beforeDriverResolution = input.operationLog?.action === "resolve_driver_delivery_exception" ? (workspace.fulfillments ?? []).find(item=>(item.id ?? item.fulfillmentId)===(input.fulfillment.id ?? input.fulfillment.fulfillmentId)) : null;
@@ -321,7 +325,8 @@ export function createPostgresFulfillmentActionTransactionRepository(options = {
       resourceLocks: [
         `fulfillment:${fulfillmentId}`,
         ...((packageAnchorId((input.workspace?.fulfillments??[]).find(f=>(f.fulfillmentId??f.id)===fulfillmentId))||packageAnchorId(input.fulfillment)) ? [`packing-group:${packageAnchorId((input.workspace?.fulfillments??[]).find(f=>(f.fulfillmentId??f.id)===fulfillmentId))||packageAnchorId(input.fulfillment)}`] : []),
-        ...(input.finalDeliveryTimeEvidence ? [`carrier-billing-customer:${input.finalDeliveryTimeEvidence.customerId}`] : []),
+        ...((input.statementCandidate?.periodEvidence || input.finalDeliveryTimeEvidence)
+          ? [`carrier-billing-customer:${input.statementCandidate?.periodEvidence?.customerId ?? input.finalDeliveryTimeEvidence.customerId}`] : []),
         ...((input.printRecord || input.printJob || input.paperOutboundDocument) ? [`order-line:${input.fulfillment?.orderLineId ?? input.fulfillment?.lineId ?? ""}`] : []),
         ...(checksOutboundInventory(input) ? [`order-line:${input.fulfillment?.orderLineId ?? input.fulfillment?.lineId ?? ""}`] : []),
         ...((input.statementCandidate?.billingSnapshot ?? input.printBillingSnapshot) ? [`order-line:${(input.statementCandidate?.billingSnapshot ?? input.printBillingSnapshot).orderLineId}`] : []),
@@ -630,6 +635,7 @@ fulfillment_write_guard AS MATERIALIZED (
       AND (${fulfillmentOperationalBoundsSql(operationLog.action,fulfillment,parameters)})
       AND (${["print_fulfillment", "confirm_fulfillment_print_from_driver"].includes(operationLog.action) ? fulfillmentNoteReadinessSql(printRecord, fulfillment, parameters, operationLog.action, input.confirmingNoteJob ?? input.printJob) : "TRUE"})
       AND (${operationLog.action === "resolve_driver_delivery_exception" ? `${buildDriverExceptionTodoGuardSql(input,parameters)} AND EXISTS (SELECT 1 FROM locked_driver_exceptions WHERE id=${parameters.text(fulfillmentException?.exceptionId)} AND status=${parameters.text(input.driverExceptionBefore?.status)} AND status NOT IN ('已解决','已作废')) AND ${parameters.text(fulfillment.status)} = (SELECT CASE WHEN (SELECT count(*) FROM locked_driver_exceptions WHERE status NOT IN ('已解决','已作废'))>1 THEN '送货异常' WHEN loaded_at IS NOT NULL THEN '配送中' ELSE '待送货' END FROM locked_fulfillment) AND NOT EXISTS (SELECT 1 FROM operation_logs WHERE id=${parameters.text(operationLog.id)})` : 'TRUE'})
+      AND (${input.statementCandidate?.periodEvidence ? deliveryPeriodGuardSql(input.statementCandidate, parameters) : "TRUE"})
       AND (${buildFulfillmentBillingSnapshotGuard(input.statementCandidate?.billingSnapshot ?? input.printBillingSnapshot, parameters)}),
     'ERP_FULFILLMENT_CONCURRENCY_CONFLICT'
   ) AND erp_require(${buildCarrierHandoffTimeGuardSql(input, fulfillment, parameters)}, 'ERP_CARRIER_HANDOFF_TIME_CONFLICT')
@@ -2401,6 +2407,9 @@ function buildUpsertStatementSql(statement, statementLine, parameters) {
 )
 ON CONFLICT (id) DO UPDATE SET
   receivable_amount = statements.receivable_amount + EXCLUDED.receivable_amount,
+  variance_amount = CASE WHEN EXCLUDED.receivable_amount <> 0
+    THEN GREATEST(0, statements.receivable_amount + EXCLUDED.receivable_amount - statements.received_amount)
+    ELSE statements.variance_amount END,
   revision = statements.revision + CASE WHEN EXCLUDED.receivable_amount <> 0 THEN 1 ELSE 0 END,
   updated_at = CASE WHEN EXCLUDED.receivable_amount <> 0 THEN now() ELSE statements.updated_at END
 RETURNING id, ${statementJsonExpression("statements")} AS result`;

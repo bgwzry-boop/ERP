@@ -37,3 +37,15 @@ export function resolveTodoWorkspaceLink(todo, permissionContext) {
   };
   return { navId, label: `打开${item.label}列表`, reason: '', disabled: false };
 }
+
+// 日期、提醒是否已到期由服务端按工厂时区判定。
+export function todoMatchesView(todo, view) {
+  if (view === "全部") return true;
+  if (view === "未处理") return !todo.handled;
+  if (view === "已处理") return Boolean(todo.handled);
+  if (view === "今天要发") return !todo.handled && (todo.dueToday ?? String(todo.latest).includes("今天"));
+  if (view === "异常/提醒") return !todo.handled && todo.urgency === "异常";
+  if (view === "待打印") return !todo.handled && String(todo.type).includes("打印");
+  if (view === "稍后提醒") return !todo.handled && todo.activeSnooze === true;
+  return true;
+}

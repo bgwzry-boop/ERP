@@ -1,3 +1,4 @@
+import { previousPayrollPositions } from "./employeePayrollPosition.mjs";
 import { issueRuntimeUserTemporaryPassword } from "../authSeed.mjs";
 import { getWorkspaceSecurityPolicy } from "../apiSecurityPolicy.mjs";
 import {
@@ -65,7 +66,8 @@ export function createMasterDataEmployeeAccountCommandService(dependencies = {})
       );
     }
     const wageEffectiveFrom = normalizeOptionalIsoDate(
-      body.wageEffectiveFrom,
+      body.wageEffectiveFrom === undefined && payrollPositionKey === before.payrollPositionKey
+        ? before.wageEffectiveFrom : body.wageEffectiveFrom,
       "wageEffectiveFrom",
     );
     if (wageEffectiveFrom.error) return wageEffectiveFrom.error;
@@ -141,8 +143,15 @@ export function createMasterDataEmployeeAccountCommandService(dependencies = {})
     const attendanceMappingChanged =
       attendanceProvider !== cleanText(before.attendanceProvider) ||
       attendanceExternalId !== cleanText(before.attendanceExternalId);
+    let payrollPositionHistory;
+    try {
+      payrollPositionHistory = previousPayrollPositions(before, payrollPositionKey, wageEffectiveFrom.value);
+    } catch (error) {
+      return businessError(error.statusCode, error.code, error.message);
+    }
     const updatedEmployee = {
       ...before,
+      payrollPositionHistory,
       birthDate: birthDate.value,
       hireDate: hireDate.value,
       payrollPositionKey,

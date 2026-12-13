@@ -228,7 +228,8 @@ LEFT JOIN LATERAL (
     line.evidence_json || jsonb_build_object(
       'id', line.id,
       'draftLineId', line.id,
-      'customerId', COALESCE(draft.customer_id, ''),
+      -- The header represents the primary customer only. Keep unassigned lines unassigned.
+      'customerId', COALESCE(line.evidence_json->>'customerId', draft.customer_id, ''),
       'product', COALESCE(line.product_name, ''),
       'orderType', COALESCE(line.order_type, ''),
       'size', COALESCE(line.size, ''),

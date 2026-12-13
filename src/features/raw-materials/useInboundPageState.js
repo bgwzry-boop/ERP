@@ -605,10 +605,7 @@ export function useInboundPageState({
     const result = await submitInboundAction(onAction, activeInbound, "本单已贴齐/一键入库", options);
     if (!result?.id) return null;
     setMobileRecordSnapshot(result);
-    const rolls = result.rolls ?? [];
-    const mismatchCount = rolls.filter((roll) => roll.labelStatus === "标签或实物不符/待确认").length;
-    const availableCount = rolls.filter((roll) => roll.inventoryStatus === "可用").length;
-    setMobileStage(mismatchCount > 0 || availableCount !== rolls.length ? "receive-partial" : "receive-complete");
+    setMobileStage(resolveRawMaterialAttachStage(result) ?? "attach");
     scrollRawMaterialMobileToTop();
     return result;
   }

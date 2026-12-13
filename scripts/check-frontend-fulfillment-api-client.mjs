@@ -161,6 +161,8 @@ const mappedFulfillment = mapApiFulfillmentToLocal({
   plannedDepartureAt: "2026-07-12T08:30:00.000Z",
   dispatchAssignedAt: "2026-07-11T10:00:00.000Z",
   dispatchRemark: "上午第二站",
+  stockDeductedAt: "2026-07-12T08:00:00.000Z",
+  stockDeductionNote: "打单已扣库存 1500 个",
   paperOutboundStatus: "已交库房",
   paperOutboundDocument: {
     paperOutboundDocumentId: "POD-API-1",
@@ -172,6 +174,7 @@ const mappedFulfillment = mapApiFulfillmentToLocal({
   physicalExecutorEmployeeId: "ERP-0008",
   finalDeliveryStatus: "待最终交付",
 });
+assert(mappedFulfillment?.stockDeductedAt === "2026-07-12T08:00:00.000Z" && mappedFulfillment?.stockDeductionNote === "打单已扣库存 1500 个", "发货适配器必须保留打单扣库时间和说明");
 assert(mappedFulfillment?.id === "F-API-LIST-1", "fulfillment list did not map the API id");
 assert(mappedFulfillment?.customerId === "C001" && mappedFulfillment?.lineId === "ORD-API-01", "fulfillment list lost trace IDs");
 assert(mappedFulfillment?.method === "快递快运", "fulfillment list exposed the internal method value");

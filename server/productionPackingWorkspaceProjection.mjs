@@ -36,6 +36,9 @@ export function applyProductionPackingWorkspaceMutation(input) {
   for (const packageRecord of normalizePackages(input.packages ?? [])) {
     workspace.packages = upsertById(workspace.packages ?? [], toWorkspacePackage(packageRecord));
   }
+  if (input.fulfillmentException) {
+    workspace.fulfillmentExceptions = upsertById(workspace.fulfillmentExceptions ?? [], input.fulfillmentException);
+  }
   if (input.fulfillment) {
     workspace.fulfillments = upsertById(workspace.fulfillments ?? [], toWorkspaceFulfillment(input.fulfillment));
   }
@@ -106,6 +109,8 @@ function toWorkspaceFulfillment(record) {
     lineId: record.orderLineId,
     orderLineId: record.orderLineId,
     qty: record.expectedQty,
+    expectedQty: record.expectedQty,
+    ...(record.revision != null ? { revision: record.revision } : {}),
     actualQty: record.actualQty,
     status: record.status,
     confirmedBy: record.confirmedBy,

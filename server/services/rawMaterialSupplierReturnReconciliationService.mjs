@@ -1,13 +1,8 @@
 import { normalizeRawMaterialSourceRowIndex } from "../../shared/rawMaterialOcrSourcePosition.js";
 import { supplierDayInPeriod, supplierStatementDay, supplierStatementPeriod } from "../../shared/supplierStatementPeriod.js";
 
-const supplierAliasGroups = [
-  ["人意无纺布", "人意无纺布销售单", "振恒"],
-  ["宁晋县达翔塑料制品", "达翔塑料", "北陈", "北陈辅料", "河北北陈无纺布"],
-  ["宁晋县腾胜无纺布", "腾胜无纺布", "腾胜"],
-  ["河北宏尚无纺布", "宏尚无纺布", "白候", "白侯"],
-  ["新乐市鑫隆宏无纺布", "鑫隆宏无纺布", "鑫隆宏"],
-];
+import { suppliersAreEquivalent, normalizeSupplierName } from "../../shared/supplierStatementVerification.js";
+export { suppliersAreEquivalent, normalizedSupplierAliases } from "../../shared/supplierStatementVerification.js";
 
 export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, rawMaterialInbounds = [], options = {}) {
   const rows = (Array.isArray(statementResult.rows) ? statementResult.rows : []).map(normalizeStatementReturnDirection);
@@ -67,6 +62,16 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
     }
   }
 
+  for (const item of adjustments) {
+    if (item.adjustmentType !== "return_adjustment") continue;
+    if (!item.sourceReturnInboundId) {
+      item.calculationStatus = "return_unconfirmed";
+      item.requiresManualReview = true;
+    } else if (item.calculationStatus === "return_unconfirmed") {
+      item.calculationStatus = "matched";
+      item.requiresManualReview = false;
+    }
+  }
   const summary = rebuildStatementSummary(statementResult.summary, rows, adjustments, {
     linkedSupplierReturnCount: linkedSupplierReturnIds.length,
     erpReturnAdjustmentCount: addedSupplierReturnIds.length,
@@ -138,6 +143,7 @@ function scoreReturnMatch(candidate = {}, supplierReturn = {}) {
   if (candidateSupplier && !suppliersAreEquivalent(candidateSupplier, supplierReturn.supplierName)) return -Infinity;
   const exactSource = Boolean(inboundId && [cleanText(candidate.matchedInboundId), existingSourceId].includes(inboundId));
   const exactDocument = documentNo && cleanText(candidate.documentNo || candidate.sourceDocumentNo) === documentNo;
+  if (documentNo && cleanText(candidate.documentNo || candidate.sourceDocumentNo) && !exactDocument) return -Infinity;
   const candidateDate = supplierStatementDay(candidate.documentDate || candidate.sourceDocumentDate);
   const supplierReturnDate = supplierStatementDay(returnDate(supplierReturn));
   // Explicit identity remains authoritative. Fuzzy amounts/weights cannot
@@ -154,6 +160,7 @@ function scoreReturnMatch(candidate = {}, supplierReturn = {}) {
   }
   const candidateWeight = nullableNumber(candidate.totalWeightKg ?? candidate.rollWeightKg);
   const returnWeight = nullableNumber(supplierReturn.totalWeightKg);
+  if (candidateWeight && returnWeight && Math.abs(Math.abs(candidateWeight) - Math.abs(returnWeight)) > 0.1) return -Infinity;
   if (Number.isFinite(candidateWeight) && Number.isFinite(returnWeight) && Math.abs(Math.abs(candidateWeight) - Math.abs(returnWeight)) <= 0.1) {
     score += 25;
   }
@@ -279,30 +286,6 @@ function extractMonth(value) {
   const month = Number(match[2]);
   if (month < 1 || month > 12) return "";
   return `${match[1]}-${String(month).padStart(2, "0")}`;
-}
-
-export function suppliersAreEquivalent(left, right) {
-  const leftKey = normalizeSupplierName(left);
-  const rightKey = normalizeSupplierName(right);
-  if (!leftKey || !rightKey) return false;
-  if (leftKey === rightKey) return true;
-  return supplierAliasGroups.some((group) => {
-    const aliases = group.map(normalizeSupplierName);
-    return aliases.includes(leftKey) && aliases.includes(rightKey);
-  });
-}
-
-export function normalizedSupplierAliases(value) {
-  const key = normalizeSupplierName(value);
-  if (!key) return [];
-  const group = supplierAliasGroups.find((names) => names.map(normalizeSupplierName).includes(key));
-  return group ? [...new Set(group.map(normalizeSupplierName))] : [key];
-}
-
-function normalizeSupplierName(value) {
-  return cleanText(value)
-    .replace(/[\s·,，。()（）\-_/]/g, "")
-    .replace(/有限责任公司|股份有限公司|有限公司|销售单|销货单|送货单|退货单|无纺布/g, "");
 }
 
 function buildReturnDedupeKey(supplierReturn = {}) {

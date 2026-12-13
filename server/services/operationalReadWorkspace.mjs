@@ -13,7 +13,7 @@ const businessCollections = Object.freeze([
 
 export async function operationalReadWorkspace(workspace, pathname, method = 'GET') {
   const specializedRead = new Set([
-    '/api/fulfillments/operator-candidates', '/api/fulfillments/picker-suggestions',
+    '/api/fulfillments/operator-candidates',
     '/api/statements/export-storage-diagnostics', '/api/statements/export-v1-readiness',
   ]);
   if (specializedRead.has(pathname)) return workspace;
@@ -25,6 +25,9 @@ export async function operationalReadWorkspace(workspace, pathname, method = 'GE
   const noteRead = method === 'GET' && pathname === '/api/print-jobs/note.pdf';
   const noteWrite = method === 'POST' && (pathname === '/api/print-jobs/status-poll'
     || /^\/api\/print-jobs\/[^/]+\/(?:browser-printed|dispatch|driver-status|poll-status|status|retry)$/.test(pathname));
+  // Dispatch and correction commands work on a request-local snapshot. The
+  // next finance command must see their new bills and corrected amounts too.
+  const statementWrite = method === 'POST' && /^\/api\/statements\/[^/]+\/(?:preview|mark-sent|send-receipt|customer-confirmation|payments|variance|write-off|exact-payment-settle)$/.test(pathname);
   const operationalRead = method === 'GET' && (pathname === '/api/todos'
     || pathname === '/api/operation-logs'
     || pathname === '/api/inventory/items'
@@ -35,23 +38,26 @@ export async function operationalReadWorkspace(workspace, pathname, method = 'GE
     || pathname === '/api/statements/customers'
     || /^\/api\/statements\/[^/]+$/.test(pathname));
   const repository = workspace.coreWorkspaceReadRepository;
-  if (!(operationalRead || fulfillmentWrite || noteRead || noteWrite || noteVoid) || repository?.kind !== 'postgres') return workspace;
+  if (!(operationalRead || statementWrite || fulfillmentWrite || noteRead || noteWrite || noteVoid) || repository?.kind !== 'postgres') return workspace;
   const decisionRepository = workspace.businessDecisionEvidenceRepository;
   const printJobRepository = workspace.printJobRepository;
   const dispatchRepository = workspace.driverDeliveryDispatchRepository;
-  const needsDecisions = fulfillmentWrite && /\/(?:quantity-variance-resolution|note-correction|delivery-exception-resolution)$/.test(pathname);
+  const needsDecisions = (statementWrite && /\/(?:variance|write-off)$/.test(pathname)) || fulfillmentWrite && /\/(?:quantity-variance-resolution|note-correction|delivery-exception-resolution)$/.test(pathname);
   const needsDispatches = isDriverTaskPath || (isFulfillmentPath && (method === 'GET' || pathname.endsWith('/dispatch')));
-  const [state, decisions, printJobs, dispatches] = await Promise.all([
+  const paymentRepository = workspace.paymentRecordRepository;
+  const [state, decisions, printJobs, dispatches, payments] = await Promise.all([
     repository.loadState(),
     needsDecisions && decisionRepository?.kind === 'postgres' ? decisionRepository.loadState() : null,
     (noteRead || noteWrite) && printJobRepository?.kind === 'postgres' ? printJobRepository.loadState() : null,
     needsDispatches && dispatchRepository?.kind === 'postgres' ? dispatchRepository.loadState() : null,
+    statementWrite && paymentRepository?.kind === 'postgres' ? paymentRepository.loadState() : null,
   ]);
-  const fresh = { ...workspace };
+  const fresh = { ...workspace, orderLineInstructions: state?.orderLineInstructions ?? {} };
   for (const key of businessCollections) {
     if (!Array.isArray(state?.[key])) throw new Error(`Authoritative operational snapshot is missing ${key}`);
     fresh[key] = state[key];
   }
+  if (payments) fresh.paymentRecords = payments.paymentRecords;
   if (decisions) {
     fresh.businessDecisionRecords = decisions.businessDecisionRecords;
     fresh.businessDecisionAuthorizations = decisions.businessDecisionAuthorizations;

@@ -1,3 +1,4 @@
+import { previousPayrollPositions } from "./services/employeePayrollPosition.mjs";
 import { createPostgresSalesPriceTableMethods, listLocalSalesPriceTables, saveLocalSalesPriceVersion } from "./salesPriceTableRepository.mjs";
 import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -579,22 +580,22 @@ function prepareImportedEmployeeProfiles(currentRecords = [], incomingRecords = 
     const mappingChanged =
       nextProvider !== cleanText(existing.attendanceProvider).toLowerCase()
       || nextExternalId !== cleanText(existing.attendanceExternalId);
+    const payrollPositionKey = cleanText(presence.payrollPositionKey ? record.payrollPositionKey : existing.payrollPositionKey);
+    const wageEffectiveFrom = presence.wageEffectiveFrom ? record.wageEffectiveFrom : cleanText(existing.wageEffectiveFrom);
     return {
       ...record,
       birthDate: presence.birthDate === true ? record.birthDate : cleanText(existing.birthDate),
       hireDate: presence.hireDate === true ? record.hireDate : cleanText(existing.hireDate),
-      payrollPositionKey: presence.payrollPositionKey === true
-        ? cleanText(record.payrollPositionKey)
-        : cleanText(existing.payrollPositionKey),
+      payrollPositionHistory: previousPayrollPositions(existing, payrollPositionKey,
+        !presence.wageEffectiveFrom && payrollPositionKey !== existing.payrollPositionKey ? "" : wageEffectiveFrom),
+      payrollPositionKey,
       baseHourlyWage: presence.baseHourlyWage === true
         ? record.baseHourlyWage
         : toFiniteNumber(existing.baseHourlyWage),
       positionAllowanceHourly: presence.positionAllowanceHourly === true
         ? record.positionAllowanceHourly
         : toFiniteNumber(existing.positionAllowanceHourly),
-      wageEffectiveFrom: presence.wageEffectiveFrom === true
-        ? record.wageEffectiveFrom
-        : cleanText(existing.wageEffectiveFrom),
+      wageEffectiveFrom,
       attendanceProvider: nextProvider,
       attendanceExternalId: nextExternalId,
       attendanceMappingUpdatedBy: mappingChanged

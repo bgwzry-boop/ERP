@@ -109,6 +109,7 @@ for (const [action, permission] of [
   ["calibrate-loss", "raw_material.cost.calibrate"],
   ["generate-margin-snapshot", "raw_material.margin.snapshot"],
   ["review-margin-snapshot", "raw_material.margin.review"],
+  ["resolve-exception", "raw_material.inbound.review"],
   ["exception", "raw_material.exception.create"],
   ["issue_to_machine", "raw_material.issue.create"],
 ]) {

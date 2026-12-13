@@ -1,3 +1,5 @@
+import { statementReplyIsCurrent } from "../../shared/statementCorrectionEvidence.js";
+import { presentedStatementVariance } from "../../src/domain/officeRules.js";
 import { verifyStatementOutput } from "./statementOutputAccountingService.mjs";
 import { closedStatementPaymentStatuses } from "../../shared/statementPaymentPolicy.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -269,6 +271,9 @@ export function createStatementCommunicationCommandService(dependencies = {}) {
       (record) => record.confirmationRecordId === confirmationRecordId || record.id === confirmationRecordId,
     );
     const confirmedAt = body.confirmedAt ?? existingConfirmation?.confirmedAt ?? now();
+    if (!statementReplyIsCurrent(beforeStatement, { sendRecordId: beforeSendRecord.sendRecordId, confirmedAt }, [beforeSendRecord])) {
+      return conflict("STATEMENT_CORRECTION_REPLY_REQUIRED", "账单已更正，请重新发送并登记对应的客户回复。");
+    }
     const confirmationContent =
       String(body.content ?? "").trim() || String(body.remark ?? "").trim() || "客户回复确认无误";
     const attachmentValidation = validateCustomerConfirmationAttachments({
@@ -410,7 +415,7 @@ function buildStatementSummary(statement, lineCount) {
   return {
     receivable,
     received,
-    variance: Number(statement.variance ?? Math.max(0, receivable - received)),
+    variance: presentedStatementVariance(statement) ?? Math.max(0, receivable - received),
     lineCount,
   };
 }

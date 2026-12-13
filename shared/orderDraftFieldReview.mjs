@@ -54,28 +54,41 @@ export function confirmDraftFieldReview(row, reviewId, { method = "accepted", va
   return applyReviews(row, fieldReviews);
 }
 
-export function confirmDraftFieldReviewsForEdit(row, field, value) {
-  const matching = getPendingDraftFieldReviews(row).filter((review) => review.field === field || (review.field === "colorHandle" && ["color", "handleColor"].includes(field)));
-  return matching.reduce(
-    (current, review) => confirmDraftFieldReview(current, review.reviewId, { method: "edited", value }),
-    row,
-  );
+function pendingReview(review) {
+  const { confirmedValue, confirmationMethod, confirmedBy, confirmedAt, ...original } = review;
+  return { ...original, status: "pending" };
 }
 
+export function reopenChangedDraftFieldReviews(row) {
+  const reviews = getDraftFieldReviews(row);
+  if (!reviews.length) return row;
+  return applyReviews(row, reviews.map(review =>
+    review.status === "confirmed" && clean(getRowFieldValue(row, review.field)) !== clean(review.confirmedValue)
+      ? pendingReview(review) : review));
+}
+
+// Only the saved review supplies provenance. A new confirmation must describe
+// the actual submitted value, and is attributed by the authenticated service.
 export function mergePersistedDraftFieldReviews(incomingRow, persistedRow) {
   const incoming = getDraftFieldReviews(incomingRow);
-  const persisted = getDraftFieldReviews(persistedRow);
-  if (!persisted.length) return applyReviews(incomingRow, incoming);
-
-  const incomingById = new Map(incoming.map((review) => [review.reviewId, review]));
-  const merged = persisted.map((review) => {
-    const candidate = incomingById.get(review.reviewId);
-    if (review.status === "confirmed") return review;
-    return candidate?.status === "confirmed" ? candidate : review;
-  });
+  const originals = new Map(getDraftFieldReviews(persistedRow).map(review => [review.reviewId, review]));
   for (const review of incoming) {
-    if (!merged.some((item) => item.reviewId === review.reviewId)) merged.push(review);
+    if (!originals.has(review.reviewId)) originals.set(review.reviewId, pendingReview(review));
   }
+  const merged = [...originals.values()].map(review => {
+    const actual = clean(getRowFieldValue(incomingRow, review.field));
+    const candidate = incoming.find(item => item.reviewId === review.reviewId);
+    if (review.status === "confirmed" && actual && clean(review.confirmedValue) === actual
+      && candidate?.status !== "pending") return review;
+    const pending = pendingReview(review);
+    if (candidate?.status !== "confirmed" || !actual || actual === "待确认" || clean(candidate.confirmedValue) !== actual) return pending;
+    return {
+      ...pending,
+      status: "confirmed",
+      confirmedValue: actual,
+      confirmationMethod: actual === clean(review.suggestedValue) ? "accepted" : "edited",
+    };
+  });
   return applyReviews(incomingRow, merged);
 }
 
@@ -94,7 +107,7 @@ function applyReviews(row, fieldReviews) {
   return next;
 }
 
-function getRowFieldValue(row, field) {
+export function getRowFieldValue(row, field) {
   if (field === "colorHandle") return [row.color, row.handleColor].filter(Boolean).join(" / ");
   return row[field];
 }

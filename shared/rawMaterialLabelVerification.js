@@ -20,3 +20,9 @@ function colorKey(value) {
 function specKey(value) {
   return String(value ?? '').normalize('NFKC').replace(/\s+/gu, '').replace(/[×xX]/gu, '*');
 }
+
+export function rawMaterialLabelColor(roll = {}, inbound = {}) {
+  const ownColor = String(roll.factoryColor || "").trim() || String(roll.supplierColor || "").trim();
+  if (ownColor || roll.ocrLineId || roll.factoryColorMappingStatus === "supplier_provisional") return ownColor;
+  return String(inbound.factoryColor || "").trim() || String(inbound.supplierColor || "").trim();
+}

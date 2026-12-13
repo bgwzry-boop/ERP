@@ -1,3 +1,4 @@
+import { beginDailyProgress, dailyProgressKey, finishDailyProgress, pendingDailyProgress, pendingProgressError } from "./pendingProductionProgress.js";
 import { isOfficeApiServerRequired } from "./officeAuthService.js";
 import {
   buildOfficeServerRequiredWriteError as buildServerRequiredWriteError,
@@ -570,6 +571,8 @@ export async function reportOfficeProductionComplete(input = {}, options = {}) {
   const safeProductionTaskId = cleanText(productionTaskId);
   const safeOrderLineId = cleanText(orderLine?.id ?? orderLine?.orderLineId);
   const safeQualifiedQty = Number(qualifiedQty ?? 0);
+  const dailyKey = dailyProgressKey({ authState, operatorId, productionTaskId: safeProductionTaskId, orderLineId: safeOrderLineId }, options);
+  if (pendingDailyProgress(dailyKey)) return pendingProgressError(dailyKey);
 
   if (!safeProductionTaskId || !safeOrderLineId || !Number.isSafeInteger(safeQualifiedQty) || safeQualifiedQty <= 0) {
     return {
@@ -595,6 +598,9 @@ export async function reportOfficeProductionComplete(input = {}, options = {}) {
         machineId: productionTask.machineId || orderLine?.machineId || undefined,
         plannedQty: Number(orderLine?.qty ?? orderLine?.originalQty ?? safeQualifiedQty),
         qualifiedQty: safeQualifiedQty,
+        previousQualifiedQty: input.previousQualifiedQty,
+        additionalQualifiedQty: input.additionalQualifiedQty,
+        quantityCorrectionReason: input.quantityCorrectionReason,
         exceptionQty: Math.max(0, Math.trunc(Number(exceptionQty ?? 0))),
         machineCount: machineCount === "" || machineCount == null ? undefined : Math.trunc(Number(machineCount)),
         inventoryItemId: cleanText(inventoryItemId),
@@ -673,36 +679,39 @@ export async function reportOfficeProductionDailyProgress(input = {}, options = 
     };
   }
 
+  const key = dailyProgressKey({ authState, operatorId, productionTaskId: safeProductionTaskId, orderLineId: safeOrderLineId }, options);
+  const request = beginDailyProgress(key, {
+    productionTaskId: safeProductionTaskId,
+    orderLineId: safeOrderLineId,
+    processType: getProductionProcessType(orderLine),
+    machineId: orderLine?.productionTask?.machineId || orderLine?.machineId || undefined,
+    plannedQty: Number(orderLine?.qty ?? orderLine?.originalQty ?? safeDailyQualifiedQty),
+    dailyQualifiedQty: safeDailyQualifiedQty,
+    exceptionQty: Math.max(0, Math.trunc(Number(exceptionQty ?? 0))),
+    machineCount: machineCount === "" || machineCount == null ? undefined : Math.trunc(Number(machineCount)),
+    operatorId,
+    progressDate,
+    remark: remark || "办公室端提交生产跨日当日报数",
+  }, reportedAt, input.idempotencyKey);
+  if (!request) return pendingProgressError(key);
+  let definitive = false;
   try {
     const response = await requestProductionPackingApi(`/production-tasks/${encodeURIComponent(safeProductionTaskId)}/daily-progress`, {
-      ...options,
-      authState,
-      method: "POST",
-      operatorId,
-      body: {
-        productionTaskId: safeProductionTaskId,
-        orderLineId: safeOrderLineId,
-        processType: getProductionProcessType(orderLine),
-        machineId: orderLine?.productionTask?.machineId || orderLine?.machineId || undefined,
-        plannedQty: Number(orderLine?.qty ?? orderLine?.originalQty ?? safeDailyQualifiedQty),
-        dailyQualifiedQty: safeDailyQualifiedQty,
-        exceptionQty: Math.max(0, Math.trunc(Number(exceptionQty ?? 0))),
-        machineCount: machineCount === "" || machineCount == null ? undefined : Math.trunc(Number(machineCount)),
-        operatorId,
-        reportedAt: reportedAt ?? new Date().toISOString(),
-        progressDate,
-        remark: remark || "办公室端提交生产跨日当日报数",
-      },
+      ...options, authState, method: "POST", operatorId,
+      idempotencyKey: request.idempotencyKey,
+      body: request.body,
     });
     const json = await readJson(response);
 
     if (!response.ok) {
-      return {
-        source: "api_error",
-        blocked: true,
-        error: toApiError(json, response.status, "生产跨日报数 API 返回错误。"),
-      };
+      definitive = !request.retry && response.status >= 400 && response.status < 500 && response.status !== 408;
+      if (!definitive) return pendingProgressError(key);
+      return { source: "api_error", blocked: true, error: toApiError(json, response.status, "生产跨日报数 API 返回错误。") };
     }
+    if (!json?.operationLogId || !json.reportId || json.productionTaskId !== safeProductionTaskId || json.orderLineId !== safeOrderLineId
+      || json.dailyQualifiedQty !== safeDailyQualifiedQty || !Number.isSafeInteger(json.previousQualifiedQty) || json.previousQualifiedQty < 0
+      || json.cumulativeQualifiedQty !== json.previousQualifiedQty + safeDailyQualifiedQty) return pendingProgressError(key);
+    definitive = true;
 
     return {
       source: "api",
@@ -714,9 +723,10 @@ export async function reportOfficeProductionDailyProgress(input = {}, options = 
       }),
     };
   } catch (error) {
-    if (isOfficeApiServerRequired(options)) {
-      return buildServerRequiredWriteError("PRODUCTION_DAILY_PROGRESS_API_UNAVAILABLE", error);
+    if (request.retry || authState?.source !== "local_seed" || authState?.session?.accessToken || isOfficeApiServerRequired(options)) {
+      return pendingProgressError(key, "PRODUCTION_DAILY_PROGRESS_API_UNAVAILABLE");
     }
+    definitive = true;
     return {
       source: "local_fallback",
       error: {
@@ -730,6 +740,8 @@ export async function reportOfficeProductionDailyProgress(input = {}, options = 
         machineCount,
       }),
     };
+  } finally {
+    finishDailyProgress(key, definitive);
   }
 }
 
@@ -1117,7 +1129,7 @@ export async function completeOfficePackingTask(input = {}, options = {}) {
         idempotencyKey,
         inventoryItemId: cleanText(inventoryItemId),
         operatorId,
-        remark: remark || "办公室端提交打包完成",
+        remark,
       },
     });
     const json = await readJson(response);

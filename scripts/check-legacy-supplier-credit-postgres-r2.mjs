@@ -23,9 +23,20 @@ try {
   await pool.query(postgresLiveBusinessSeedSql);
   const postgresClient = createPostgresPoolClient({ pool });
   const repo = createPostgresRawMaterialSupplierStatementReviewRepository({ postgresClient });
-  const workspace = { rawMaterialSupplierStatementReviews: [] };
+  async function seedSources(sources) {
+    for (const source of sources) {
+      await pool.query(`INSERT INTO raw_material_inbounds (id, delivery_note_no, supplier_name, status, payload_json)
+        VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (id) DO NOTHING`,
+        [source.id, source.deliveryNoteNo ?? "", source.supplierName, source.status, JSON.stringify(source)]);
+    }
+    const saved = await pool.query("SELECT payload_json FROM raw_material_inbounds WHERE id = ANY($1::text[])", [sources.map(source => source.id)]);
+    return saved.rows.map(row => row.payload_json);
+  }
+  const workspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: await seedSources([
+    { id: "BASE-SUPPLIER-RECEIPT", deliveryNoteNo: "FIRST-SHIP", status: "已入库", supplierName: "测试供应商" },
+  ]) };
   const base = { workspace, operatorId: "U-OFFICE-A", operatorName: "办公室", now: "2026-09-05T04:00:00.000Z" };
-  const draft = await repo.createReviewDraft({ ...base, supplierName: "测试供应商", fileName: "test.xlsx", statementResult: { summary: { totalAmount: 100, rowCount: 1 }, rows: [{ id: "LINE-1", amount: 100, matchingStatus: "matched" }], adjustments: [] } });
+  const draft = await repo.createReviewDraft({ ...base, supplierName: "测试供应商", fileName: "test.xlsx", statementResult: { summary: { totalAmount: 100, rowCount: 1 }, rows: [{ id: "LINE-1", documentNo: "FIRST-SHIP", amount: 100, matchingStatus: "matched" }], adjustments: [] } });
   const draftWorkspace = structuredClone(workspace);
   const reviewId = draft.review.reviewId;
   assert.equal(draft.review.revision, 1);
@@ -69,6 +80,7 @@ try {
   const creditCases = [];
   for (const suffix of ["A", "B"]) {
     const creditWorkspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: [{ id: "CREDIT-SHARED", supplierName: "same supplier", documentDirection: "supplier_return", status: "退货单已复核", receivedAt: "2026-09-01", amount: -10, totalWeightKg: -1, rollCount: -1 }] };
+    await seedSources(creditWorkspace.rawMaterialInbounds);
     const creditDraft = await repo.createReviewDraft({ ...base, workspace: creditWorkspace, supplierName: "same supplier", fileName: `2026-09-credit-${suffix}.xlsx`, periodStart: "2026-09-01", periodEnd: "2026-09-30", statementResult: { summary: { totalAmount: 90 }, rows: [], adjustments: [], linkedSupplierReturnIds: ["CREDIT-SHARED"] } });
     await repo.confirmReview({ ...base, workspace: creditWorkspace, reviewId: creditDraft.review.reviewId, decision: "一致" });
     assert.ok(creditWorkspace.rawMaterialSupplierStatementReviews[0].addedSupplierReturnIds.includes("CREDIT-SHARED"));
@@ -88,7 +100,9 @@ try {
   // Empty caller caches drive these races through the SQL guards, not through
   // an in-memory duplicate check. The materials themselves are synthetic.
   async function prepareReconciliation(supplierName, fileName, row, sourceFileDigest = "") {
-    const input = { ...base, workspace: { rawMaterialSupplierStatementReviews: [] }, supplierName, fileName, sourceFileDigest };
+    const rawMaterialInbounds = await seedSources([{ id: row.documentNo, supplierName, deliveryNoteNo: row.documentNo,
+      status: "已入库", rolls: [{ id: row.documentNo + "-01", supplierRollNo: row.batchNo }] }]);
+    const input = { ...base, workspace: { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds }, supplierName, fileName, sourceFileDigest };
     const { review } = await repo.createReviewDraft({ ...input, statementResult: { rows: [{ ...row, matchingStatus: "matched" }] } });
     await repo.confirmReview({ ...input, reviewId: review.reviewId, decision: "一致" });
     return { ...input, reviewId: review.reviewId };
@@ -138,7 +152,9 @@ try {
     { id: "RETURN-DAY-16", receivedAt: "2026-09-16", amount: -5.04 },
   ].map((item) => ({ ...item, supplierName: periodSupplier, status: "退货单已复核", documentDirection: "supplier_return", deliveryNoteNo: item.id }));
   async function preparePeriodDraft(date, documentNo, fileName) {
-    const workspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: returns };
+    const workspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: await seedSources([
+      ...returns, { id: documentNo, deliveryNoteNo: documentNo, supplierName: periodSupplier, status: "已入库" },
+    ]) };
     const draft = await repo.createReviewDraft({
       ...base, workspace, supplierName: periodSupplier, fileName,
       statementResult: { rows: [{ documentNo, documentDate: date, amount: 100, matchingStatus: "matched" }] },
@@ -169,6 +185,36 @@ try {
   await repo.confirmReview({ ...secondHalf, decision: "一致" });
   await repo.confirmStatement(secondHalf);
   assert.equal((await repo.generatePayableDraft(secondHalf)).payableDraft.payableAmount, 94.96);
+
+  // A return footer and its matching ERP credit must survive a cold reload
+  // and a repeated period save without becoming separate deductions.
+  const repeatSupplier = "退货账期重存测试供应商";
+  const repeatSources = await seedSources([
+    { id: "REPEAT-RECEIPT", deliveryNoteNo: "REPEAT-01", supplierName: repeatSupplier, status: "已入库" },
+    { id: "REPEAT-CREDIT", supplierName: repeatSupplier, status: "退货单已复核", documentDirection: "supplier_return",
+      receivedAt: "2026-09-12", amount: -100, totalWeightKg: -10 },
+  ]);
+  const repeatInput = { ...base, workspace: { rawMaterialInbounds: repeatSources, rawMaterialSupplierStatementReviews: [] },
+    supplierName: repeatSupplier, periodStart: "2026-09-01", periodEnd: "2026-09-30" };
+  const repeatDraft = await repo.createReviewDraft({ ...repeatInput, statementResult: {
+    rows: [{ documentNo: "REPEAT-01", amount: 1000, sourceSheet: "复核", sourceRow: 2 }],
+    adjustments: [
+      { label: "减退货", adjustmentType: "return_adjustment", amount: 100, totalWeightKg: 10, sourceSheet: "复核", sourceRow: 3 },
+      { label: "退货合计", adjustmentType: "return_adjustment", amount: 100, sourceSheet: "复核", sourceRow: 4 },
+      { label: "应付总计", amount: 900, sourceSheet: "复核", sourceRow: 5 },
+    ],
+  } });
+  repeatInput.reviewId = repeatDraft.review.reviewId;
+  repeatInput.workspace = { ...await coldRepo.loadState(), rawMaterialInbounds: repeatSources };
+  await coldRepo.setPeriod({ ...repeatInput, expectedRevision: repeatDraft.review.revision });
+  repeatInput.workspace = { ...await coldRepo.loadState(), rawMaterialInbounds: repeatSources };
+  const reloaded = repeatInput.workspace.rawMaterialSupplierStatementReviews.find(item => item.reviewId === repeatInput.reviewId);
+  assert.deepEqual(reloaded.linkedSupplierReturnIds, ["REPEAT-CREDIT"]);
+  assert.deepEqual(reloaded.addedSupplierReturnIds, []);
+  assert.equal(reloaded.adjustments[0].totalWeightKg, 10);
+  await coldRepo.confirmReview({ ...repeatInput, decision: "一致" });
+  await coldRepo.confirmStatement(repeatInput);
+  assert.equal((await coldRepo.generatePayableDraft(repeatInput)).payableDraft.payableAmount, 900);
 
 
   await pool.query("INSERT INTO inventory_items(id,inventory_key,size,standard_color_id,handle_type,style,zone,inventory_state,on_hand_qty,reserved_qty,trust_level) VALUES('INV-EXPIRY','INV-EXPIRY','30*38*10','SC-WHITE','普通提','空白袋','EXPIRE','仓库已清点',100,3,'已清点')");

@@ -11,9 +11,9 @@ workspace.productionPackingTransactionRepository=createLocalProductionPackingTra
 const complete=await registry.productionReportingCommandService.completeProductionReport({workspace,productionTaskId:'PT-P1',operatorId:'U-OFFICE-A',body:{qualifiedQty:100,idempotencyKey:'p1-special-production'}});
 assert.ok(complete.response,JSON.stringify(complete)); assert.equal(workspace.inventories.length,0);assert.equal(workspace.inventoryReservations.length,0);assert.equal(workspace.packingTasks.length,1);
 const taskId=workspace.packingTasks[0].packingTaskId;
-let rejected=await registry.packingCommandService.completePackingTask({workspace,packingTaskId:taskId,operatorId:'U-OFFICE-A',body:{actualPackedQty:100,packages:[{packedQty:60},{packedQty:60}]}});
+let rejected=await registry.packingCommandService.completePackingTask({workspace,packingTaskId:taskId,operatorId:'U-OFFICE-A',body:{actualPackedQty:100,packages:[{packedQty:60,confirmed:true},{packedQty:60,confirmed:true}],remark:"两包实点数与合计不一致"}});
 assert.equal(rejected.code,'PACKING_PACKAGE_QUANTITY_MISMATCH');assert.equal(workspace.packages.length,0);
-const packed=await registry.packingCommandService.completePackingTask({workspace,packingTaskId:taskId,operatorId:'U-OFFICE-A',body:{actualPackedQty:100,packages:[{packedQty:60},{packedQty:40}],idempotencyKey:'p1-pack-complete'}});
+const packed=await registry.packingCommandService.completePackingTask({workspace,packingTaskId:taskId,operatorId:'U-OFFICE-A',body:{actualPackedQty:100,packages:[{packedQty:60,confirmed:true},{packedQty:40,confirmed:true}],remark:"核对两包为 60 个和 40 个",idempotencyKey:'p1-pack-complete'}});
 assert.ok(packed.response,JSON.stringify(packed));assert.equal(workspace.packages.length,2);assert.equal(workspace.packages.reduce((sum,p)=>sum+p.packedQty,0),100);
 assert.throws(()=>buildCompletePackingTaskTransactionQuery({packingTask:{...workspace.packingTasks[0],actualPackedQty:100},packages:workspace.packages.map(p=>({...p,packedQty:60})),fulfillment:workspace.fulfillments[0]}),/PACKING_PACKAGE_QUANTITY_MISMATCH/);
 const driver=buildDriverDeliveryTask(workspace,workspace.fulfillments[0]);assert.equal(driver.packageChecklist.length,2);

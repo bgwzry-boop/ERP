@@ -18,6 +18,7 @@ export async function hydratePersistentWorkspaceState({
 
   const productionRuntime = isProductionWorkspaceRuntime(workspace);
   const persistedCoreWorkspaceState = await loadState(workspace.coreWorkspaceReadRepository);
+  workspace.orderLineInstructions = persistedCoreWorkspaceState.orderLineInstructions ?? {};
   for (const key of coreWorkspaceCollectionKeys) {
     const persistedCollection = persistedCoreWorkspaceState[key];
     if (Array.isArray(persistedCollection)) {

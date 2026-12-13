@@ -247,6 +247,8 @@ async function checkConversationRecognition() {
 
 async function checkDraftSave() {
   const workspace = buildWorkspace();
+  workspace.attachments = [{ attachmentId: "ART-TEST", ownerType: "order_draft_line",
+    ownerId: "DRAFT-SERVICE-001:DRAFT-SERVICE-001-01", purpose: "print_artwork", status: "uploaded", hasContent: true }];
   const result = await service.saveOrderDraft({
     workspace,
     draftId: "DRAFT-SERVICE-001",
@@ -281,6 +283,7 @@ async function checkDraftSave() {
         printColor: "黑色",
         printSide: "single",
         artworkStatus: "uploaded",
+        artworkAttachment: { attachmentId: "ART-TEST" },
       }],
     },
   });
@@ -386,6 +389,7 @@ async function checkFieldReviewConfirmationGate() {
       idempotencyKey: "draft-confirm-reviewed-field-001",
       lines: [{
         ...buildRequestLine(),
+        size: "40*30*10",
         recognitionEvidence: {
           fieldReviews: [{ ...pendingReview, status: "confirmed", confirmationMethod: "accepted", confirmedValue: "40*30*10" }],
           dimensionEvidence: { original: "40+30", suggested: "40*30*10", requiresConfirmation: false, reviewStatus: "confirmed" },

@@ -1,3 +1,4 @@
+import { hasConfirmedRawMaterialAttachment } from "../../shared/rawMaterialReceiptStage.js";
 import {
   canPrintRawMaterialLabels,
   canReviewRawMaterialInbound,
@@ -25,15 +26,7 @@ export const OFFICE_INBOUND_STEPS = Object.freeze([
   { key: "complete", label: "回办公室入库" },
 ]);
 
-export function receivingReceiptTab(row = {}) {
-  const status = String(row?.status || "");
-  if (row?.documentDirection === "supplier_return") return "退货单";
-  if (row?.duplicate || status.includes("异常")) return "异常";
-  if (["已拍照待识别", "已识别待复核", "待补充/待确认"].includes(status)) return "待核对";
-  if (status === "已复核待打印标签") return "待打印";
-  if (["已打印待贴标", "部分贴标"].includes(status)) return "待贴标";
-  return "";
-}
+export { resolveRawMaterialReceiptStage as receivingReceiptTab } from "../../shared/rawMaterialReceiptStage.js";
 
 export function officeReviewFieldsForSubmit(inbound = {}, documentDraft = {}) {
   const fields = { ...(documentDraft || {}) };
@@ -69,7 +62,7 @@ export function resolveOfficeInboundStep(inbound = {}) {
     || String(inbound.status || "").includes("部分入库")
     || String(inbound.status || "").includes("不符")
   ) return "complete";
-  if ((inbound.rolls ?? []).some((roll) => roll.inventoryStatus === "可用")) return "done";
+  if (inbound.rolls?.length && inbound.rolls.every(hasConfirmedRawMaterialAttachment)) return "done";
   return "scan";
 }
 

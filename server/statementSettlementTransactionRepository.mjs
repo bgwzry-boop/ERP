@@ -1,4 +1,6 @@
-import {resolveStatementVarianceHandling} from "../shared/statementVarianceCatalog.js";
+import { statementFundsSql } from "./statementFundsSql.mjs";
+import { applyFundsSideEffects } from "./services/statementFundsService.mjs";
+import { resolveStatementVarianceHandling, statementFundsOptions } from "../shared/statementVarianceCatalog.js";
 import { createStatementExactPaymentTransaction } from "./statementExactPaymentTransaction.mjs";
 import { closedStatementPaymentStatuses, getStatementPaymentBlocker } from "../shared/statementPaymentPolicy.js";
 import { resolveStoreMode } from "./storeMode.mjs";
@@ -54,6 +56,7 @@ export function createLocalStatementSettlementTransactionRepository() {
         scope: "statement.variance.handle",
         transaction,
         apply(stagedWorkspace) {
+          applyFundsSideEffects(stagedWorkspace, input.varianceRecord, input.fundsTarget, input.operationLog?.operatorId);
           applySettlementWorkspaceMutation({
             ...input,
             workspace: stagedWorkspace,
@@ -118,13 +121,22 @@ export function createPostgresStatementSettlementTransactionRepository(options =
             operatorId: input.operationLog?.operatorId,
             targetType: "statement",
             targetId: statementId,
-            resourceLocks: [`statement:${statementId}`],
+            resourceLocks: [`statement:${statementId}`,
+              ...(input.fundsTarget ? [`statement:${input.fundsTarget.id}`] : []),
+              ...(input.varianceRecord?.fundsMovement?.creditId ? [`statement-credit:${input.varianceRecord.fundsMovement.creditId}`] : [])].sort(),
             query,
           }),
         ),
       );
       if (!saved.statement || !saved.varianceRecord) {
         throw new Error("PostgreSQL statement variance transaction returned an invalid result");
+      }
+      if (saved.varianceRecord.fundsMovement) {
+        // A concurrent replay can return the original receipt after subsequent
+        // mutations. Only mirror the exact predecessor in the live workspace.
+        const current = input.workspace?.statements?.find(row => row.id === statementId);
+        if (!current || Number(current.revision ?? 1) !== Number(input.statement.revision)) return saved;
+        applyFundsSideEffects(input.workspace, saved.varianceRecord, input.fundsTarget, input.operationLog?.operatorId);
       }
       applySettlementWorkspaceMutation({
         ...input,
@@ -190,7 +202,10 @@ function buildHandleStatementVarianceTransactionText(input, parameters) {
   if (!statement || !varianceRecord || !operationLog || !decisionRecord) {
     throw new Error("Statement, variance record, business decision, and operation log are required for statement variance transaction");
   }
-  const handling=resolveStatementVarianceHandling(varianceRecord.handlingResult,varianceRecord.reason);
+  const move = varianceRecord.fundsMovement;
+  const handling = move ? statementFundsOptions.find(o => o.value === move.kind && o.value === varianceRecord.handlingResult)
+    : resolveStatementVarianceHandling(varianceRecord.handlingResult, varianceRecord.reason);
+  const funds = statementFundsSql(parameters, statement, varianceRecord, input.fundsTarget);
   if(!handling) throw new TypeError("Statement variance handling must use the canonical catalog");
   const insertedTodoCte = todo ? buildInsertTodoSql(todo, parameters) : "SELECT NULL::json AS result WHERE false";
   const decisionCtes = buildStatementDecisionCtes(decisionRecord, input.attachmentLinks, parameters);
@@ -200,6 +215,7 @@ WITH locked_statement AS MATERIALIZED (
   SELECT id, revision
   FROM statements
   WHERE id = ${parameters.text(statement.id)}
+    ${funds.lock}
     AND status NOT IN (${closedStatementPaymentStatuses.map(status => parameters.text(status)).join(", ")})
   FOR UPDATE
 ),
@@ -210,8 +226,8 @@ updated_statement AS (
   UPDATE statements
   SET
     status = ${parameters.text(statement.status)},
-    variance_handling = ${parameters.text(handling.label)},
-    variance_handled_at = now(),
+    variance_handling = ${parameters.text(move ? "" : handling.label)},
+    variance_handled_at = ${move ? "NULL" : "now()"},
     received_amount = ${parameters.number(statement.received)},
     variance_amount = ${parameters.number(statement.variance)},
     receivable_amount = ${parameters.number(statement.receivable)},
@@ -227,8 +243,10 @@ statement_write_guard AS MATERIALIZED (
     'ERP_STATEMENT_CONCURRENCY_CONFLICT'
   ) AS ok
 ),
+${funds.ctes}
 inserted_variance AS (
   INSERT INTO variance_records (
+    ${move ? "funds_movement," : ""}
     id,
     statement_id,
     payment_record_id,
@@ -241,6 +259,7 @@ inserted_variance AS (
     created_at,
     updated_at
   ) VALUES (
+    ${move ? parameters.json(move) + "," : ""}
     ${parameters.text(varianceRecord.varianceRecordId)},
     ${parameters.text(varianceRecord.statementId)},
     ${parameters.nullableText(varianceRecord.paymentRecordId)},
@@ -270,6 +289,7 @@ SELECT json_build_object(
   'businessDecision', (SELECT result FROM inserted_business_decision),
   'operationLogId', (SELECT id FROM inserted_operation_log),
   'writeGuard', (SELECT ok FROM statement_write_guard),
+  'fundsGuard', erp_require(${funds.guard}, 'ERP_STATEMENT_CONCURRENCY_CONFLICT'),
   'paymentGuard', erp_require(${varianceRecord.paymentRecordId ? '(SELECT count(*) FROM locked_variance_payment)=1' : 'TRUE'}, 'ERP_STATEMENT_VARIANCE_PAYMENT_CONFLICT'),
   'identityGuard', erp_require((SELECT COUNT(*) FROM inserted_operation_log)=1 AND (SELECT COUNT(*) FROM inserted_business_decision)=1 AND (SELECT COUNT(*) FROM inserted_variance)=1 AND ${todo ? '(SELECT COUNT(*) FROM inserted_todo)=1' : 'TRUE'}, 'ERP_STATEMENT_SETTLEMENT_IDENTITY_CONFLICT')
 ) AS result;
@@ -600,6 +620,7 @@ function normalizeVarianceRecord(record) {
   return {
     varianceRecordId,
     statementId,
+    ...(record.fundsMovement ? { fundsMovement: record.fundsMovement, createdAt: record.fundsMovement.recordedAt } : {}),
     paymentRecordId: String(record.paymentRecordId ?? record.payment_record_id ?? "").trim(),
     amount,
     handlingResult: String(record.handlingResult ?? record.handling_result ?? "").trim(),
@@ -700,6 +721,7 @@ function statementJsonExpression(alias) {
 function varianceRecordJsonExpression(alias) {
   return `json_build_object(
     'varianceRecordId', ${alias}.id,
+    'fundsMovement', to_jsonb(${alias})->'funds_movement',
     'statementId', ${alias}.statement_id,
     'paymentRecordId', ${alias}.payment_record_id,
     'amount', ${alias}.variance_amount,

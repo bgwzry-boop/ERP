@@ -87,7 +87,10 @@ async function checkBeichenStatementImport() {
     bytes: workbook,
     fileName: "beichen-2026-07.xlsx",
     supplierName: "北陈辅料",
-    existingInbounds: initialRawMaterialInbounds,
+    existingInbounds: [
+      { ...initialRawMaterialInbounds.find(row => row.id === "RMI-0704-003"), status: "已贴标/可用库存" },
+      { id: "RETURN-BC", supplierName: "北陈", documentDirection: "supplier_return", status: "退货单已复核", deliveryNoteNo: "BC-240704-RET", amount: -180 },
+    ],
     importedAt: "2026-07-04T06:00:00.000Z",
   });
 
@@ -117,7 +120,8 @@ function checkMissingSupplierDocumentNumberCandidateMatching() {
   const result = normalizeRawMaterialSupplierStatementWorkbook(workbook, {
     fileName: "hongshang-no-doc.xlsx",
     supplierName: "宏尚布业",
-    existingInbounds: initialRawMaterialInbounds,
+    existingInbounds: initialRawMaterialInbounds.map(row => row.id === "RMI-0704-001"
+      ? { ...row, status: "已复核待打印标签" } : row),
     importedAt: "2026-07-04T06:00:00.000Z",
   });
 

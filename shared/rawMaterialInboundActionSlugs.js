@@ -21,6 +21,7 @@ export function toRawMaterialInboundActionSlug(action) {
   if (value === "校准损耗" || value === "损耗校准" || value === "calibrate_loss" || value === "calibrate-loss") return "calibrate-loss";
   if (value === "生成毛利快照" || value === "毛利快照" || value === "generate_margin_snapshot" || value === "generate-margin-snapshot") return "generate-margin-snapshot";
   if (value === "复核毛利快照" || value === "确认毛利快照" || value === "毛利报表" || value === "review_margin_snapshot" || value === "review-margin-snapshot") return "review-margin-snapshot";
+  if (["处理异常并返回复核", "resolve-exception", "resolve_exception"].includes(value)) return "resolve-exception";
   if (value === "标记异常" || value === "exception") return "exception";
   return "";
 }

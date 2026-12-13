@@ -144,12 +144,16 @@ export function createLocalProductionPackingTransactionRepository() {
       return transaction;
     },
 
+    findDailyProgressIdempotentReplay(input) {
+      return readLocalProductionTransactionReplay(dailyResults, input, "production.daily_progress.record");
+    },
+
     recordProductionDailyProgress(input) {
       const replay = readLocalProductionTransactionReplay(dailyResults, input, "production.daily_progress.record");
       if (replay) return replay;
       assertNewWorkshopReport(input);
       const currentTask = (input.workspace?.productionTasks ?? []).find(t => (t.productionTaskId ?? t.id) === input.productionTask?.productionTaskId);
-      if (!currentTask || ["已完成","异常暂停","数量差异待处理","已作废"].includes(currentTask.taskStatus ?? currentTask.status) || currentTask.orderLineId !== input.productionTask.orderLineId || currentTask.taskType !== input.productionTask.taskType) throw contractError("ERP_PRODUCTION_TASK_CONCURRENCY_CONFLICT");
+      if (!currentTask || ["已完成","待完工确认","异常暂停","数量差异待处理","已作废"].includes(currentTask.taskStatus ?? currentTask.status) || currentTask.orderLineId !== input.productionTask.orderLineId || currentTask.taskType !== input.productionTask.taskType) throw contractError("ERP_PRODUCTION_TASK_CONCURRENCY_CONFLICT");
       const transaction = normalizeProductionDailyProgressTransactionResult({
         productionTask: input.productionTask,
         workshopReport: input.workshopReport,
@@ -288,7 +292,8 @@ export function createLocalProductionPackingTransactionRepository() {
       const transaction = normalizePackingCompletionTransactionResult({
         packingTask: input.packingTask,
         packages: input.packages ?? [],
-        fulfillment: input.fulfillment ?? null,
+        fulfillment: input.fulfillment ? { ...input.fulfillment, revision: Number(input.fulfillment.revision ?? 1) + 1 } : null,
+        fulfillmentException: input.fulfillmentException,
         orderLine: input.orderLine ?? null,
         inventoryLedgerEntries: input.inventoryLedgerEntries ?? [],
         todo: input.todo ?? null,
@@ -300,6 +305,7 @@ export function createLocalProductionPackingTransactionRepository() {
         packingTask: transaction.packingTask,
         packages: transaction.packages,
         fulfillment: transaction.fulfillment,
+        fulfillmentException: transaction.fulfillmentException,
         orderLine: transaction.orderLine,
         inventoryLedgerEntries: transaction.inventoryLedgerEntries,
         todo: transaction.todo,
@@ -370,6 +376,13 @@ export function createPostgresProductionPackingTransactionRepository(options = {
         operationLog: toSavedOperationLog(input.operationLog, saved.operationLogId),
       });
       return saved;
+    },
+
+    async findDailyProgressIdempotentReplay(input) {
+      const replay = await readPostgresIdempotencyReplay({
+        queryJson, scope: "production.daily_progress.record", idempotencyKey: input.idempotencyKey, payload: input.idempotencyPayload,
+      });
+      return replay ? normalizeProductionDailyProgressTransactionResult(replay) : null;
     },
 
     async recordProductionDailyProgress(input) {
@@ -501,6 +514,7 @@ export function createPostgresProductionPackingTransactionRepository(options = {
         packingTask: saved.packingTask,
         packages: saved.packages,
         fulfillment: saved.fulfillment,
+        fulfillmentException: saved.fulfillmentException,
         orderLine: saved.orderLine,
         inventoryLedgerEntries: saved.inventoryLedgerEntries,
         inventoryItems: saved.inventoryItems,
@@ -597,6 +611,7 @@ export function buildRecordProductionReportTransactionQuery(input) {
     productionTask,
     orderLine,
     inventoryAdjustments,
+    previousQualifiedQty: workshopReport.evidence.previousQualifiedQty,
     newInventoryItem: input.newInventoryItem,
     disallowedStatuses: ["已完成", "异常暂停", "数量差异待处理", "已作废"],
   }, parameters);
@@ -786,6 +801,7 @@ export function buildRecordProductionDailyProgressTransactionQuery(input) {
     productionTask,
     orderLine,
     inventoryAdjustments: [],
+    previousQualifiedQty: workshopReport.evidence.previousQualifiedQty,
     disallowedStatuses: ["已完成", "待完工确认", "异常暂停", "数量差异待处理", "已作废"],
   }, parameters);
   return {
@@ -870,6 +886,19 @@ export function buildCompletePackingTaskTransactionSql(input) {
   return buildCompletePackingTaskTransactionQuery(input).text;
 }
 
+function insertPackingDifference(row, parameters) {
+  if (!row) return "SELECT NULL::json AS result WHERE false";
+  return `INSERT INTO fulfillment_exceptions (
+    id, fulfillment_id, exception_type, expected_qty, actual_qty, reason_code, reason,
+    status, todo_id, reported_by, occurred_at, created_at, updated_at
+  ) SELECT ${parameters.text(row.exceptionId)}, ${parameters.text(row.fulfillmentId)}, ${parameters.text(row.exceptionType)},
+    ${parameters.integer(row.expectedQty)}, ${parameters.integer(row.actualQty)}, ${parameters.text(row.reasonCode)},
+    ${parameters.text(row.reason)}, ${parameters.text(row.status)}, ${parameters.text(row.todoId)}, ${parameters.text(row.reportedBy)},
+    ${parameters.timestamp(row.occurredAt)}, ${parameters.timestamp(row.createdAt)}, ${parameters.timestamp(row.updatedAt)}
+  FROM write_guard WHERE ok AND erp_require(EXISTS (SELECT 1 FROM inserted_todo), 'ERP_PACKING_DIFFERENCE_TODO_CONFLICT')
+  RETURNING ${parameters.json(row)} AS result`;
+}
+
 export function buildCompletePackingTaskTransactionQuery(input) {
   assertPackingBindings(input);
   const packingTask = normalizePackingTask(input.packingTask);
@@ -915,6 +944,9 @@ inserted_todo AS (
 inserted_todo_event AS (
   ${buildInsertTodoEventSql(todoEvent, parameters, "inserted_todo")}
 ),
+inserted_packing_difference AS (
+  ${insertPackingDifference(input.fulfillmentException, parameters)}
+),
 inserted_operation_log AS (
   ${buildInsertOperationLogSql(operationLog, parameters, "write_guard")}
 )
@@ -922,6 +954,7 @@ SELECT json_build_object(
   'packingTask', (SELECT result FROM upserted_packing_task),
   'packages', (SELECT COALESCE(json_agg(result ORDER BY (result->>'packageSeq')::int), '[]'::json) FROM inserted_packages),
   'fulfillment', (SELECT result FROM updated_fulfillment),
+  'fulfillmentException', (SELECT result FROM inserted_packing_difference),
   'orderLine', (SELECT result FROM updated_order_line),
   'inventoryItems', (SELECT COALESCE(json_agg(result ORDER BY result->>'inventoryItemId'), '[]'::json) FROM updated_inventory_items),
   'inventoryLedgerEntries', (SELECT COALESCE(json_agg(result ORDER BY result->>'ledgerId'), '[]'::json) FROM inserted_inventory_ledger_entries),
@@ -935,7 +968,7 @@ COMMIT;
   };
 }
 
-function buildProductionWriteGuardCtes({ productionTask, orderLine, inventoryAdjustments, newInventoryItem, disallowedStatuses, allowCreate = false, validateMachine = false }, parameters) {
+function buildProductionWriteGuardCtes({ productionTask, orderLine, inventoryAdjustments, newInventoryItem, previousQualifiedQty, disallowedStatuses, allowCreate = false, validateMachine = false }, parameters) {
   const inventoryIds = inventoryAdjustments.map((item) => item.inventoryItemId);
   const taskStatusGuard = disallowedStatuses.length
     ? `AND task_status <> ALL(${parameters.textArray(disallowedStatuses)})`
@@ -988,6 +1021,11 @@ write_guard AS MATERIALIZED (
     'ERP_PRODUCTION_TASK_CONCURRENCY_CONFLICT'
   )
   AND erp_require(${orderLineCondition}, 'ERP_ORDER_LINE_CONCURRENCY_CONFLICT')
+  ${previousQualifiedQty === undefined ? "" : `AND erp_require(
+    (SELECT COALESCE(sum(report.qualified_qty), 0) FROM workshop_reports report
+      WHERE report.production_task_id = ${parameters.text(productionTask.productionTaskId)}
+      AND report.evidence_json->>'reportKind' = 'daily_progress') = ${parameters.integer(previousQualifiedQty)},
+    'ERP_PRODUCTION_TASK_CONCURRENCY_CONFLICT')`}
   ${newInventoryItem ? `AND erp_require(
     EXISTS (SELECT 1 FROM locked_order_line WHERE size = ${parameters.text(newInventoryItem.size)}
       AND bag_color = ${parameters.text(newInventoryItem.color)} AND handle_type = ${parameters.text(newInventoryItem.handle)}
@@ -1153,6 +1191,7 @@ function assertPackingBindings(input) {
   const packages = input.packages ?? [];
   const fulfillmentId = input.fulfillment?.fulfillmentId ?? input.fulfillment?.id;
   const savedFulfillment = (input.workspace?.fulfillments ?? []).find(f => (f.fulfillmentId ?? f.id) === fulfillmentId);
+  if (savedFulfillment && Number(savedFulfillment.revision ?? 1) !== Number(input.fulfillment?.revision ?? 1)) throw contractError("ERP_FULFILLMENT_CONCURRENCY_CONFLICT");
   if (savedFulfillment && (["已交付","已取消","已作废","已出库","已拉走","配送中"].includes(savedFulfillment.status) || savedFulfillment.physicalOutboundAt || savedFulfillment.finalDeliveryAt || savedFulfillment.deliveredAt || savedFulfillment.loadedAt)) throw contractError("ERP_FULFILLMENT_CONCURRENCY_CONFLICT");
   if (packages.some(p => (input.workspace?.packages ?? []).some(existing => (existing.packageId ?? existing.id) === p.packageId))) throw contractError("PACKING_PACKAGE_ID_ALREADY_EXISTS");
   const existing = (input.workspace?.packingTasks ?? []).find(t => (t.id ?? t.packingTaskId) === task?.packingTaskId);

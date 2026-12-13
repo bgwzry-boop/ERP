@@ -16,6 +16,9 @@ const workspace = {
   customers: orderLines.map(line => ({ id: line.customerId, name: line.customerName })),
   fulfillments: [shipment("F-PRINT", printing, 1500, null), shipment("F-STOCK", stock, 500, null),
     shipment("F-UNPREPARED", unprepared, 300, null), shipment("F-READY", partial, 500, 400), shipment("F-REST", partial, 600, null)],
+  fulfillmentQuantityVarianceResolutions: [{ id: "R-READY", fulfillmentId: "F-READY", expectedQty: 500, actualQty: 400,
+    resolutionResult: "按实际数量出库", businessDecisionId: "D-READY" }],
+  businessDecisionRecords: [{ id: "D-READY", businessId: "F-READY", decisionScope: "fulfillment_quantity_variance", status: "active" }],
   operationLogs: [{
     id: "PREP-STOCK", targetType: "fulfillment", targetId: "F-STOCK", action: "record_stock_preparation",
     after: { stockPreparation: { orderLineId: stock.id, method: "送货", requiredQty: 500, quantity: 500,

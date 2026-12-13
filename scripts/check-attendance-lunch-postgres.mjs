@@ -106,10 +106,92 @@ try {
   await checkConcurrentMonthPayments(old);
   await checkHistoricPaidDuplicates();
   await checkMonthlyCoverageWithoutNewPunches();
+  await checkLatePunchAfterReview();
+  await checkChangedAttendanceDuringApproval();
+  await checkHistoricalPositionBoundary();
   console.log("Attendance lunch and monthly payment PostgreSQL passed: ordinary 540→510 and silk-screen 600→reviewed575, correction draft only after pay, same receipt replay, competing revisions cannot both pay, legacy duplicate records preserved, concurrent draft revision and rollback, zero-new-punch monthly coverage.");
 } finally {
   await pool.end();
   await stopLivePostgres(runtime);
+}
+
+async function checkHistoricalPositionBoundary() {
+  const id = "EMP-BOUNDARY-SYNTHETIC";
+  await pool.query(`INSERT INTO employees (id, biz_no, name, role_name, payroll_position_key, wage_effective_from)
+    VALUES ($1, $1, '合成调岗测试', '普工', 'PAY-BAG', '2026-01-01')`, [id]);
+  await pool.query("UPDATE employees SET payroll_position_key='PAY-TECH',wage_effective_from='2026-10-01' WHERE id=$1", [id]);
+  for (const date of [null, "2026-09-01", "2026-11-01"]) {
+    await assert.rejects(pool.query("UPDATE employees SET wage_effective_from=$2 WHERE id=$1", [id, date]),
+      { code: "23514", constraint: "employee_payroll_position_boundary" });
+  }
+  const saved = await pool.query("SELECT wage_effective_from::text AS effective, payroll_position_history_json AS history FROM employees WHERE id=$1", [id]);
+  assert.deepEqual(saved.rows[0], { effective: "2026-10-01", history: [
+    { payrollPositionKey: "PAY-BAG", effectiveFrom: "2026-01-01", effectiveUntil: "2026-10-01" },
+  ] });
+}
+
+async function checkChangedAttendanceDuringApproval() {
+  // A fresh month has no prior payments. Stale API workers must still be blocked by the database.
+  const month = "2026-10";
+  const workDate = "2026-10-15";
+  const operatorId = "U-MANAGER-A";
+  const commands = createAttendancePayrollService({
+    now: () => new Date("2026-11-05T12:00:00Z"),
+    attendanceProvider: { key: "synthetic", fetchPunches: async () => [] },
+  });
+  const workspace = await cold();
+  const batch = { ...base.attendanceImportBatches[0], id: "ATB-APPROVAL", rangeStart: month + "-01T00:00:00+08:00",
+    rangeEnd: "2026-11-01T00:00:00+08:00", createdAt: "2026-11-05T10:00:00Z", completedAt: "2026-11-05T10:00:00Z" };
+  setLunchPunches(workspace, ["08:00", "12:00", "13:00", "17:00"], workDate);
+  const punches = workspace.attendancePunches.map(row => ({
+    ...row, id: row.id + "-OCT", externalPunchId: row.externalPunchId + "-OCT", importBatchId: batch.id,
+  }));
+  const last = punches.pop();
+  await repository.importPunches({ workspace, batch, punches });
+  const review = async adjustedWorkMinutes => commands.reviewAttendanceDay({
+    workspace: await cold(), employeeId, workDate, operatorId,
+    body: { status: "adjusted", explanation: "合成实点核对", adjustedWorkMinutes },
+  });
+  const generate = async () => commands.generatePayrollDraft({ workspace: await cold(), operatorId, body: { month } });
+  const advance = (state, run, action) => commands.transitionPayrollRun({
+    workspace: state, payrollRunId: run.id, action, operatorId, body: { paymentReference: "SYNTHETIC" },
+  });
+  await review(240);
+  const first = await generate();
+  const beforePunch = await cold();
+  await repository.importPunches({ workspace, batch: { ...batch, id: "ATB-APPROVAL-LATE" }, punches: [last] });
+  await assert.rejects(advance(beforePunch, first.payrollRun, "review"), { code: "PAYROLL_ATTENDANCE_CHANGED" });
+  await review(480);
+  await assert.rejects(advance(await cold(), first.payrollRun, "review"), { code: "PAYROLL_ATTENDANCE_CHANGED" });
+  const next = await generate();
+  await advance(await cold(), next.payrollRun, "review");
+  await advance(await cold(), next.payrollRun, "lock");
+  const beforeReview = await cold();
+  await review(450);
+  await assert.rejects(advance(beforeReview, next.payrollRun, "payment"), { code: "PAYROLL_ATTENDANCE_CHANGED" });
+  assert.equal((await cold()).payrollRuns.find(row => row.id === next.payrollRun.id).status, "locked");
+}
+
+async function checkLatePunchAfterReview() {
+  const stale = await cold();
+  const current = await cold();
+  const batch = { ...base.attendanceImportBatches[0], id: "ATB-LATE-SYNTHETIC", fetchedCount: 1, importedCount: 1 };
+  const late = { ...base.attendancePunches[0], id: "ATP-LATE-SYNTHETIC", externalPunchId: "PUNCH-LATE-SYNTHETIC",
+    importBatchId: batch.id, punchedAt: `${lunchTestDate}T18:30:00+08:00` };
+  await repository.importPunches({ workspace: current, batch, punches: [late] });
+  await assert.rejects(service.generatePayrollDraft({ workspace: stale, body: { month: lunchTestMonth },
+    operatorId: "U-MANAGER-A" }), { code: "PAYROLL_ATTENDANCE_CHANGED" });
+  const review = (workspace) => service.reviewAttendanceDay({ workspace, employeeId, workDate: lunchTestDate,
+    operatorId: "U-MANAGER-A", body: { status: "adjusted", explanation: "合成补卡重新确认", adjustedWorkMinutes: 540 } });
+  await assert.rejects(review(stale), { code: "ATTENDANCE_PUNCHES_CHANGED" });
+  const fresh = await cold();
+  const originalDay = (workspace) => service.buildEmployeeAttendance({ workspace, employeeId, month: lunchTestMonth })
+    .days.find(item => item.workDate === lunchTestDate);
+  assert.equal(originalDay(fresh).status, "pending_review");
+  await review(fresh);
+  const updated = await cold();
+  assert.equal(originalDay(updated).workMinutes, 540);
+  assert.equal(updated.attendanceDayReviews.find(row => row.workDate === lunchTestDate).priorReviews.at(-1).adjustedWorkMinutes, 510);
 }
 
 async function checkMonthlyCoverageWithoutNewPunches() {
@@ -182,7 +264,8 @@ async function checkConcurrentMonthPayments(template) {
     const payrollRun = { ...template.payrollRun, id, payrollMonth: month, revision: index + 1, status: "draft" };
     await repository.createPayrollRun({
       workspace, payrollRun, expectedLatestRevision: index,
-      payrollLines: [{ ...template.payrollLines[0], id: `LINE-${id}`, payrollRunId: id }],
+      payrollLines: [{ ...template.payrollLines[0], id: `LINE-${id}`, payrollRunId: id,
+        calculation: { ...template.payrollLines[0].calculation, attendanceBasis: { punches: [], reviews: {} } } }],
     });
     for (const action of ["review", "lock"]) await service.transitionPayrollRun({
       workspace, payrollRunId: id, action, operatorId: "U-MANAGER-A",
@@ -197,19 +280,19 @@ async function checkConcurrentMonthPayments(template) {
   // Retry the first candidate at the same time to exercise fresh-snapshot replay.
   const sameReceiptWorkspace = await cold();
   const stalePaymentWorkspace = await cold();
-  const outcomes = await Promise.allSettled([pay(0), pay(1), pay(0, sameReceiptWorkspace)]);
+  // Simulate the old browser and API worker being unaware of revision 2.
+  workspaces[0].payrollRuns = workspaces[0].payrollRuns.filter(run => run.id !== ids[1]);
+  const outcomes = await Promise.allSettled([pay(0), pay(1), pay(1, sameReceiptWorkspace)]);
   const paid = (await pool.query("SELECT id FROM payroll_runs WHERE payroll_month=$1 AND status='paid'", [month])).rows;
   assert.equal(paid.length, 1);
   const commits = outcomes.filter((outcome) => outcome.status === "fulfilled").map((outcome) => outcome.value);
-  assert.ok(commits.length >= 1);
+  assert.equal(commits.length, 2);
   assert.ok(commits.every((receipt) => receipt.payrollRun.id === paid[0].id));
   assert.ok(outcomes.filter((outcome) => outcome.status === "rejected")
-    .every((outcome) => outcome.reason.code === "PAYROLL_MONTH_ALREADY_PAID"));
+    .every((outcome) => outcome.reason.code === "PAYROLL_RUN_SUPERSEDED"));
   const winnerIndex = ids.indexOf(paid[0].id);
-  if (winnerIndex === 0) {
-    assert.equal(commits.length, 2);
-    assert.equal(commits.filter((receipt) => receipt.replayed).length, 1);
-  }
+  assert.equal(winnerIndex, 1);
+  assert.equal(commits.filter((receipt) => receipt.replayed).length, 1);
   const replay = await pay(winnerIndex, await cold());
   assert.equal(replay.replayed, true);
   assert.equal(replay.payrollRun.paidAt, commits[0].payrollRun.paidAt);

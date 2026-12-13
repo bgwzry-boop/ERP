@@ -25,6 +25,7 @@ export async function checkPayrollApi(runtime, { baseUrl, scheduleHeaders, postJ
     baseUrl,
     "/api/payroll/runs/PAY-LIVE-API-EVIDENCE-202608/lines/EMP-LIVE-MANAGER-001/adjustment",
     {
+      expectedValues: { performanceAward: 0, leaveDeduction: 0, otherDeduction: 0 },
       performanceAward: 320,
       leaveDeduction: 40,
       otherDeduction: 10,
@@ -60,6 +61,7 @@ export async function checkPayrollApi(runtime, { baseUrl, scheduleHeaders, postJ
     baseUrl,
     "/api/payroll/runs/PAY-LIVE-API-EVIDENCE-202608/lines/EMP-LIVE-MANAGER-001/adjustment",
     {
+      expectedValues: { performanceAward: 0, leaveDeduction: 0, otherDeduction: 0 },
       performanceAward: 320,
       leaveDeduction: 40,
       otherDeduction: 10,

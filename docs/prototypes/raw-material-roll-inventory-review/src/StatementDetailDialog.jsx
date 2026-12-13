@@ -1,3 +1,4 @@
+import { allocationNotice, refundMethods, pendingOverpayment } from "./statement-balance.js";
 import { isVoidedStatement } from "../../../../shared/statementPaymentPolicy.js";
 import { shareStatementImage } from "./statementImage.js";
 import { useEffect, useRef, useState } from "react";
@@ -83,6 +84,7 @@ function StatementDetailSession({ statementId, authState, onClose, onUpdated }) 
       if (live()) download(result.contentBlob, row.fileName);
     });
   }
+  const allocation = detail && allocationNotice(detail);
   return <ReviewDialog labelledBy="statement-detail-title" className="finance-dialog" onClose={close}>
     <header><div><span>{statementId}</span><h2 id="statement-detail-title">对账明细</h2><p>{detail ? `${detail.customerName || detail.customerId} · ${detail.period || "账期待维护"} · ${detail.status === "已核销" ? "已结清" : detail.status}` : "读取当前账单"}</p></div><button aria-label="关闭对账明细" disabled={busy} type="button" onClick={close}>×</button></header>
     <div className="finance-dialog-content" aria-busy={loading || busy}>
@@ -90,6 +92,8 @@ function StatementDetailSession({ statementId, authState, onClose, onUpdated }) 
       {detail?.needsResendAfterCorrection ? <p className="finance-notice" role="status">这张对账单发给客户以后，有送货单作废重打改过数量或金额，请重新复制对账图发给客户。</p> : null}
       {loading ? <p role="status">正在读取账单明细…</p> : loadError ? <div role="alert"><p>{loadError}</p><button type="button" onClick={refresh}>重新读取</button></div> : detail ? <>
         <dl className="finance-summary"><div><dt>本期应收</dt><dd>{money(detail.receivable)}</dd></div><div><dt>本期累计实收</dt><dd>{money(detail.received)}</dd></div>{Number(detail.roundingAmount) > 0 ? <div><dt>抹零</dt><dd>{money(detail.roundingAmount)}</dd></div> : null}<div><dt>本期未收</dt><dd>{money(detail.currentUnpaid)}</dd></div><div><dt>历史欠款</dt><dd>{money(detail.historicalDebt)}</dd></div></dl>
+        {pendingOverpayment(detail) > 0 && !isVoidedStatement(detail) && <p className="finance-warning">多收待处理 {money(pendingOverpayment(detail))}，请核对客户实际付款和款项去向。</p>}
+        {allocation && <p className="finance-notice">{allocation}</p>}
         {detail.annualReceiptSummary ? <p className="finance-muted">{detail.annualReceiptSummary.year} 年账本合计：实收 {money(detail.annualReceiptSummary.receivedTotal)}，抹零 {money(detail.annualReceiptSummary.roundingTotal)}。实收按每次累计登记的变化汇总，包含调整；抹零不改写应收。</p> : null}
         <section><h3>本期订单明细</h3>{detail.lineSource === "linked_order" ? <p className="finance-muted">以下为账单关联的订单参考明细，尚未形成留存的对账明细版本；金额以本期账单为准。</p> : null}
           {detail.statementLines.length ? <div className="finance-table-scroll"><table><thead><tr><th>订单 / 产品</th><th>规格</th><th>送货 / 计费数量</th><th>金额</th></tr></thead><tbody>{detail.statementLines.map(row => <tr key={row.statementLineId}><td>{row.orderNo}<br />{row.productName}</td><td>{row.goodsSpec || "未提供"}</td><td>{row.deliveredQty} / {row.chargeableQty}</td><td>{money(row.finalAmount)}</td></tr>)}</tbody></table></div> : <p className="finance-muted">这张账单没有可读取的关联明细。</p>}
@@ -99,7 +103,22 @@ function StatementDetailSession({ statementId, authState, onClose, onUpdated }) 
           {["exact", "variance", "writeoff"].includes(active) ? <StatementSettlementPanel key={`${active}-${detail.revision}-${retry}`} detail={detail} authState={authState} mode={active} onBusyChange={setBusy} onSaved={saved} onRefresh={refresh} /> : <StatementActionPanel key={`${active}-${detail.revision}-${retry}`} detail={detail} authState={authState} mode={active} onBusyChange={setBusy} onSaved={saved} onRefresh={refresh} />}
         </section>}
         <section><h3>实收登记记录</h3><p className="finance-muted">每条为当时登记的本期累计实收，不能把这些记录再相加。</p>{detail.payments.length ? <div className="finance-table-scroll"><table><thead><tr><th>登记时间</th><th>累计实收</th><th>经办人</th><th>依据</th></tr></thead><tbody>{detail.payments.map(row => <tr key={row.paymentRecordId}><td>{evidenceTime(row.paidAt)}</td><td>{money(row.amount)}</td><td>{row.operatorId || "未提供"}</td><td>{row.remark || "未填写"}</td></tr>)}</tbody></table></div> : <p className="finance-muted">尚无实收登记记录。</p>}</section>
-        <section><h3>差额与结清记录</h3>{(detail.varianceRecords ?? []).map(row => <article className="finance-history" key={row.varianceRecordId}><strong>{statementVarianceLabel(row.handlingResult)} · {money(row.amount)}</strong><p>{row.reason} · 经办 {row.operatorId || "未提供"}</p></article>)}{(detail.writeOffRecords ?? []).map(row => <article className="finance-history" key={row.statementWriteOffRecordId}><strong>{row.handlingResult}</strong><p>应收 {money(row.receivableSnapshot)} · 累计实收 {money(row.receivedSnapshot)} · 当时差额 {money(row.varianceSnapshot)}</p><p>{evidenceTime(row.createdAt)} · 经办 {row.recordedBy || "未提供"} · {row.settlementKind === "office_exact_payment" ? "到账和客户凭证已分别核对留存" : "独立决定凭据已留存"}</p></article>)}{!(detail.varianceRecords?.length || detail.writeOffRecords?.length) ? <p className="finance-muted">尚无差额处理或结清记录。</p> : null}</section>
+        <section><h3>差额与结清记录</h3>
+          {(detail.incomingOffsets ?? []).map(row => <article className="finance-history" key={row.varianceRecordId}>
+            <strong>其他账单冲抵本期 · {money(row.amount)}</strong>
+            <p>来源账单 {row.sourceStatementId} · {evidenceTime(row.recordedAt)} · 经办 {row.operatorId || "未提供"}</p>
+          </article>)}
+          {(detail.varianceRecords ?? []).map(row => <article className="finance-history" key={row.varianceRecordId}><strong>{statementVarianceLabel(row.handlingResult)} · {money(row.amount)}</strong><p>{row.reason} · 经办 {row.operatorId || "未提供"}</p>
+          {row.fundsMovement && <p>
+            {row.fundsMovement.targetStatementId && `抵补账单 ${row.fundsMovement.targetStatementId} `}
+            {row.fundsMovement.creditStatementId && `余额来源账单 ${row.fundsMovement.creditStatementId} `}
+            {Number.isSafeInteger(row.fundsMovement.creditAfterCents) && `抵用后余额 ${money(row.fundsMovement.creditAfterCents / 100)} `}
+            {row.fundsMovement.creditId && `余额记录 ${row.fundsMovement.creditId} `}
+            {Number.isSafeInteger(row.fundsMovement.remainingCents) && `剩余 ${money(row.fundsMovement.remainingCents / 100)} `}
+            {row.fundsMovement.refundMethod && `退款方式 ${refundMethods[row.fundsMovement.refundMethod] || row.fundsMovement.refundMethod} `}
+            {row.attachmentId && `凭证 ${detail.attachments?.find(item => item.attachmentId === row.attachmentId)?.fileName || row.attachmentId}`}
+          </p>}
+        </article>)}{(detail.writeOffRecords ?? []).map(row => <article className="finance-history" key={row.statementWriteOffRecordId}><strong>{row.handlingResult}</strong><p>应收 {money(row.receivableSnapshot)} · 累计实收 {money(row.receivedSnapshot)} · 当时差额 {money(row.varianceSnapshot)}</p><p>{evidenceTime(row.createdAt)} · 经办 {row.recordedBy || "未提供"} · {row.settlementKind === "office_exact_payment" ? "到账和客户凭证已分别核对留存" : "独立决定凭据已留存"}</p></article>)}{!(detail.incomingOffsets?.length || detail.varianceRecords?.length || detail.writeOffRecords?.length) ? <p className="finance-muted">尚无差额处理或结清记录。</p> : null}</section>
         <details><summary>发送、客户确认与凭证</summary>
           {(detail.sendRecords ?? []).map(row => <article className="finance-history" key={row.sendRecordId}><strong>发送给 {row.sentTo || "未记录接收人"}</strong><p>{evidenceTime(row.sentAt)} · {row.channel} · {row.remark || "未填写说明"}</p></article>)}
           {(detail.confirmationRecords ?? []).map(row => <article className="finance-history" key={row.confirmationRecordId}><strong>{row.confirmedByCustomer || "客户"}的回复</strong><p>{evidenceTime(row.confirmedAt)} · {row.content}</p></article>)}

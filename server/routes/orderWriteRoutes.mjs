@@ -64,13 +64,19 @@ export async function handleOrderWriteRoutes({
   const confirmDraftMatch = url.pathname.match(/^\/api\/order-drafts\/([^/]+)\/confirm$/);
   if (method === "POST" && confirmDraftMatch) {
     if (!requireActionPermission(response, permissionContext, writeActionPermissions.confirmOrderDraft)) return true;
-    sendCommandResponse(response, await orderDraftCommandService.confirmOrderDraft({
+    const result = await orderDraftCommandService.confirmOrderDraft({
       actionPermissions: permissionContext?.actionPermissions ?? [],
       workspace,
       draftId: decodeURIComponent(confirmDraftMatch[1]),
       body,
       operatorId: getPermissionOperatorId(permissionContext, authContext, "U-OFFICE-A"),
-    }));
+    });
+    if (result.code === "ORDER_DRAFT_BLOCKED" && result.details) {
+      // The business-error adapter spreads details into the response body.
+      // Return only this failed confirm's own committed revision and receipt.
+      const { draftId, clientRevision, operationLogId } = result.details;
+      sendCommandResponse(response, { ...result, details: { details: { draftId, clientRevision, operationLogId } } }, { includeErrorDetails: true });
+    } else sendCommandResponse(response, result);
     return true;
   }
 

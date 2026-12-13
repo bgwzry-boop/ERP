@@ -1,3 +1,5 @@
+import { pendingOverpayment } from "./statement-balance.js";
+import { statementSendIsCurrent } from "../../../../shared/statementCorrectionEvidence.js";
 import { getStatementPaymentBlocker } from "../../../../shared/statementPaymentPolicy.js";
 import { CUSTOMER_ROUNDING_REASON_KINDS, roundingShareOfBill } from "../../../../shared/statementUnderpaymentNotice.js";
 import { useRef, useState } from "react";
@@ -21,7 +23,8 @@ export function StatementActionPanel({ detail, authState, mode, onBusyChange, on
   const [channel, setChannel] = useState("wechat");
   const [reason, setReason] = useState("");
   const [roundingKind, setRoundingKind] = useState("");
-  const [sendId, setSendId] = useState(detail.sendRecordId || "");
+  const currentSends = (detail.sendRecords ?? []).filter(row => statementSendIsCurrent(detail, row));
+  const [sendId, setSendId] = useState(currentSends.find(row => row.sendRecordId === detail.sendRecordId)?.sendRecordId || "");
   const [verified, setVerified] = useState(false);
   const [snapshot, setSnapshot] = useState(null);
   const [files, setFiles] = useState([]);
@@ -31,7 +34,7 @@ export function StatementActionPanel({ detail, authState, mode, onBusyChange, on
   const attachments = [...(detail.attachments ?? []), ...files.map(row => row.attachment).filter(Boolean)]
     .filter((row, index, all) => row.ownerType === "statement" && row.ownerId === detail.id && row.purpose === purpose && row.status === "uploaded" && row.hasContent === true
       && all.findIndex(item => item.attachmentId === row.attachmentId) === index);
-  const blocked = payment ? getStatementPaymentBlocker(detail) : confirmation && !(detail.sendRecords ?? []).length ? "请先登记实际发送的对账单，再登记客户回复。" : "";
+  const blocked = payment ? getStatementPaymentBlocker(detail) : confirmation && !currentSends.length ? "请先登记实际发送的对账单，再登记客户回复。" : "";
   let draftPayment = null;
   if (payment && String(amount).trim()) {
     try { draftPayment = paymentReview(detail, amount); } catch { draftPayment = null; }
@@ -45,7 +48,7 @@ export function StatementActionPanel({ detail, authState, mode, onBusyChange, on
     try {
       if (!verified || !reason.trim()) throw new Error("请填写实际依据，并勾选核对确认。");
       if (!payment && !person.trim()) throw new Error(confirmation ? "请填写客户回复人。" : "请填写实际接收人。");
-      if (confirmation && !detail.sendRecords.some(row => row.sendRecordId === sendId)) throw new Error("请选择本张对账单的发送记录。");
+      if (confirmation && !currentSends.some(row => row.sendRecordId === sendId)) throw new Error("请选择本张对账单的发送记录。");
       if (files.some(row => !row.attachment)) throw new Error("还有附件未上传成功，请完成上传或移除后再核对。");
       const totals = payment ? paymentReview(detail, amount) : null;
       // Owner 2026-10-29: any 抹零 settles directly, but the office must pick why.
@@ -88,13 +91,16 @@ export function StatementActionPanel({ detail, authState, mode, onBusyChange, on
 
   if (!hasFinancePermission(authState, permission)) return <p className="finance-muted">当前账号没有{title}权限。</p>;
   if (blocked) return <p className="finance-muted">{blocked}</p>;
+  if (payment && pendingOverpayment(detail) > 0) return <p className="finance-warning">
+    多收待处理 {money(pendingOverpayment(detail))}。请到「差额处理」选择转入余额、退回客户或抵补其他账单，处理前不能重复登记。
+  </p>;
   return <section className="finance-action-panel" aria-label={title}>
     {payment ? <p>这里保存的是<strong>本期累计实收</strong>，须包含以前到账的款项。低于应收的差额记为抹零，账期立即结清，并通知老板、财务、管理待阅。应收金额保持不变。</p> : <p>{confirmation ? "填写客户实际回复；发送成功或已读不代表客户确认。" : "请先通过微信等实际渠道发送，再登记发送记录。此操作不会代发消息。"}</p>}
     <fieldset disabled={action.busy || Boolean(snapshot)}>
       <legend className="sr-only">{title}内容</legend>
       <div className="finance-form-grid">
         {payment ? <><label>本期累计实收（元）<input inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} placeholder={`原累计 ${money(detail.received)}`} /></label><label>收款方式<select value={method} onChange={event => setMethod(event.target.value)}><option value="bank_transfer">银行转账</option><option value="wechat">微信</option><option value="alipay">支付宝</option><option value="cash">现金</option><option value="other">其他</option></select></label></> : <><label>{confirmation ? "客户回复人" : "实际接收人"}<input value={person} onChange={event => setPerson(event.target.value)} /></label><label>实际渠道<select value={channel} onChange={event => setChannel(event.target.value)}><option value="wechat">微信</option><option value="email">邮件</option><option value="other">其他</option></select></label></>}
-        {confirmation ? <label className="finance-span">关联发送记录<select value={sendId} onChange={event => setSendId(event.target.value)}><option value="">请选择</option>{detail.sendRecords.map(row => <option key={row.sendRecordId} value={row.sendRecordId}>{row.sendRecordId} · {row.sentTo || "未记录接收人"}</option>)}</select></label> : null}
+        {confirmation ? <label className="finance-span">关联发送记录<select value={sendId} onChange={event => setSendId(event.target.value)}><option value="">请选择</option>{currentSends.map(row => <option key={row.sendRecordId} value={row.sendRecordId}>{row.sendRecordId} · {row.sentTo || "未记录接收人"}</option>)}</select></label> : null}
         {payment ? <label>抹零原因（实收低于应收时必选）<select value={roundingKind} onChange={event => setRoundingKind(event.target.value)}><option value="">没有抹零 / 请选择</option>{CUSTOMER_ROUNDING_REASON_KINDS.map(kind => <option key={kind} value={kind}>{kind}</option>)}</select></label> : null}
         <label className="finance-span">{payment ? "到账及调整依据" : confirmation ? "客户回复原文或准确摘要" : "发送说明"}<textarea value={reason} rows={3} onChange={event => setReason(event.target.value)} /></label>
       </div>
@@ -105,7 +111,7 @@ export function StatementActionPanel({ detail, authState, mode, onBusyChange, on
       <label className="finance-check"><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} />{payment ? "已核对累计到账，确认没有遗漏以前的收款。" : confirmation ? "以上为客户实际回复，我已核对。" : "已实际发送给上述接收人。"}</label>
     </fieldset>
     {!snapshot && roundingRequired ? <p className="finance-warning" role="status">抹零 {money(draftPayment.unpaid)} · 占账单 {roundingShareOfBill(draftPayment.unpaid, detail.receivable)}%{roundingValid ? "" : "。请选择抹零原因后才能核对。"}</p> : null}
-    {snapshot ? <div className="finance-confirm" role="status"><h4>保存前核对</h4><p>{detail.customerName || detail.customerId} · {detail.id} · {detail.period || "未提供账期"}</p>{payment ? <><dl><div><dt>原累计实收</dt><dd>{money(snapshot.totals.previous)}</dd></div><div><dt>保存后累计</dt><dd>{money(snapshot.totals.amount)}</dd></div><div><dt>本次变更</dt><dd>{money(snapshot.totals.difference)}</dd></div><div><dt>{snapshot.totals.unpaid > 0 ? "抹零" : "剩余未收"}</dt><dd>{money(snapshot.totals.unpaid)}{snapshot.totals.unpaid > 0 ? ` · 占账单 ${roundingShareOfBill(snapshot.totals.unpaid, snapshot.statement.receivable)}%` : ""}</dd></div></dl>{snapshot.totals.unpaid > 0 ? <p>确认后这笔差额记为抹零（{snapshot.input.roundingReasonKind}），账期立即结清，并通知老板、财务、管理查看。应收仍是原账单金额。</p> : null}</> : <p>{snapshot.input.sentTo} · {snapshot.input.reason}</p>}{snapshot.totals?.difference < 0 ? <p className="finance-warning">累计实收将减少，请再次确认调整依据。</p> : null}{snapshot.totals?.overpaid > 0 ? <p className="finance-warning">累计实收超过本期应收 {money(snapshot.totals.overpaid)}，请核对是否含其他账期款项。</p> : null}<div className="finance-actions"><button disabled={action.busy} onClick={() => setSnapshot(null)} type="button">返回修改</button><button className="primary" disabled={action.busy || action.conflict} onClick={submit} type="button">{action.busy ? "保存中…" : "确认保存"}</button></div></div> : <button className="primary" disabled={action.busy || !reviewReady} onClick={review} type="button">核对本次登记</button>}
+    {snapshot ? <div className="finance-confirm" role="status"><h4>保存前核对</h4><p>{detail.customerName || detail.customerId} · {detail.id} · {detail.period || "未提供账期"}</p>{payment ? <><dl><div><dt>原累计实收</dt><dd>{money(snapshot.totals.previous)}</dd></div><div><dt>保存后累计</dt><dd>{money(snapshot.totals.amount)}</dd></div><div><dt>本次变更</dt><dd>{money(snapshot.totals.difference)}</dd></div><div><dt>{snapshot.totals.unpaid > 0 ? "抹零" : "剩余未收"}</dt><dd>{money(snapshot.totals.unpaid)}{snapshot.totals.unpaid > 0 ? ` · 占账单 ${roundingShareOfBill(snapshot.totals.unpaid, snapshot.statement.receivable)}%` : ""}</dd></div></dl>{snapshot.totals.unpaid > 0 ? <p>确认后这笔差额记为抹零（{snapshot.input.roundingReasonKind}），账期立即结清，并通知老板、财务、管理查看。应收仍是原账单金额。</p> : null}</> : <p>{snapshot.input.sentTo} · {snapshot.input.reason}</p>}{snapshot.totals?.difference < 0 ? <p className="finance-warning">累计实收将减少，请再次确认调整依据。</p> : null}{snapshot.totals?.overpaid > 0 ? <p className="finance-warning">累计实收超过本期应收 {money(snapshot.totals.overpaid)}。保存后进入「多收待处理」，请在「差额处理」中登记这笔款项的去向。</p> : null}<div className="finance-actions"><button disabled={action.busy} onClick={() => setSnapshot(null)} type="button">返回修改</button><button className="primary" disabled={action.busy || action.conflict} onClick={submit} type="button">{action.busy ? "保存中…" : "确认保存"}</button></div></div> : <button className="primary" disabled={action.busy || !reviewReady} onClick={review} type="button">核对本次登记</button>}
     {action.error ? <p role="alert" className="finance-error">{action.error}</p> : null}
     {action.conflict ? <button disabled={action.busy} onClick={onRefresh} type="button">刷新账单后重新核对</button> : null}
   </section>;

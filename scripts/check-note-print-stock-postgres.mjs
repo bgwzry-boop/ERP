@@ -53,9 +53,9 @@ try {
   };
   await checkFulfillmentNoteReadinessPostgres({ pool, services, prepare });
   const stock = async () => (await pool.query("SELECT on_hand_qty, reserved_qty FROM inventory_items WHERE id = 'INV-NP-1'")).rows[0];
-  const fulfillment = async (id) => (await pool.query("SELECT stock_deducted_at, stock_deduction_note, status FROM fulfillment_records WHERE id = $1", [id])).rows[0];
+  const fulfillment = async (id) => (await pool.query("SELECT stock_deducted_at, stock_deduction_note, status, receiver_name FROM fulfillment_records WHERE id = $1", [id])).rows[0];
   const print = async (id, key, extra = {}) => services.fulfillmentPrintCommandService.printFulfillment({ workspace: await prepare(), fulfillmentId: id, operatorId: "U-OFFICE-A",
-    body: { documentType: "pickup_note", pickerName: "提货人甲", idempotencyKey: key, ...extra } });
+    body: { documentType: "pickup_note", ...(extra.printAction === "reprint" ? {} : { pickerName: "提货人甲" }), idempotencyKey: key, ...extra } });
   const confirm = async (jobId, key) => services.printJobLifecycleService.confirmBrowserPrint({ workspace: await prepare(), printJobId: jobId, operatorId: "U-OFFICE-A", body: { confirmed: true, idempotencyKey: key } });
   const prepareStock = async (id, key, preparedQty, note = "") => {
     const workspace = await prepare();
@@ -135,8 +135,10 @@ try {
   const corrected = await services.fulfillmentPrintCommandService.correctFulfillmentNote({ workspace: await prepare(), fulfillmentId: "F-NP-1", operatorId: "U-OFFICE-A",
     body: { pickerName: "更正提货人", reason: "客户核实后更正提货人", idempotencyKey: "np-shipped-correction" } });
   assert.ok(corrected.response, JSON.stringify(corrected));
-  const historyNote = await print("F-NP-1", "np-shipped-reprint", { pickerName: "更正提货人", printAction: "reprint", previousPrintRecordId: corrected.response.previousPrintRecordId, reprintReason: "更正提货人" });
+  assert.equal((await fulfillment("F-NP-1")).receiver_name, "更正提货人");
+  const historyNote = await print("F-NP-1", "np-shipped-reprint", { printAction: "reprint", previousPrintRecordId: corrected.response.previousPrintRecordId, reprintReason: "更正提货人" });
   assert.ok(historyNote.printJob, JSON.stringify(historyNote));
+  assert.equal(historyNote.printTemplate.fields.pickerName, "更正提货人");
   assert.equal(historyNote.paperOutboundDocument ?? null, null);
   assert.equal((await confirm(historyNote.printJob.printJobId, "np-shipped-reconfirm")).printJob.jobStatus, "printed");
   assert.deepEqual(await stock(), { on_hand_qty: 700, reserved_qty: 200 }, "已出库的单据更正重打仍只扣一次");

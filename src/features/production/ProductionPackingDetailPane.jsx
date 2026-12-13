@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react";
+import { isDirectProductionOrderType, isReplenishmentRow } from "../../../shared/orderRouting.js";
 import {
   DataState,
   DataTable,
@@ -20,6 +21,9 @@ import {
 } from "./ProductionPackingDetailSections.jsx";
 import { ProductionExceptionPanel } from "./ProductionExceptionPanel.jsx";
 
+const SinglePackingWorkbench = lazy(() => import("../packing/SinglePackingWorkbench.jsx").then(module => ({
+  default: module.SinglePackingWorkbench,
+})));
 const ProductionPrintWorkspaceDetail = lazy(() => import("./ProductionPrintWorkspaceDetail.jsx").then((module) => ({
   default: module.ProductionPrintWorkspaceDetail,
 })));
@@ -52,14 +56,14 @@ export function ProductionPackingDetailPane({ runtime }) {
     productionExceptionTitle, productionExceptionType, productionReportConfirmation,
     productionReportConfirmationRef, publishScheduleDisabled, publishScheduleTitle,
     reportDailyDisabled, reportDailyTitle, reportDisabled, reportExceptionQty,
-    reportMachineCount, reportQualifiedQty, reportTitle, requestPackingCompletion,
+    reportMachineCount, reportQualifiedQty, quantityDraft, reportTitle, requestPackingCompletion,
     requestProductionExceptionResolutionConfirmation, requestProductionReportConfirmation,
     requestScheduleAction, returnToPackingCompletionEdit,
     returnToProductionExceptionResolutionEdit, returnToProductionReportEdit,
     scheduleActionConfirmation, scheduleActionSubmitting, scheduleDecision,
     scheduleDecisionPayload, scheduleDirectAllowed, onScheduleEvidenceReady, selectedFinishedGoodsPhoto,
     selectedPackingTask, selectedProductionLine, selectedProductionMachineId,
-    selectedPublishedScheduleId, setScheduleDecision, submitProductionException,
+    selectedPublishedScheduleId, onRefreshProduction, setScheduleDecision, submitProductionException,
     updatePackingInput, updateReportInput, visibleSourceDetail,
   } = runtime;
 
@@ -127,6 +131,7 @@ export function ProductionPackingDetailPane({ runtime }) {
                   reportExceptionQty={reportExceptionQty}
                   reportMachineCount={reportMachineCount}
                   reportQualifiedQty={reportQualifiedQty}
+                  quantityDraft={quantityDraft}
                   reportTitle={reportTitle}
                   selectedProductionLine={selectedProductionLine}
                 />
@@ -218,6 +223,11 @@ export function ProductionPackingDetailPane({ runtime }) {
                 reportDisabled={reportDisabled}
               />
             </>
+          ) : authState?.session?.accessToken && isDirectProductionOrderType(detailLine.orderType) ? (
+            <Suspense fallback={<p role="status">正在读取本明细打包任务…</p>}>
+              <SinglePackingWorkbench authState={authState} packingTaskId={selectedPackingTask.packingTaskId}
+                orderLineId={selectedPackingTask.orderLineId} disabled={packingDisabled} onSaved={onRefreshProduction} />
+            </Suspense>
           ) : (
             <PackingCompletionSection
               confirmation={packingCompletionConfirmation}
@@ -238,8 +248,10 @@ export function ProductionPackingDetailPane({ runtime }) {
             items={[
               detailMode === "production" ? "车间完成生产" : "生产完成进入打包",
               detailMode === "production" ? "办公室/生产管理确认合格数量" : "打包工确认实际包裹",
-              detailMode === "production" ? "入库并生成订单占用" : "生成包裹和标签下一步",
-              detailMode === "production" ? "进入待打包" : "出库/拉走时再扣库存",
+              ...(detailMode === "packing" ? ["生成包裹和标签下一步", "按交付方式办理出库"]
+                : isReplenishmentRow(detailLine) ? ["制袋完成后补入本厂库存"]
+                : isDirectProductionOrderType(detailLine.orderType) ? ["最终工序完成后按单打包"]
+                : ["入库并生成订单占用", "进入待打包"]),
             ]}
           />
           </div>

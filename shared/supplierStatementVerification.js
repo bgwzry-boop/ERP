@@ -1,0 +1,162 @@
+import { supplierAmountCents } from "./supplierSettlementMoney.js";
+
+const cleanText = value => String(value ?? "").trim();
+
+const supplierAliasGroups = [
+  ["人意无纺布", "人意无纺布销售单", "振恒"],
+  ["宁晋县达翔塑料制品", "达翔塑料", "北陈", "北陈辅料", "河北北陈无纺布"],
+  ["宁晋县腾胜无纺布", "腾胜无纺布", "腾胜"],
+  ["河北宏尚无纺布", "宏尚无纺布", "白候", "白侯"],
+  ["新乐市鑫隆宏无纺布", "鑫隆宏无纺布", "鑫隆宏"],
+];
+
+export function suppliersAreEquivalent(left, right) {
+  const leftKey = normalizeSupplierName(left);
+  const rightKey = normalizeSupplierName(right);
+  if (!leftKey || !rightKey) return false;
+  if (leftKey === rightKey) return true;
+  return supplierAliasGroups.some((group) => {
+    const aliases = group.map(normalizeSupplierName);
+    return aliases.includes(leftKey) && aliases.includes(rightKey);
+  });
+}
+
+export function normalizedSupplierAliases(value) {
+  const key = normalizeSupplierName(value);
+  if (!key) return [];
+  const group = supplierAliasGroups.find((names) => names.map(normalizeSupplierName).includes(key));
+  return group ? [...new Set(group.map(normalizeSupplierName))] : [key];
+}
+
+export function normalizeSupplierName(value) {
+  return cleanText(value)
+    .replace(/[\s·,，。()（）\-_/]/g, "")
+    .replace(/有限责任公司|股份有限公司|有限公司|销售单|销货单|送货单|退货单|无纺布/g, "");
+}
+
+const eligibleReceipts = new Set([
+  "已复核待打印标签", "已入库待补打标签", "已打印待贴标", "部分贴标", "已贴标/可用库存", "已贴标入库/可用", "已入库",
+  "已领料/机边", "部分领料/机边", "部分消耗确认", "已消耗确认", "供应商退货暂存", "部分供应商退货暂存", "部分已退厂", "已退厂",
+  "余料待复核", "余料已复核", "部分余料待复核", "部分余料已复核",
+]);
+
+function batchKey(value) {
+  const text = cleanText(value).replace(/^(?:批号|卷号)\s*[:：]?\s*/u, "");
+  return /^待核对/u.test(text) ? "" : text;
+}
+
+function sameWeight(actual, expected) {
+  return Math.abs(actual - expected) <= Math.max(0.5, expected * 0.01);
+}
+
+// Recompute the match from the original receipt, never from today's remaining roll weight.
+export function matchSupplierReceipt(row, inbounds = [], supplierName = row.supplierName) {
+  const candidates = [];
+  const documentNo = cleanText(row.documentNo);
+  const batch = batchKey(row.batchNo);
+  const weight = Math.abs(Number(row.rollWeightKg || row.totalWeightKg));
+  const isReturn = row.lineType === "return";
+  for (const source of inbounds ?? []) {
+    if (!source?.id || !suppliersAreEquivalent(source.supplierName, supplierName)
+      || (row.supplierName && !suppliersAreEquivalent(source.supplierName, row.supplierName))) continue;
+    if (isReturn ? source.documentDirection !== "supplier_return" || source.status !== "退货单已复核"
+      : source.documentDirection === "supplier_return" || !eligibleReceipts.has(source.status)) continue;
+    const sourceNo = cleanText(source.deliveryNoteNo);
+    if (documentNo && sourceNo && documentNo !== sourceNo) continue;
+    const matchedDocument = Boolean(documentNo && documentNo === sourceNo);
+    const rolls = source.rolls ?? [];
+    const batchRolls = batch ? rolls.filter(roll => batch === batchKey(roll.supplierRollNo)) : [];
+    if (!matchedDocument && !batchRolls.length && (documentNo || batch)) continue;
+    const reasons = [];
+    if (matchedDocument) reasons.push("供应商单号精确匹配");
+    if (batchRolls.length) reasons.push("批号/卷号匹配");
+    const rollWeights = (batchRolls.length ? batchRolls : rolls).map(roll => Number(roll.originalWeightKg || roll.weightKg)).filter(n => n > 0);
+    const total = Math.abs(Number(source.totalWeightKg));
+    const nearWeight = weight > 0 && (rollWeights.some(value => sameWeight(weight, value))
+      || (!batchRolls.length && total > 0 && sameWeight(weight, total)));
+    if (nearWeight) reasons.push("重量相符");
+    const conflict = weight > 0 && !nearWeight && (rollWeights.length || total > 0);
+    const ambiguous = batchRolls.length > 1 || (batch && !batchRolls.length && rolls.some(roll => batchKey(roll.supplierRollNo)));
+    if (conflict) reasons.push("原单重量不符");
+    if (ambiguous) reasons.push("批号不唯一或不符");
+    if (!matchedDocument && !batchRolls.length && !nearWeight) continue;
+    candidates.push({
+      inboundId: source.id, rollId: batchRolls.length === 1 ? batchRolls[0].id : "",
+      score: !conflict && !ambiguous && (matchedDocument || batchRolls.length) ? 100 : 60, reasons,
+    });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  const duplicate = candidates.length > 1 && best.score === candidates[1].score;
+  return {
+    matchingStatus: !best ? "unmatched" : best.score >= 90 && !duplicate ? "matched" : "candidate",
+    matchedInboundId: duplicate ? "" : best?.inboundId || "",
+    matchedRollId: duplicate ? "" : best?.rollId || "",
+    matchScore: duplicate ? 60 : best?.score ?? 0,
+    matchReasons: duplicate ? ["存在多个匹配单据"] : best?.reasons ?? [],
+    matchCandidates: candidates.slice(0, 3),
+  };
+}
+
+export function statementControlKind(label) {
+  const text = cleanText(label).replace(/\s+/gu, "");
+  if (/退货|纸管|扣|欠款|余额|历史|期初|上期/u.test(text)) return "";
+  if (/应付.*(?:总计|合计|金额)|(?:总计|合计).*应付/u.test(text)) return "payable";
+  if (/小计/u.test(text)) return "subtotal";
+  return /合计|总计/u.test(text) ? "total" : "";
+}
+
+export function statementItemControlKind(item, rows, adjustments = []) {
+  const label = cleanText(item.label).replace(/\s+/gu, "");
+  const precedes = row => row !== item && row.sourceSheet === item.sourceSheet
+    && (Number(row.sourceRow) || 1) < (Number(item.sourceRow) || Infinity);
+  // A standalone return amount has to be reconciled. A footer that repeats
+  // the return detail on this sheet must not create a second deduction.
+  if (/退货(?:金额)?(?:合计|总计|小计)|(?:合计|总计|小计)退货/u.test(label)
+    && !/欠款|余额|历史|期初|上期/u.test(label)
+    && (rows.some(row => row.lineType === "return" && precedes(row))
+      || adjustments.some(row => row.adjustmentType === "return_adjustment" && row.isCurrentPeriod !== false
+        && row.returnMatchStatus !== "erp_return_adjustment" && precedes(row)))) {
+    return label.includes("小计") ? "return_subtotal" : "return_total";
+  }
+  return statementControlKind(label);
+}
+
+// Check printed totals against lines on the same sheet. Subtotals restart
+// after the last subtotal. Neither kind of total creates a payable line.
+export function verifyStatementControls(rows, adjustments) {
+  const issues = [];
+  const subtotals = new Map();
+  const singleSheet = new Set(rows.map(row => row.sourceSheet)).size === 1;
+  const controls = adjustments.filter(item => statementItemControlKind(item, rows, adjustments))
+    .sort((a, b) => Number(a.sourceRow) - Number(b.sourceRow));
+  for (const control of controls) {
+    const kind = statementItemControlKind(control, rows, adjustments);
+    const returnOnly = kind.startsWith("return_");
+    const group = `${control.sourceSheet}:${kind}`;
+    const through = Number(control.sourceRow) || Infinity;
+    const from = subtotals.get(group) || 0;
+    const inScope = row => (!control.sourceSheet || row.sourceSheet === control.sourceSheet)
+      && (Number(row.sourceRow) || 1) > from && (Number(row.sourceRow) || 1) < through;
+    const entries = rows.filter(row => inScope(row) && (!returnOnly || row.lineType === "return"));
+    if (kind.endsWith("subtotal")) subtotals.set(group, through);
+    if (kind === "payable" || returnOnly) entries.push(...adjustments.filter(item =>
+      !controls.includes(item) && item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
+      && (!returnOnly || item.adjustmentType === "return_adjustment")
+      && (inScope(item) || (kind === "payable" && singleSheet && item.returnMatchStatus === "erp_return_adjustment"))));
+    const cents = entries.map(item => {
+      const value = supplierAmountCents(item.amount);
+      return value !== null && (item.adjustmentType === "return_adjustment" || item.lineType === "return") ? -Math.abs(value) : value;
+    });
+    const expected = cents.reduce((sum, n) => sum + n, 0);
+    const reported = supplierAmountCents(control.amount);
+    const printed = returnOnly && reported !== null ? -Math.abs(reported) : reported;
+    if (printed === null || !cents.length || cents.includes(null) || expected !== printed) {
+      const detail = printed === null || !cents.length || cents.includes(null) ? "缺少可核对金额"
+        : `票面 ${(printed / 100).toFixed(2)} 元，计算 ${(expected / 100).toFixed(2)} 元，差额 ${((printed - expected) / 100).toFixed(2)} 元`;
+      issues.push({ id: `check-${control.id}`, severity: "error", severityLabel: "阻断",
+        message: `${control.sourceSheet || ""} 第 ${control.sourceRow || "?"} 行合计核对失败，${detail}，请核实后重新上传。` });
+    }
+  }
+  return issues;
+}

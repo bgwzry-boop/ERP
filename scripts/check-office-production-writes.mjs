@@ -343,6 +343,30 @@ assert.equal(reviewCase.states.todos.value[0].id, "TODO-NOTIFY-001");
 assert.equal(reviewCase.counters.todo, 1);
 assert.match(reviewResult.feedback, /客户消息仍由办公室人工发送/);
 
+const replenishmentLine = { ...baseOrderLine, orderType: "stock", fulfillment: "补库入库" };
+const replenishmentCase = createCase({
+  orderLines: [replenishmentLine],
+  production: { productionTasks: [replenishmentLine], packingTasks: [], reportResultsByLineId: {} },
+  api: {
+    reportOfficeProductionComplete: async input => {
+      assert.equal(input.additionalQualifiedQty, 400);
+      assert.equal(input.previousQualifiedQty, 600);
+      return { source: "api", orderLineId: "OL-001", orderLineStatus: "已入库", qualifiedQty: 1000,
+        inventoryItemId: "INV-001", reservationId: "", packingTaskId: "" };
+    },
+  },
+});
+const replenishmentResult = await replenishmentCase.actions.executeProductionPackingAction({
+  action: "报工完成", payload: { orderLineId: "OL-001", previousQualifiedQty: 600, additionalQualifiedQty: 400,
+    qualifiedQty: 1000, productionReportConfirmed: true },
+});
+assert.equal(replenishmentCase.states.inventory.value[0].inStock, 1100);
+assert.equal(replenishmentCase.states.inventory.value[0].reserved, 20);
+assert.equal(replenishmentCase.states.orderLines.value[0].inventory, "已入库");
+assert.equal(replenishmentCase.states.production.value.packingTasks.length, 0);
+assert.match(replenishmentResult.feedback, /已完成补库/);
+assert.doesNotMatch(replenishmentResult.feedback, /占用|待打包/);
+
 const reportCase = createCase();
 const reportResult = await reportCase.actions.executeProductionPackingAction({
   action: "报工完成",

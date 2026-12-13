@@ -431,7 +431,7 @@ try {
       printColor: "黑色",
       printContent: "合成补单商标A",
       productName: "合成补单商标A",
-      artworkStatus: "uploaded",
+      artworkStatus: "existing_artwork",
     }));
     return created.body;
   }

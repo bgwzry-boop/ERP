@@ -1,7 +1,9 @@
 import { InfoGrid, StatusPill } from "../../shared/ui/operational.jsx";
 import { BusinessDecisionHistoryPanel } from "../../components/BusinessDecisionHistoryPanel.jsx";
 import { DelegatedBusinessDecisionFields } from "../../components/DelegatedBusinessDecisionFields.jsx";
-import { normalizeOrderType } from "../../../shared/orderRouting.js";
+import { ProductionQuantityFields } from "./ProductionQuantityFields.jsx";
+import { incomingRollsLabel } from "../../../shared/externalPrintQuantity.js";
+import { isDirectProductionOrderType, isReplenishmentRow, normalizeOrderType } from "../../../shared/orderRouting.js";
 import {
   buildProductionPackingSourceDetailRows,
   formatCompactDateTime,
@@ -35,7 +37,7 @@ export function ProductionPackingDetailHeader({
       </div>
       <InfoGrid
         rows={[
-          ["计划数量", `${detailLine.qty} 个`],
+          ["计划数量", incomingRollsLabel(detailLine) || `${detailLine.qty} 个`],
           ["交付", detailLine.latest],
           ["交付方式", detailLine.fulfillment],
           ["状态", detailMode === "packing" ? selectedPackingTask.status : detailLine.status],
@@ -43,7 +45,7 @@ export function ProductionPackingDetailHeader({
           ["货品", `${detailLine.product} / ${detailLine.size}`],
           ["颜色/印刷/提手", `${getLineColorSpecLabel(detailLine)} / ${getLinePrintSide(detailLine)}`],
           ["排产发布", detailMode === "production" ? (selectedPublishedScheduleId ? `${selectedProductionMachineId} / ${selectedPublishedScheduleId}` : "未发布到车间任务池") : "生产完成后进入打包"],
-          ["库存键", normalizeOrderType(detailLine?.orderType) === "custom_special" ? "特殊尺寸按单生产，不进入通货库存" : detailInventoryItem ? `${detailInventoryItem.id} / ${detailInventoryItem.zone}` : "未找到匹配库存键"],
+          ["库存键", isDirectProductionOrderType(detailLine?.orderType) ? "按单生产，不进入通货库存" : detailInventoryItem ? `${detailInventoryItem.id} / ${detailInventoryItem.zone}` : "未找到匹配库存键"],
           ["跨日进度", formatProductionDailyProgressLabel(detailLine) || "暂无日报数"],
           ["成品图", detailMode === "production" ? formatProductionFinishedGoodsPhotoLabel(selectedFinishedGoodsPhoto) : "生产侧确认"],
           ["生产异常", detailMode === "production" && latestProductionException ? `${latestProductionException.exceptionType} · ${latestProductionException.continuationMode}` : "无"],
@@ -119,6 +121,7 @@ export function ProductionTaskReportInputs({
   reportExceptionQty,
   reportMachineCount,
   reportQualifiedQty,
+  quantityDraft,
   reportTitle,
   selectedProductionLine,
 }) {
@@ -140,10 +143,10 @@ export function ProductionTaskReportInputs({
       <section className="detail-section">
         <h3>合格产出（用于交付与入库）</h3>
         <div className="detail-form">
-          <label>
-            <span>合格数量</span>
+          {quantityDraft.hasProgress ? <ProductionQuantityFields draft={quantityDraft} onChange={onChange} /> : <label>
+            <span>{normalizeOrderType(selectedProductionLine.orderType) === "external_print" ? "实际印好数量" : "合格数量"}</span>
             <input type="number" min="1" value={reportQualifiedQty} onChange={(event) => onChange("qualifiedQty", event.target.value)} />
-          </label>
+          </label>}
           <label>
             <span>异常/废品数</span>
             <input type="number" min="0" value={reportExceptionQty} onChange={(event) => onChange("exceptionQty", event.target.value)} />
@@ -167,7 +170,7 @@ export function ProductionTaskReportInputs({
       </section>
       <section className="detail-section production-transaction-result">
         <h3>事务结果</h3>
-        <p>报当日数量只记录跨日进度；丝印完成交给制袋，制袋完成才将合格数量入库并占用给该订单。</p>
+        <p>报当日数量只记录跨日进度。{normalizeOrderType(selectedProductionLine.orderType) === "external_print" ? "外加工印完按实印数转入打包。" : isReplenishmentRow(selectedProductionLine) ? "补库制袋完成后入本厂库存。" : "丝印完成交给制袋，制袋完成后进入打包。"}</p>
       </section>
     </>
   );
@@ -236,9 +239,9 @@ export function ProductionReportConfirmationPanel({
         <div>
           <strong id="production-report-confirmation-title">{confirmation.summary.title}</strong>
           <span id="production-report-confirmation-summary">
-            {confirmation.kind === "daily"
+            {confirmation.uncertain ? "上次提交结果未确认，请核对后重试原请求。" : confirmation.kind === "daily"
               ? "确认后才会写入当日进度；按 Esc 可返回修改。"
-              : confirmation.summary.isSilkScreenCompletion ? "确认后结束丝印任务并交给制袋；按 Esc 可返回修改。" : "确认后才会完成生产、入库、占用并创建待打包任务；按 Esc 可返回修改。"}
+              : confirmation.summary.isSilkScreenCompletion ? "确认后结束丝印任务并交给制袋；按 Esc 可返回修改。" : "请核对完工总数和下方处理说明，按 Esc 可返回修改。"}
           </span>
         </div>
         <StatusPill tone="warning">{confirmation.summary.isSilkScreenCompletion ? "丝印完工确认" : "高风险写入"}</StatusPill>
@@ -255,14 +258,14 @@ export function ProductionReportConfirmationPanel({
         {confirmation.summary.effects.map((item) => <li key={item}>{item}</li>)}
       </ul>
       <div className="production-report-confirmation-actions">
-        <button type="button" onClick={onReturnToEdit}>{confirmation.summary.isSilkScreenCompletion ? "还没印完" : "返回修改"}</button>
+        <button type="button" disabled={confirmation.uncertain} onClick={onReturnToEdit}>{confirmation.summary.isSilkScreenCompletion ? "还没印完" : "返回修改"}</button>
         <button
           className="primary-action"
           type="button"
           disabled={confirmation.kind === "daily" ? reportDailyDisabled : reportDisabled}
           onClick={onConfirm}
         >
-          {confirmation.summary.confirmLabel}
+          {confirmation.uncertain ? "重试原当日报数" : confirmation.summary.confirmLabel}
         </button>
       </div>
     </section>

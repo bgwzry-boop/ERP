@@ -1,3 +1,4 @@
+import { requiresPackingQuantityReview } from "./quantityTolerance.js";
 import { isShippedFulfillment } from "./deliveryBatches.js";
 import { isReplenishmentRow, isStockOrderType, normalizeOrderType, stockSupplyRoute } from "./orderRouting.js";
 import { fulfillmentIdOf, isActivePackage, packageAnchorId, packageContents } from "./packageContents.js";
@@ -139,6 +140,9 @@ export function fulfillmentNoteReadiness(workspace, fulfillment, orderLine, opti
   if (items.some(item => item.orderLineId !== lineId || !Number.isSafeInteger(Number(item.packedQty)) || Number(item.packedQty) <= 0)
     || items.reduce((sum, item) => sum + Number(item.packedQty), 0) !== actualQty) {
     return blocked("请核对本批实物包裹，包内合计须与实际数量一致。");
+  }
+  if (requiresPackingQuantityReview(workspace, fulfillment, orderLine)) {
+    return blocked("本批实包与应交数量存在差异，请办公室确认后再打单。");
   }
   const allocated = quantityAlreadyAllocated(workspace, fulfillment, completedPacking);
   if (allocated === null) return blocked("请先核对同一明细已打单批次的实际数量。");

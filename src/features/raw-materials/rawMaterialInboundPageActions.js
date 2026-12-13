@@ -1,3 +1,5 @@
+import { hasConfirmedRawMaterialAttachment } from "../../../shared/rawMaterialReceiptStage.js";
+
 export const RAW_MATERIAL_DELIVERY_NOTE_MAX_PAGES = 4;
 
 export function assertRawMaterialDeliveryNotePageCapacity(existingPageCount, incomingPageCount) {
@@ -129,8 +131,7 @@ export function resolveRawMaterialAttachStage(result) {
   const pendingCount = rolls.filter((roll) => roll.labelStatus === "已打印待贴标").length;
   if (pendingCount > 0 || rolls.length === 0) return null;
   const mismatchCount = rolls.filter((roll) => roll.labelStatus === "标签或实物不符/待确认").length;
-  const availableCount = rolls.filter((roll) => roll.inventoryStatus === "可用").length;
   if (mismatchCount > 0) return "receive-partial";
-  if (availableCount === rolls.length) return "receive-complete";
+  if (rolls.every(hasConfirmedRawMaterialAttachment)) return "receive-complete";
   return "attach";
 }

@@ -1,3 +1,4 @@
+import { checkStatementFundsPersistence } from "./helpers/checkStatementFundsPersistence.mjs";
 import { confirmFixtureStockPreparation } from "./helpers/confirmFixtureStockPreparation.mjs";
 import { createApiSharedServiceRegistry } from "../server/apiSharedServiceRegistry.mjs";
 import assert from 'node:assert/strict';
@@ -27,6 +28,7 @@ try {
   const migrations=loadMigrationFiles();validateMigrationSet(migrations);for(const m of migrations)await pool.query(m.sql);await pool.query(postgresLiveBusinessSeedSql);
   await checkPaymentPersistence(pool);
   await checkCumulativeReceiptTotals(pool);
+  await checkStatementFundsPersistence(pool);
   const lineId='ORD-0629-002-01';
   await pool.query("UPDATE fulfillment_records SET expected_qty=400,actual_qty=400,status='待出库' WHERE id='F002'");
   const addPrice=(version,amount)=>pool.query("INSERT INTO price_snapshots(id,order_line_id,version_no,snapshot_type,chargeable_qty,final_amount,created_by,created_at) VALUES($1,$2,$3,'quantity_adjustment',1200,$4,'U-OFFICE-A',$5)",[`PS-PRINT-${version}`,lineId,version,amount,`2026-09-0${version}T00:00:00Z`]);

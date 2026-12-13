@@ -24,6 +24,7 @@ export function buildProductionReportActionPayload({
   getLinePrintSide,
   getLineRemark,
   reportQualifiedQty,
+  completion,
   reportExceptionQty,
   reportMachineCount,
 }) {
@@ -41,10 +42,11 @@ export function buildProductionReportActionPayload({
       selectedProductionLine.product ?? selectedProductionLine.productName,
       selectedProductionLine.size,
       getLineColorSpecLabel(selectedProductionLine),
+      selectedProductionLine.printColor,
       getLinePrintSide(selectedProductionLine),
       getLineRemark(selectedProductionLine),
     ].filter(Boolean).join(" · "),
-    ...(kind === "daily" ? { dailyQualifiedQty: qualifiedQty } : { qualifiedQty }),
+    ...(kind === "daily" ? { dailyQualifiedQty: qualifiedQty } : { qualifiedQty, ...completion }),
     exceptionQty: Number(reportExceptionQty || 0),
     machineCount: reportMachineCount === "" ? undefined : Number(reportMachineCount),
   };

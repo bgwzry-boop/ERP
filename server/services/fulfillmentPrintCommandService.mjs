@@ -1,6 +1,6 @@
 import { fulfillmentNoteReadiness, isDirectStockShipment, noteDocumentTypes } from "../../shared/fulfillmentNoteReadiness.js";
 import { findAvailableWarehouseExecutor } from "./fulfillmentOperatorCandidatesService.mjs";
-import { autoQuantityDifference } from "../../shared/quantityTolerance.js";
+import { requiresPackageGroupReview, requiresPackingQuantityReview } from "../../shared/quantityTolerance.js";
 import { buildDeliveryBatchFamily, describeBatchProgress } from "../../shared/deliveryBatches.js";
 import { captureWarehouseInstruction } from "./warehouseInstructionQuantityService.mjs";
 import { isActivePackage, packageAnchorId, packageLabelRows } from "../../shared/packageContents.js";
@@ -70,6 +70,10 @@ export function createFulfillmentPrintCommandService({
     const printValidation = validateFulfillmentPrintRequest(workspace, fulfillmentId, printableBody);
     if (printValidation.error) return printValidation;
     const orderLine = findOrderLine(workspace, before.lineId ?? before.orderLineId);
+    if (["express_ltl_label", "package_label"].includes(documentType) && !packageAnchorId(before)
+      && Number(before.actualQty) > 0 && requiresPackingQuantityReview(workspace, before, orderLine)) {
+      return businessError(409, "PACKING_QUANTITY_REVIEW_REQUIRED", "本批实包数量有差异，请办公室核对后再打印。");
+    }
     let onSitePickup = null;
     if (body.onSitePickupEmployeeId != null) {
       const employee = findAvailableWarehouseExecutor(workspace, normalizeText(body.onSitePickupEmployeeId));
@@ -108,13 +112,20 @@ export function createFulfillmentPrintCommandService({
     if (documentType === "package_label" && packageAnchorId(before)) {
       if (packageAnchorId(before) !== fulfillmentId) return businessError(409,"PACKING_GROUP_USE_ANCHOR","请在包组主任务打印独立包裹挂牌。");
       const members=workspace.fulfillments.filter(row=>packageAnchorId(row)===fulfillmentId);
-      // P2-05: a produced order within 1% of the plan needs no office decision.
-      if (members.some(row=>Number(row.actualQty)!==Number(row.expectedQty??row.qty) && !autoQuantityDifference({ orderLine: findOrderLine(workspace, row.lineId ?? row.orderLineId), expectedQty: row.expectedQty ?? row.qty, actualQty: row.actualQty }) && !(workspace.fulfillmentQuantityVarianceResolutions??[]).some(r=>r.fulfillmentId===(row.fulfillmentId??row.id)&&Number(r.expectedQty)===Number(row.expectedQty??row.qty)&&Number(r.actualQty)===Number(row.actualQty)&&["按实际数量出库","赠送数量"].includes(r.resolutionResult)&&!(workspace.fulfillmentExceptions??[]).some(e=>e.fulfillmentId===(row.fulfillmentId??row.id)&&e.exceptionType==="quantity_mismatch"&&!["已解决","已作废"].includes(e.status))))) return businessError(409,"PACKING_QUANTITY_REVIEW_REQUIRED","包组存在数量差异，请办公室核对后再打印。");
+      if (members.some(row => requiresPackageGroupReview(workspace, row, findOrderLine(workspace, row.lineId ?? row.orderLineId)))) {
+        return businessError(409, "PACKING_QUANTITY_REVIEW_REQUIRED", "包组存在数量差异，请办公室核对后再打印。");
+      }
     }
     // 负责人 2026-11-04：实际来拿货的人（客户 A 的单子由 B 来拿）。开单时选或输入，记在本次交付上，
     // 下次给这个客户开单时作为常用拿货人供选择。
     // 送货单由司机送，不记提货人。
-    const pickerName = documentType === "delivery_note" ? "" : normalizeText(printableBody.pickerName);
+    const enteredPicker = normalizeText(printableBody.pickerName);
+    const recordedPicker = normalizeText(before.receiverName);
+    const pickupPaper = ["pickup_note", "outbound_note"].includes(documentType);
+    if (pickupPaper && printableBody.printAction === "reprint" && enteredPicker && enteredPicker !== recordedPicker) {
+      return businessError(409, "FULFILLMENT_PICKER_CHANGED", "提货人与最新单据不一致，请先核对并保存提货人更正。");
+    }
+    const pickerName = pickupPaper ? enteredPicker || recordedPicker : "";
     if (pickerName.length > 20) return businessError(422, "FULFILLMENT_PICKER_NAME_INVALID", "拿货人名字不能超过 20 个字。");
     // 负责人 2026-11-08：送货单 / 自提单打出来就扣成品库存。线上库存不够（或对不上这个货）时，
     // 要出库工看过实物、确认有货才能打；打出来不扣，记一句提醒盘点。

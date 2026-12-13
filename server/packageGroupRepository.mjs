@@ -1,5 +1,5 @@
 import { orderTypeAliasesFor } from "../shared/orderRouting.js";
-import { autoQuantityDifference } from "../shared/quantityTolerance.js";
+import { autoQuantityDifference, latestQuantityResolution, matchesQuantityResolution } from "../shared/quantityTolerance.js";
 import { packageGroupLoadSnapshot } from "./services/packageGroupLoadService.mjs";
 import { createPostgresCoreWorkspaceReadRepository } from "./coreWorkspaceReadRepository.mjs";
 import { createPostgresParameterBinder } from "./postgresSqlParameters.mjs";
@@ -18,10 +18,21 @@ function response(input) {
   const quantityDifferences = input.snapshot.fulfillments.flatMap(f => {
     const source = input.workspace.fulfillments.find(row => fulfillmentIdOf(row)===f.id);
     const expectedQty = Number(source.expectedQty ?? source.qty);
-    if (input.totals[f.id] === expectedQty) return [];
-    const orderLine = (input.workspace.orderLines ?? []).find(row => lineId(row) === lineId(source));
-    const auto = autoQuantityDifference({ orderLine, expectedQty, actualQty: input.totals[f.id] });
-    if (auto) { autoAcceptedDifferences.push({ fulfillmentId:f.id, expectedQty, actualQty:input.totals[f.id], kind:auto.kind, chargeableQty:auto.chargeableQty, freeQty:auto.freeQty, note:auto.note }); return []; }
+    const actualQty = input.totals[f.id];
+    const latest = latestQuantityResolution(input.workspace, f.id);
+    if (latest) {
+      // A recount cannot silently discard a prior office decision, even
+      // when it restores the ordered quantity or falls inside the 1% band.
+      if (matchesQuantityResolution(latest, expectedQty, actualQty)) return [];
+    } else {
+      if (actualQty === expectedQty) return [];
+      const orderLine = (input.workspace.orderLines ?? []).find(row => lineId(row) === lineId(source));
+      const auto = autoQuantityDifference({ orderLine, expectedQty, actualQty });
+      if (auto) {
+        autoAcceptedDifferences.push({ fulfillmentId:f.id, expectedQty, actualQty, kind:auto.kind, chargeableQty:auto.chargeableQty, freeQty:auto.freeQty, note:auto.note });
+        return [];
+      }
+    }
     return [{ fulfillmentId:f.id, expectedQty, actualQty:input.totals[f.id],exceptionId:`EX-PKG-${input.operationLogId}-${f.id}`,todoId:`T-PKG-DIFF-${input.operationLogId}-${f.id}` }];
   });
   return { anchorFulfillmentId: input.anchorId, packingRevision: input.packingRevision, packageIds: input.packages.map(packageIdOf), packages: input.packages,
@@ -101,7 +112,7 @@ export function createPackageGroupRepository({ queryJson, idempotentTransactionJ
       workspace.paperOutboundDocuments=(workspace.paperOutboundDocuments??[]).map(row=>ids.has(row.fulfillmentId)?{...row,status:"已作废",revision:Number(row.revision??1)+1}:row);
       workspace.fulfillmentExceptions=(workspace.fulfillmentExceptions??[]).map(e=>ids.has(e.fulfillmentId)&&e.reasonCode==="packing_physical_difference"&&!["已作废","已解决"].includes(e.status)?{...e,status:"已作废"}:e);
       workspace.todos=(workspace.todos??[]).map(t=>ids.has(t.refId??t.ref)&&(t.type==="待打印标签"||t.type==="数量差异待处理"&&(workspace.fulfillmentExceptions??[]).some(e=>e.todoId===t.id&&e.reasonCode==="packing_physical_difference"))&&t.status!=="已处理"?{...t,status:"已处理",handled:true,handledBy:input.operatorId,handledAt:input.occurredAt,handlingResult:"包组更正后已建立当前版待办"}:t);
-      for(const diff of result.quantityDifferences){workspace.fulfillmentExceptions.push({id:diff.exceptionId,exceptionId:diff.exceptionId,fulfillmentId:diff.fulfillmentId,exceptionType:"quantity_mismatch",expectedQty:diff.expectedQty,actualQty:diff.actualQty,reasonCode:"packing_physical_difference",reason:input.reason,status:"待办公室处理",todoId:diff.todoId,reportedBy:input.operatorId,occurredAt:input.occurredAt});workspace.todos.push({id:diff.todoId,bizNo:diff.todoId,type:"数量差异待处理",refType:"fulfillment",refId:diff.fulfillmentId,status:"未处理",summary:"实物打包数量与本次计划不同，请核对后按有权限的数量差异流程处理",createdBy:input.operatorId,createdAt:input.occurredAt});}
+      for(const diff of result.quantityDifferences){workspace.fulfillmentExceptions.push({id:diff.exceptionId,exceptionId:diff.exceptionId,fulfillmentId:diff.fulfillmentId,exceptionType:"quantity_mismatch",expectedQty:diff.expectedQty,actualQty:diff.actualQty,reasonCode:"packing_physical_difference",reason:input.reason,status:"待办公室处理",todoId:diff.todoId,reportedBy:input.operatorId,occurredAt:input.occurredAt});workspace.todos.push({id:diff.todoId,bizNo:diff.todoId,type:"数量差异待处理",refType:"fulfillment",refId:diff.fulfillmentId,status:"未处理",summary:"实包数量与本次计划或已批准的数量不同，请核对后处理数量差异",createdBy:input.operatorId,createdAt:input.occurredAt});}
       const todo={id:`T-PKG-${input.operationLogId}`,type:"待打印标签",refType:"fulfillment",refId:input.anchorId,ref:input.anchorId,status:"未处理",customerId:current[0]?.customerId,summary:`实物包组 ${input.packages.length} 包；${result.quantityDifferences.length?"数量差异待办公室核对":"等待可信打印挂牌"}`,createdBy:input.operatorId,createdAt:input.occurredAt};
       workspace.todos=[todo,...(workspace.todos??[])];
       workspace.operationLogs=[{id:input.operationLogId,targetType:"fulfillment",targetId:input.anchorId,action:"replace_package_group",before:clone(input.snapshot),after:clone(result),reason:input.reason,operatorId:input.operatorId,occurredAt:input.occurredAt},...(workspace.operationLogs??[])];
@@ -150,7 +161,7 @@ new_packages AS (INSERT INTO packages(id,biz_no,order_line_id,fulfillment_id,pac
   SELECT r.id,r.id,r.line_id,${anchor},r.seq,r.count,r.qty,r.contents,${packRevision},NULL,'待打印标签',${operator},1,${now},${now}
   FROM jsonb_to_recordset(${p.json(input.packages.map(row=>({id:row.packageId,line_id:row.orderLineId,seq:row.packageSeq,count:row.packageCount,qty:row.packedQty,contents:row.contents})) )}) AS r(id text,line_id text,seq integer,count integer,qty integer,contents jsonb),guard WHERE guard.ok RETURNING id),
 updated_f AS (UPDATE fulfillment_records SET actual_qty=(${totals}->>fulfillment_records.id)::int,
-  status=CASE WHEN (${totals}->>fulfillment_records.id)::int=fulfillment_records.expected_qty OR fulfillment_records.id=ANY(${p.textArray((result.autoAcceptedDifferences ?? []).map(d=>d.fulfillmentId))}) THEN '待打印标签' ELSE '数量差异待处理' END,
+  status=CASE WHEN fulfillment_records.id=ANY(${p.textArray(result.quantityDifferences.map(d=>d.fulfillmentId))}) THEN '数量差异待处理' ELSE '待打印标签' END,
   packing_group_anchor_id=${anchor},packing_group_revision=${packRevision},paper_outbound_document_id='',paper_outbound_status='待生成纸单',revision=fulfillment_records.revision+1,updated_at=${now}
   FROM guard WHERE id=ANY(${idParam}) AND guard.ok RETURNING id),
 updated_l AS (UPDATE order_lines SET line_status='待打印标签',revision=revision+1,updated_at=${now} FROM guard WHERE id=ANY(${lineParam}) AND guard.ok RETURNING id),
@@ -161,7 +172,7 @@ created_t AS (INSERT INTO packing_tasks(id,biz_no,order_line_id,planned_qty,actu
 closed_packing_exceptions AS (UPDATE fulfillment_exceptions SET status='已作废',updated_at=${now} FROM guard WHERE fulfillment_id=ANY(${idParam}) AND reason_code='packing_physical_difference' AND status NOT IN('已作废','已解决') AND guard.ok RETURNING id),
 closed_packing_todos AS (UPDATE todos SET status='已处理',handled_by=${operator},handled_at=${now},handling_result='包组更正后已建立当前版待办',updated_at=${now} FROM guard WHERE ref_type='fulfillment' AND ref_id=ANY(${idParam}) AND (type='待打印标签' OR type='数量差异待处理' AND id IN(SELECT todo_id FROM fulfillment_exceptions WHERE reason_code='packing_physical_difference' AND fulfillment_id=ANY(${idParam}))) AND status<>'已处理' AND guard.ok RETURNING id),
 new_quantity_todos AS (INSERT INTO todos(id,biz_no,type,ref_type,ref_id,status,summary,created_by,created_at,updated_at)
- SELECT d.todo_id,d.todo_id,'数量差异待处理','fulfillment',d.fulfillment_id,'未处理','实物打包数量与本次计划不同，请核对后按有权限的数量差异流程处理',${operator},${now},${now}
+ SELECT d.todo_id,d.todo_id,'数量差异待处理','fulfillment',d.fulfillment_id,'未处理','实包数量与本次计划或已批准的数量不同，请核对后处理数量差异',${operator},${now},${now}
  FROM jsonb_to_recordset(${p.json(result.quantityDifferences.map(d=>({todo_id:d.todoId,fulfillment_id:d.fulfillmentId})))}) AS d(todo_id text,fulfillment_id text),guard WHERE guard.ok RETURNING id),
 new_quantity_exceptions AS (INSERT INTO fulfillment_exceptions(id,fulfillment_id,exception_type,expected_qty,actual_qty,reason_code,reason,status,todo_id,reported_by,occurred_at,created_at,updated_at)
  SELECT d.id,d.fulfillment_id,'quantity_mismatch',d.expected_qty,d.actual_qty,'packing_physical_difference',${reason},'待办公室处理',d.todo_id,${operator},${now},${now},${now}

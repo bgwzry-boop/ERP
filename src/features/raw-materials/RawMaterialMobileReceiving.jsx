@@ -1,3 +1,5 @@
+import { hasConfirmedRawMaterialAttachment } from "../../../shared/rawMaterialReceiptStage.js";
+import { rawMaterialLabelColor } from "../../../shared/rawMaterialLabelVerification.js";
 import {
   ArrowLeftOutlined,
   CameraOutlined,
@@ -600,7 +602,7 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
         expectedLabelVersion: draft.expectedLabelVersion ?? Math.max(1, Number(roll.labelVersion) || 1),
         matchResult,
         checkedWeightKg: draft.checkedWeightKg ?? roll.weightKg ?? "",
-        checkedColor: draft.checkedColor ?? roll.factoryColor ?? selected?.factoryColor ?? selected?.supplierColor ?? "",
+        checkedColor: draft.checkedColor ?? rawMaterialLabelColor(roll, selected),
         checkedSpec: draft.checkedSpec ?? roll.spec ?? selected?.spec ?? "",
         location: matchResult === "mismatched" ? "原料隔离区" : location,
         verificationNote: draft.verificationNote ?? "",
@@ -619,7 +621,7 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
       [roll.id]: current[roll.id] ?? {
         expectedLabelVersion: Math.max(1, Number(roll.labelVersion) || 1),
         checkedWeightKg: roll.weightKg ?? "",
-        checkedColor: roll.factoryColor ?? selected?.factoryColor ?? selected?.supplierColor ?? "",
+        checkedColor: rawMaterialLabelColor(roll, selected),
         checkedSpec: roll.spec ?? selected?.spec ?? "",
         verificationNote: "",
       },
@@ -671,7 +673,7 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
       {oneClickGate.blocker ? <p className="raw-material-mobile-error" role="status">{oneClickGate.blocker}</p> : null}
       <div className="raw-material-mobile-roll-list">
         {rolls.map((roll, index) => {
-          const completed = roll.inventoryStatus === "可用";
+          const completed = hasConfirmedRawMaterialAttachment(roll);
           const mismatch = roll.labelStatus === "标签或实物不符/待确认";
           const pending = roll.labelStatus === "已打印待贴标" && !completed;
           const draft = mismatchDrafts[roll.id] ?? {};
@@ -723,6 +725,7 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
 
 function MobileReceiveResult({ onHome, onReview, partial, selected }) {
   const rolls = selected?.rolls ?? [];
+  const confirmedCount = rolls.filter(hasConfirmedRawMaterialAttachment).length;
   const availableCount = rolls.filter((roll) => roll.inventoryStatus === "可用").length;
   const mismatchCount = rolls.filter((roll) => roll.labelStatus === "标签或实物不符/待确认").length;
   return (
@@ -730,8 +733,8 @@ function MobileReceiveResult({ onHome, onReview, partial, selected }) {
       <div className={`raw-material-mobile-result-banner ${partial ? "is-warning" : "is-success"}`}>
         {partial ? <ExclamationCircleOutlined aria-hidden="true" /> : <CheckCircleOutlined aria-hidden="true" />}
         <div>
-          <strong>{partial ? `${availableCount} 卷已入库，${mismatchCount} 卷已隔离` : `${availableCount} 卷全部入库完成`}</strong>
-          <span>{partial ? "异常卷单独等待处理，已确认的正确卷可以正常使用。" : "标签、实物、操作人和时间均已由后台留痕。"}</span>
+          <strong>{partial ? `${confirmedCount} 卷已入库，${mismatchCount} 卷已隔离` : `${confirmedCount} 卷全部入库完成`}</strong>
+          <span>{partial ? "异常卷单独等待处理，其他卷的收货确认已保留。" : "标签、实物、操作人和时间均已由后台留痕。"}</span>
         </div>
       </div>
       <dl className="raw-material-mobile-result-facts">
@@ -837,7 +840,7 @@ function getMobilePrinter(printerDeviceQa = {}) {
 }
 
 function getRollColor(roll = {}, selected = {}) {
-  return roll.factoryColor || roll.supplierColor || selected.factoryColor || selected.supplierColor || "颜色待补";
+  return rawMaterialLabelColor(roll, selected) || "颜色待补";
 }
 
 function getRollSpec(roll = {}, selected = {}) {
@@ -864,7 +867,7 @@ function formatCompletionTime(record = {}) {
 
 function countResolvedRolls(selected = {}) {
   return (selected.rolls ?? []).filter((roll) => (
-    roll.inventoryStatus === "可用" || roll.labelStatus === "标签或实物不符/待确认"
+    hasConfirmedRawMaterialAttachment(roll) || roll.labelStatus === "标签或实物不符/待确认"
   )).length;
 }
 
@@ -935,6 +938,6 @@ export function getReceivingStep(selected) {
     || roll.labelStatus === "标签或实物不符/待确认"
     || roll.inventoryStatus === "待确认"
   ))) return 4;
-  if (rolls.length && rolls.every((roll) => roll.inventoryStatus === "可用")) return 5;
+  if (rolls.length && rolls.every(hasConfirmedRawMaterialAttachment)) return 5;
   return 1;
 }

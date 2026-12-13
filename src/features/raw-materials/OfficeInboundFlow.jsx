@@ -1,3 +1,4 @@
+import { canReopenReceiptException } from "../../../shared/rawMaterialReceiptStage.js";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import "../../styles/features/office-inbound-flow.css";
@@ -46,6 +47,7 @@ export function OfficeInboundFlow({
   const isReturn = inbound?.documentDirection === "supplier_return";
   const directionConflict = hasStrongRawMaterialSupplierReturnEvidence(inbound);
   const ambiguousDirection = hasAmbiguousRawMaterialSupplierReturnEvidence(inbound);
+  const [resolution, setResolution] = useState("");
   const [directionError, setDirectionError] = useState("");
   const blockedRow = rows.find((row) => row.blocker);
   const [editingId, setEditingId] = useState("");
@@ -55,6 +57,7 @@ export function OfficeInboundFlow({
 
   useEffect(() => {
     setEditingId("");
+    setResolution("");
     setDirectionError("");
   }, [inbound?.id, inbound?.status]);
 
@@ -198,7 +201,19 @@ export function OfficeInboundFlow({
         </label>
       ) : null}
       {actionAlert ? <p className="office-inbound-block" role="alert">{actionAlert}</p> : null}
-      {markedException && step === "scan" ? <p className="office-inbound-block" role="status">已标记异常。补齐供应商、重量或原图后再重新复核。</p> : null}
+      {markedException && step === "scan" ? <div className="office-inbound-block">
+        {canReopenReceiptException(inbound) ? <>
+          <label>异常处理依据 <input value={resolution} disabled={reviewState?.disabled || completing}
+            onChange={event => setResolution(event.target.value)} placeholder="填写核实结果或处理原因" /></label>
+          <button type="button" disabled={reviewState?.disabled || completing || !resolution.trim()}
+            onClick={async () => {
+              if (completing || !resolution.trim()) return;
+              setCompleting(true);
+              try { await submitInboundAction(onAction, inbound, "处理异常并返回复核", { reason: resolution.trim() }); }
+              finally { setCompleting(false); }
+            }}>处理异常并返回复核</button>
+        </> : "请核对历史复核及卷标记录，当前单据不能直接退回草稿。"}
+      </div> : null}
       {actionDock ? createPortal(actionControls, actionDock) : actionControls}
       {step === "complete" && countGate ? (
         <details className="office-inbound-exception">

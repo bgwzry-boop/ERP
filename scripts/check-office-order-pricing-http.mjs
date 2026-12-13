@@ -256,7 +256,7 @@ try {
       printSide: "单面",
       printColor: "黑色",
       printContent: content,
-      artworkStatus: "已上传",
+      artworkStatus: "已有稿件",
     }));
   const originalPrintingOrder = async (key) => {
     const source = await create(`${key}-original`);

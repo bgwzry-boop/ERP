@@ -504,6 +504,8 @@ export function mapRecognizedDraftRows(response, { inventories = [], sourceText 
         printContent: line.printContent ?? "",
         specialRequirements: line.specialRequirements ?? [],
         note,
+        customerNote: line.customerNote ?? "",
+        officeNote: line.officeNote ?? "",
         source: line.recognitionEvidence?.sourceText ?? draft.sourceText ?? sourceText,
         sourceMessageId: line.recognitionEvidence?.sourceMessageId ?? "",
         sourceSender: line.recognitionEvidence?.sourceSender ?? "",
@@ -559,6 +561,12 @@ function mapQueuedDraftRecord(draft, inventories) {
     handleColor: line.handleColor,
     style: line.style,
     qty: line.qty,
+    qtyBasis: line.qtyBasis,
+    incomingRollCount: line.incomingRollCount,
+    printMethod: line.printMethod,
+    printColorCount: line.printColorCount,
+    deliveryAddressId: line.deliveryAddressId,
+    deliveryAddress: line.deliveryAddress,
     fulfillmentMethod: line.fulfillment,
     latestNeededAt: line.latest,
     printFlag: line.print === "是",
@@ -568,7 +576,8 @@ function mapQueuedDraftRecord(draft, inventories) {
     printSide: line.printSide,
     artworkStatus: line.artworkStatus,
     artworkAttachment: line.artworkAttachment,
-    customerNote: line.note,
+    customerNote: line.customerNote ?? line.note,
+    officeNote: line.officeNote,
     recognitionEvidence: {
       normalizedLine: line.normalizedLine ?? line.recognitionEvidence?.normalizedLine,
       sourceHoldId: line.sourceHoldId,
@@ -650,8 +659,8 @@ export function mapDraftRowsToApiLines(draftRows, sourceText = "") {
       printSide: printFlag ? mapDraftPrintSideToApi(row.printSide) : undefined,
       artworkStatus: printFlag ? mapDraftArtworkStatusToApi(row.artworkStatus) : undefined,
       artworkAttachment: printFlag ? row.artworkAttachment : undefined,
-      customerNote: row.note || "",
-      officeNote: "",
+      customerNote: row.customerNote ?? row.note ?? "",
+      officeNote: row.officeNote ?? "",
       recognitionEvidence: {
         sourceText: row.source || sourceText,
         sourceMessageId: row.sourceMessageId || undefined,
@@ -685,7 +694,8 @@ export function createClientDraftId() {
 }
 
 function getPrimaryCustomerId(draftRows) {
-  return draftRows.find((row) => row.customerId)?.customerId ?? "";
+  return draftRows.find((row) => row.customerId && !row.excludedFromConfirmation && row.cancellationStatus !== "库存不足取消")?.customerId
+    ?? draftRows.find((row) => row.customerId)?.customerId ?? "";
 }
 
 function mapApiTodosToLocalTodoInputs(todos = [], { draftRows = [], draftId = "" } = {}) {

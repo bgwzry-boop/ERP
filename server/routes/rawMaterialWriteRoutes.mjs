@@ -189,6 +189,7 @@ function getRawMaterialInboundActionPermission(actionSlug, writeActionPermission
     generate_margin_snapshot: writeActionPermissions.generateRawMaterialMarginSnapshot,
     "review-margin-snapshot": writeActionPermissions.reviewRawMaterialMarginSnapshot,
     review_margin_snapshot: writeActionPermissions.reviewRawMaterialMarginSnapshot,
+    "resolve-exception": writeActionPermissions.reviewRawMaterialInbound,
     exception: writeActionPermissions.createRawMaterialInboundException,
   };
   return permissions[action] ?? "";

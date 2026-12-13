@@ -20,6 +20,7 @@ const receiptUncertain = (result) => {
 export function SupplierStatementUpload({ formal, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
+  const [supplierName, setSupplierName] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(null);
   const [period, setPeriod] = useState({ periodStart: "", periodEnd: "" });
@@ -31,7 +32,7 @@ export function SupplierStatementUpload({ formal, onSaved }) {
     if (!file || busy || pending) return;
     setBusy(true);
     setError("");
-    const checked = await formal.actions.precheckSupplierStatement(file);
+    const checked = await formal.actions.precheckSupplierStatement(file, supplierName.trim());
     setBusy(false);
     if (checked.source !== "local_precheck") {
       setError(errorText(checked, "对账单识别失败。"));
@@ -70,6 +71,8 @@ export function SupplierStatementUpload({ formal, onSaved }) {
   const summary = preview?.summary || {};
   const blocking = (preview?.issues || []).filter((issue) => issue.severity === "error");
   return <>
+    <label>供应商 <input placeholder="表名未注明时填写" value={supplierName} disabled={busy || Boolean(pending)}
+      onChange={event => { setSupplierName(event.target.value); setPreview(null); }} /></label>
     <label className={`supplier-upload-button${busy ? " busy" : ""}`}>
       {busy ? "处理中…" : "上传月结 Excel"}
       <input accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="上传供应商月结 Excel" disabled={busy || Boolean(pending)} onChange={handleFile} type="file" />
@@ -77,12 +80,13 @@ export function SupplierStatementUpload({ formal, onSaved }) {
     {error ? <div className="business-notice danger" role="alert">{error}</div> : null}
     {preview ? <section aria-label="对账单预检" className="supplier-upload-preview">
       <header><strong>{preview.fileName || "供应商月结 Excel"}</strong><span>{preview.adapter?.label || "通用模板"}</span></header>
+      <p>供应商 {preview.supplierName || "未识别，请填写供应商后重新上传"}</p>
       <p>共 {summary.rowCount || 0} 行：匹配 {summary.matchedRowCount || 0}，待确认 {summary.candidateRowCount || 0}，未匹配 {summary.unmatchedRowCount || 0}；金额合计 {yuan(summary.totalAmount)}。</p>
       <SupplierPeriodFields disabled={busy || Boolean(pending)} value={period} onChange={setPeriod} />
       {blocking.length ? <ul className="supplier-upload-issues">{blocking.slice(0, 3).map((issue, index) => <li key={index}>{issue.message}</li>)}</ul> : null}
       <footer>
         <button disabled={busy || Boolean(pending)} onClick={() => setPreview(null)} type="button">取消</button>
-        <button className="primary" disabled={busy || blocking.length > 0 || !supplierStatementPeriod(period.periodStart, period.periodEnd)} onClick={save} title={blocking.length ? "对账单有阻断问题，不能保存" : ""} type="button">{pending ? "按原文件核对保存结果" : "保存，开始核对"}</button>
+        <button className="primary" disabled={busy || !preview.supplierName || blocking.length > 0 || !supplierStatementPeriod(period.periodStart, period.periodEnd)} onClick={save} title={blocking.length ? "对账单有阻断问题，不能保存" : ""} type="button">{pending ? "按原文件核对保存结果" : "保存，开始核对"}</button>
       </footer>
     </section> : null}
   </>;
@@ -165,7 +169,7 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
   const check = validateSupplierPaymentForm(record, form);
   const unresolvedRows = (record.rows ?? []).filter((row) => row.matchingStatus !== "matched" && !row.sourceReturnInboundId);
   const unresolvedAdjustments = (record.adjustments ?? []).filter((item) => item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
-    && (supplierAmountCents(item.amount) === null || ["different", "missing_amount"].includes(item.calculationStatus)));
+    && (supplierAmountCents(item.amount) === null || ["different", "missing_amount", "return_unconfirmed"].includes(item.calculationStatus) || (item.adjustmentType === "return_adjustment" && !item.sourceReturnInboundId && item.calculationStatus !== "manual_confirmed")));
   const adjustmentResolved = (item) => supplierAmountCents(adjustmentInputs[item.id]?.amount) !== null && adjustmentInputs[item.id]?.note?.trim();
   const blockedReview = unresolvedRows.length > 0 || unresolvedAdjustments.some((item) => !adjustmentResolved(item))
     || record.summary?.status === "blocked" || (record.issues ?? []).some((item) => item.severity === "error");
@@ -203,6 +207,7 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
         {unresolvedRows.length ? <p role="status">有 {unresolvedRows.length} 条未匹配明细。请核对入库记录和供应商原单后重新上传，再标记一致。</p> : null}
         {unresolvedAdjustments.map((item) => <fieldset key={item.id}>
           <legend>{item.label || item.typeLabel}待核对</legend>
+          {item.adjustmentType === "return_adjustment" ? <p>请核实退货单及抵扣依据。输入正数或负数均按扣款处理，仅扣一次。</p> : null}
           <label>核实后金额（元）<input inputMode="decimal" step="0.01" type="number" value={adjustmentInputs[item.id]?.amount ?? ""} onChange={(event) => setAdjustmentInputs((current) => ({ ...current, [item.id]: { ...current[item.id], amount: event.target.value } }))} /></label>
           <label>核对依据<input value={adjustmentInputs[item.id]?.note ?? ""} onChange={(event) => setAdjustmentInputs((current) => ({ ...current, [item.id]: { ...current[item.id], note: event.target.value } }))} /></label>
         </fieldset>)}
@@ -258,12 +263,13 @@ function SupplierReviewFacts({ record }) {
     <ul>{(record.rows ?? []).map((row) => <li key={row.id}>
       <strong>{row.documentNo || row.batchNo || row.productName || row.id}</strong>
       {` ${row.documentDate || "日期待核对"} · ${row.color || ""} ${row.spec || ""} ${row.rollLabel || ""} · ${yuan(row.amount)}`}
+      {row.matchingStatus !== "matched" && !row.sourceReturnInboundId && row.matchReasons?.length ? ` ${row.matchReasons.join("、")}` : ""}
       {` ${row.sourceReturnInboundId ? `关联退货单 ${row.sourceReturnInboundId}` : row.matchingStatus === "matched" ? `已匹配${row.matchedInboundId ? ` ${row.matchedInboundId}` : ""}` : "待匹配 / 核对"}`}
     </li>)}</ul>
     <ul>{(record.adjustments ?? []).map((item) => <li key={item.id}>
       <strong>{item.label || item.typeLabel}</strong> {item.amount == null ? "金额待确认" : yuan(item.amount)}
       {item.calculationStatus === "different" ? ` 票面 ${yuan(item.supplierReportedAmount)}，计算 ${yuan(item.calculatedAmount)}` : ""}
-      {item.isCurrentPeriod === false ? " 历史参考" : ""}
+      {item.isCurrentPeriod === false ? item.adjustmentType === "statement_control" ? " 合计核对，不计入应付" : " 历史参考" : ""}
     </li>)}</ul>
     {(record.issues ?? []).length ? <ul>{record.issues.map((item, index) => <li key={item.id || index}>{item.message}</li>)}</ul> : null}
   </details>;

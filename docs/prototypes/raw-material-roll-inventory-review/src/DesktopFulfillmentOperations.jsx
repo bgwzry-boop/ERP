@@ -45,7 +45,7 @@ export function operationsOwnStockPackingEntry(fulfillment, formal) {
 // 负责人 2026-11-12「作废重打」：送货单 / 自提单打出来以后（含已拉走、已入对账单）发现错了，在这里改对、作废旧单、重打新单。
 function NoteCorrectionPanel({ fulfillment, formal, pickupNote }) {
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ correctedQty: "", correctedUnitPrice: "", address: "", pickerName: "", voidWhole: false, reason: "" });
+  const [form, setForm] = useState({ correctedQty: "", correctedUnitPrice: "", address: "", pickerName: "", clearPickerName: false, voidWhole: false, reason: "" });
   const [state, setState] = useState({ busy: false, message: "", error: "" });
   const key = useRef("");
   const submitting = useRef(false);
@@ -97,8 +97,7 @@ function NoteCorrectionPanel({ fulfillment, formal, pickupNote }) {
     }
     setState({ busy: true, error: "", message: `已作废旧单（${changes}），正在重打…` });
     const reprint = await printOfficeFulfillment({ authState: formal?.authState, operatorId: formal?.operatorId, fulfillment, action: "打印出库单", printAction: "reprint",
-      previousPrintRecordId: result.previousPrintRecordId, reprintReason: `作废重打：${form.reason.trim()}`, idempotencyKey: createOfficeIdempotencyKey(),
-      ...(pickupNote && form.pickerName.trim() ? { pickerName: form.pickerName.trim() } : {}) }, { serverRequired: true });
+      previousPrintRecordId: result.previousPrintRecordId, reprintReason: `作废重打：${form.reason.trim()}`, idempotencyKey: createOfficeIdempotencyKey() }, { serverRequired: true });
     if (!mounted.current) return;
     if (reprint.blocked) { setState({ busy: false, message: "", error: `旧单已作废，但新单没打出来：${reprint.error?.message || "请在上面重新打印。"}` }); await formal?.actions?.refreshAll?.(); return; }
     const jobId = reprint.printJobId ?? reprint.printJob?.printJobId;
@@ -116,7 +115,10 @@ function NoteCorrectionPanel({ fulfillment, formal, pickupNote }) {
         <label>实际数量<input inputMode="numeric" value={form.correctedQty} onChange={set("correctedQty")} placeholder={`现在 ${currentQty ?? "—"}，不改留空`} /></label>
         {!beforeOutbound ? <label>单价（元/个）<input inputMode="decimal" value={form.correctedUnitPrice} onChange={set("correctedUnitPrice")} placeholder="不改留空" /></label> : null}
         <label>送货地址<input maxLength={120} value={form.address} onChange={set("address")} placeholder="不改留空" /></label>
-        {pickupNote ? <label>提货人<input maxLength={20} value={form.pickerName} onChange={set("pickerName")} placeholder="不改留空" /></label> : null}
+        {pickupNote ? <>
+          <label>提货人<input maxLength={20} disabled={form.clearPickerName} value={form.pickerName} onChange={set("pickerName")} placeholder={fulfillment.receiverName ? `当前 ${fulfillment.receiverName}，不改留空` : "不改留空"} /></label>
+          {fulfillment.receiverName ? <label className="note-correction-check"><input type="checkbox" disabled={Boolean(form.pickerName.trim())} checked={form.clearPickerName} onChange={set("clearPickerName")} />清空提货人</label> : null}
+        </> : null}
       </div> : null}
       <label>为什么作废重打<input maxLength={200} value={form.reason} onChange={set("reason")} placeholder="比如：数量写错了，实际 4800 个" /></label>
       <p className="note-correction-hint">{beforeOutbound
@@ -139,7 +141,9 @@ function NoteQuantityVariance({ fulfillment, formal, direct, locked, ask }) {
   const [confirmGift, setConfirmGift] = useState(false);
   return <fieldset disabled={locked}>
     <legend>数量差异处理</legend>
-    <p>原纸单 {paperQty} 个，库房清点 {actual} 个。保存决定后，再用「作废重打」更正纸单和库存。</p>
+    {fulfillment.stockDeductedAt
+      ? <p>原纸单 {paperQty} 个，库房清点 {actual} 个。保存决定后，再用「作废重打」更正纸单和库存。</p>
+      : <p>本批应交 {paperQty} 个，实包 {actual} 个。确认决定后按实包数量打单。</p>}
     {actual <= 0 ? <p>本批实数为 0 个，可按客户决定作废整张单。</p> : <>
       <label>按实数出库的确认依据<input value={reason} maxLength={200} onChange={event => setReason(event.target.value)} placeholder="例如：客户同意本次只发 90 个" /></label>
       {extra ? <label className="fulfillment-operation-check"><input type="checkbox" checked={confirmGift}
@@ -151,7 +155,7 @@ function NoteQuantityVariance({ fulfillment, formal, direct, locked, ask }) {
         onClick={() => ask("保存数量差异决定", resolveOfficeFulfillmentQuantityVariance, {
           resolutionResult: outcome, reason: reason.trim(), expectedActualQty: actual,
           ...(direct ? { directDecisionContent: reason.trim() } : { delegatedDecision }),
-        }, `原纸单 ${paperQty} 个，确认本次实发 ${actual} 个（${outcome}）。依据：${reason.trim()}。`)}>
+        }, `${fulfillment.stockDeductedAt ? "原纸单" : "本批应交"} ${paperQty} 个，确认本次实发 ${actual} 个（${outcome}）。依据：${reason.trim()}。`)}>
         核对并保存决定
       </button>
     </>}
@@ -181,6 +185,7 @@ function FulfillmentOperations({ fulfillment, formal }) {
   const [uniformCount, setUniformCount] = useState("");
   const [uniformQty, setUniformQty] = useState("");
   const [checked, setChecked] = useState(false);
+  const [packingReason, setPackingReason] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [actualQty, setActualQty] = useState("");
   const [preparedQty, setPreparedQty] = useState("");
@@ -250,7 +255,7 @@ function FulfillmentOperations({ fulfillment, formal }) {
     const orderId = line?.orderId ?? line?.orderNo ?? fulfillment.orderId;
     const customerName = fulfillment.customerSnapshot?.name ?? fulfillment.customerName ?? line?.customerName;
     const orderLines = [{ ...line, qty: prepExpected, zone: fulfillment.zone ?? line.zone }];
-    const html = buildStockPickingSlipHtml(buildStockPickingSlip({ orderLines, customerName, orderNo: orderId, pickerName: pickupNote ? pickerName.trim() : "" }));
+    const html = buildStockPickingSlipHtml(buildStockPickingSlip({ orderLines, customerName, orderNo: orderId, pickerName: pickupNote ? (newPaper ? pickerName : fulfillment.receiverName ?? "").trim() : "" }));
     if (!html) { setNotice("本批没有待出库的现货，不用打备货小票。"); return; }
     const opened = await printStockPickingSlip(html);
     if (mounted.current && !opened) setNotice("打印窗口没有打开，请再点一次「打印备货小票」。");
@@ -301,6 +306,7 @@ function FulfillmentOperations({ fulfillment, formal }) {
       setConfirmation(null);
       setUncertain(false);
       setChecked(false);
+      setPackingReason("");
       const browserJob = ["创建出库单打印任务", "重打已作废纸单"].includes(current.label) && BROWSER_PRINT_MODES.has(String(result.printJob?.driverMode ?? "").trim())
         ? (result.printJobId ?? result.printJob?.printJobId) : "";
       if (browserJob) {
@@ -364,7 +370,8 @@ function FulfillmentOperations({ fulfillment, formal }) {
         <label>逐包数量（每行一包，可修改）<textarea rows="4" value={packageText} onChange={event => { setPackageText(event.target.value); setChecked(false); }} placeholder={"例如：\n1000\n1000"} /></label>
         <p>{packages ? `${packages.length} 包，合计 ${packTotal.toLocaleString()} 个` : "请填入实际每包数量"}{packages && packTotal !== expected ? "；与应交数量有差异，保存后需继续核对差异。" : ""}</p>
         <label className="fulfillment-operation-check"><input type="checkbox" checked={checked} onChange={event => setChecked(event.target.checked)} />已按实物核对每包内容、数量及挂牌对应关系</label>
-        <button type="button" className="primary" disabled={!packages || !checked} onClick={() => ask("登记实际包裹", completeOfficePackingTask, { packingTaskId: task?.packingTaskId ?? task?.id ?? `PKT-F-${fulfillment.id}`, orderLineId: lineId, fulfillmentId: fulfillment.id, actualPackedQty: packTotal, packageCount: packages.length, packages: packages.map(packedQty => ({ packedQty })) }, `${packages.length} 个独立包裹，合计 ${packTotal} 个；保存后按包裹码打印挂牌。`)}>核对并登记包裹</button>
+        <label>核对依据<input value={packingReason} onChange={event => setPackingReason(event.target.value)} placeholder="填写清点方式和核对结果" /></label>
+        <button type="button" className="primary" disabled={!packages || !checked || !packingReason.trim()} onClick={() => ask("登记实际包裹", completeOfficePackingTask, { packingTaskId: task?.packingTaskId ?? task?.id ?? `PKT-F-${fulfillment.id}`, orderLineId: lineId, fulfillmentId: fulfillment.id, actualPackedQty: packTotal, packageCount: packages.length, remark: packingReason.trim(), packages: packages.map(packedQty => ({ packedQty, confirmed: checked })) }, `${packages.length} 个独立包裹，合计 ${packTotal} 个。核对依据：${packingReason.trim()}。数量差异需先处理。`)}>核对并登记包裹</button>
       </fieldset>
       <button type="button" aria-expanded={customMixedOpen} onClick={() => setCustomMixedOpen(value => !value)}>{customMixedOpen ? "收起客户同意混装" : "客户同意混装（同订单几项装一包）"}</button>
       {customMixedOpen ? <MixedPackageWorkbench collapseIntro authState={formal?.authState} fulfillmentId={fulfillment.id ?? fulfillment.fulfillmentId} orderLineId={lineId} onSaved={() => formal?.actions?.refreshAll?.()} onBusyChange={setBusy} /> : null}
@@ -375,12 +382,15 @@ function FulfillmentOperations({ fulfillment, formal }) {
       {customMixedOpen ? <MixedPackageWorkbench collapseIntro singleLineCorrection authState={formal?.authState} fulfillmentId={fulfillment.id ?? fulfillment.fulfillmentId}
         orderLineId={lineId} onSaved={() => formal?.actions?.refreshAll?.()} onBusyChange={setBusy} /> : null}
     </div> : null}
-    {fulfillment.status === "数量差异待处理" && fulfillment.stockDeductedAt && noteStillInWarehouse && can("fulfillment.quantity_variance.resolve")
+    {fulfillment.status === "数量差异待处理" && (fulfillment.stockDeductedAt || newPaper) && noteStillInWarehouse && can("fulfillment.quantity_variance.resolve")
       ? <NoteQuantityVariance key={`quantity-variance:${fulfillment.id}:${fulfillment.revision ?? 0}`} fulfillment={fulfillment} formal={formal}
         direct={can("fulfillment.quantity_variance.direct")} locked={locked} ask={ask} /> : null}
     {can("fulfillment.print") && (fulfillment.printed === true || fulfillment.activePrintRecordId) && !["已取消", "已作废"].includes(fulfillment.status)
       ? <NoteCorrectionPanel key={`note-correction:${fulfillment.id}:${fulfillment.revision ?? 0}`} fulfillment={fulfillment} formal={formal} pickupNote={pickupNote} /> : null}
     <h3>出库办理</h3>
+    {fulfillment.lastCorrectionStockShortfallQty > 0 ? <p className="fulfillment-stock-note warn" role="alert">
+      上次更正实数时可用库存不足，少扣了 {fulfillment.lastCorrectionStockShortfallQty} 个，请核对盘点修正记录。
+    </p> : null}
     {terminal ? <p>本次交付已结束，保留现有出库与签收记录供核对。</p> : <>
       {task?.status === "已完成" && <p>实包已登记：{fulfillment.actualPackageCount ?? task.packageCount ?? "请在打包明细核对"}。如需改变数量或重打挂牌，请先处理包裹更正，不能重复完成打包。</p>}
       {can("fulfillment.print") && method === "送货" && !fulfillment.physicalOutboundAt && !fulfillment.packingGroupAnchorId

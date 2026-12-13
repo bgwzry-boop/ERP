@@ -1,3 +1,4 @@
+import { statementReplyIsCurrent } from "../../shared/statementCorrectionEvidence.js";
 import { getStatementPaymentBlocker } from "../../shared/statementPaymentPolicy.js";
 import { validateBusinessAttachment } from "./businessAttachmentValidationService.mjs";
 
@@ -33,6 +34,8 @@ export function validateExactPaymentEvidence(workspace, statement, body, operato
   if (!confirmation || confirmation.statementId !== statement.id || !send || send.statementId !== statement.id
     || !String(confirmation.content ?? "").trim() || !(confirmation.attachmentIds ?? []).includes(body.customerAttachmentId))
     throw exactPaymentError("请选择本账单客户实际回复记录及其消息或截图凭证。");
+  if (!statementReplyIsCurrent(statement, confirmation, [send]))
+    throw exactPaymentError("账单已更正，请重新发送后选择对应的客户回复和凭证。", "STATEMENT_CORRECTION_REPLY_REQUIRED");
   for (const [attachmentId, purpose, customer] of [[body.paymentAttachmentId, "payment_screenshot", false], [body.customerAttachmentId, "statement_customer_confirmation", true]]) {
     const validation = validateBusinessAttachment({ workspace, attachmentId,
       findAttachment: (state, id) => (state.attachments ?? []).find(row => (row.attachmentId ?? row.id) === id),

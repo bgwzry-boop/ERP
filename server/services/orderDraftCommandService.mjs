@@ -342,7 +342,10 @@ export function createOrderDraftCommandService(dependencies = {}) {
     if(hasInvalidDraftQuantity(body.lines,{allowUnknown:true}))return businessError(422,"ORDER_DRAFT_QUANTITY_INVALID","数量须为大于零的整数；尚未确认时可留空，不能自动取整保存。");
     const savedDraft = await workspace.orderDraftRepository.getOrderDraft({ workspace, draftId });
     const knownLineIds = new Set((savedDraft?.lines ?? []).map((line) => cleanCommandText(line.id)));
-    const lines = normalizeDraftRows(body.lines ?? [], workspace, body, draftId, knownLineIds);
+    const lines = mergeDraftFieldReviewEvidence(
+      normalizeDraftRows(body.lines ?? [], workspace, body, draftId, knownLineIds),
+      savedDraft?.lines ?? [], operatorId, nowIso(now),
+    );
     // 2026-11-07：显式重复编号一律拒绝，绝不静默改名（会把老行内容顶掉）。
 
     { const duplicateExplicit = findDuplicateExplicitDraftLineIds(lines);
@@ -364,6 +367,10 @@ export function createOrderDraftCommandService(dependencies = {}) {
       body[key] !== undefined && String(body[key] ?? "") !== String(previous[key] ?? "")
     )) {
       return businessError(409, "MINIAPP_DRAFT_SOURCE_IMMUTABLE", "小程序草稿的来源渠道、源订单号和客户归属不能通过保存草稿改写。");
+    }
+    if (!["mini_program", "wechat_mini_program"].includes(previous.sourceChannel)) {
+      const artworkError = await verifyOfficeArtwork(workspace, draftId, lines);
+      if (artworkError) return artworkError;
     }
     const draft = buildDraftProjection(previous, {
       id: draftId,
@@ -444,6 +451,8 @@ export function createOrderDraftCommandService(dependencies = {}) {
     if (!cancellation.activeLines.length) return businessError(422, "ORDER_DRAFT_NO_BILLABLE_LINES", "本草稿已无待下单明细，请核对取消记录，不能生成空报价。");
     const reviewError = assertNoPendingFieldReviews(cancellation.activeLines);
     if (reviewError) return reviewError;
+    const artworkError = await verifyOfficeArtwork(workspace, draftId, cancellation.activeLines);
+    if (artworkError) return artworkError;
     try {
       const quote = await buildOfficeDraftPricingQuote({ workspace, draft: previous, rows: cancellation.activeLines, body, operatorId, actionPermissions, now: nowIso(now) });
       quote.excludedDraftLineIds = cancellation.cancelledDraftLineIds;
@@ -453,7 +462,9 @@ export function createOrderDraftCommandService(dependencies = {}) {
       quote.stockChecks = [...stockPlans].map(([draftLineId, { inventory, stockQty, shortageQty }]) =>
         ({ draftLineId, inventory, stockQty, shortageQty }));
 
+      const customerId = cancellation.activeLines[0].customerId;
       const draft = buildDraftProjection(previous, { id: draftId, draftId, lines: cancellation.lines,
+        customerId, customerName: findCustomerName(workspace, customerId),
         sourceText: body.sourceText ?? previous.sourceText, recognitionContext: { ...previous.recognitionContext, officePriceQuote: quote },
         revision: expectedRevision, clientRevision: expectedRevision });
       const operationLog = buildOperationLog(workspace, { id: buildDraftOperationLogId("price-quote", draftId, expectedRevision + 1, body.idempotencyKey),
@@ -718,6 +729,11 @@ export function createOrderDraftCommandService(dependencies = {}) {
     const stockWorkspace = await currentOrderStockWorkspace(workspace);
     const resolvedCancellations = resolveShortageCancellationApplications(stockWorkspace, draftId, lines);
     if (resolvedCancellations.error) return resolvedCancellations.error;
+    // Never combine customers even when the office chooses to cancel a shortage.
+    const customerIds = new Set(resolvedCancellations.activeLines.map(line => cleanCommandText(line.customerId)).filter(Boolean));
+    if (customerIds.size > 1 || (customerIds.size && cleanCommandText(body.customerId) && !customerIds.has(cleanCommandText(body.customerId)))) {
+      return businessError(422, "ORDER_DRAFT_MULTIPLE_CUSTOMERS", "同一张订单只能有一个客户，请先统一客户或按客户拆单。");
+    }
     // Owner decision 2026-10-29: on a stock shortage the office records the customer's choice.
     const shortage = applyCustomerShortageDecision(stockWorkspace, resolvedCancellations, body.shortageDecision, miniappPricing);
     if (shortage.error) return shortage.error;
@@ -770,6 +786,10 @@ export function createOrderDraftCommandService(dependencies = {}) {
     }
     const holdResolution = resolveTemporaryHoldConversions(stockWorkspace, cancellationResolution.activeLines);
     if (holdResolution.error) return holdResolution.error;
+    if (!miniappPricing) {
+      const artworkError = await verifyOfficeArtwork(workspace, draftId, cancellationResolution.activeLines);
+      if (artworkError) return artworkError;
+    }
     const confirmation = confirmDraftOrder({
       draftRows: cancellationResolution.activeLines,
       resolveAmount: row => officePriceQuote ? officePriceQuote.linePrices.find(price => price.draftLineId === row.id)?.finalAmount : (miniappPricing ?? publishedPricing).prices.get(row.id)?.amount,
@@ -850,6 +870,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
       },
       ...(shortage.decision ? { reason: shortageDecisionReason(shortage.decision) } : {}),
     });
+    captureLineInstructions(confirmation, miniappPricing);
     const fulfillmentPlan = materializeStockAllocation(confirmation, shortage.plans, shortage.decision?.choice, confirmedPriceSnapshots(confirmation.newLines, operatorId));
     const { orderLines: newLines, priceSnapshots, fulfillmentRecords, priceAllocations } = fulfillmentPlan;
     try {
@@ -1092,6 +1113,10 @@ export function createOrderDraftCommandService(dependencies = {}) {
       : { ...buildOrderDraftSplitPlan({ draftId, revision: expectedRevision, lines: cancellationResolution.lines }), planHash: reviewedSplitPlan.planHash };
     const holdResolution = resolveTemporaryHoldConversions(stockWorkspace, cancellationResolution.activeLines);
     if (holdResolution.error) return holdResolution.error;
+    if (!miniappPricing) {
+      const artworkError = await verifyOfficeArtwork(workspace, draftId, cancellationResolution.activeLines);
+      if (artworkError) return artworkError;
+    }
 
     const linesById = new Map(cancellationResolution.activeLines.map((line) => [line.id, line]));
     const confirmations = [];
@@ -1114,6 +1139,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
       if (confirmation.blocked) {
         return businessError(409, "ORDER_DRAFT_SPLIT_GROUP_BLOCKED", `${group.groupId}: ${confirmation.toast}`);
       }
+      captureLineInstructions(confirmation, miniappPricing);
       const fulfillmentPlan = materializeStockAllocation(confirmation, shortage.plans, shortage.decision?.choice, confirmedPriceSnapshots(confirmation.newLines, operatorId));
       confirmations.push({ group, confirmation, fulfillmentPlan });
       rollingOrderNumberRows.push({ id: confirmation.orderNo, orderNo: confirmation.orderNo });
@@ -1374,7 +1400,9 @@ export function createOrderDraftCommandService(dependencies = {}) {
         artworkStatus: mapArtworkStatus(line.artworkStatus, printFlag),
         artworkAttachment: normalizeArtworkAttachment(line.artworkAttachment),
         handleColor: line.handleColor ?? "",
-        note: line.officeNote ?? line.customerNote ?? line.note ?? "",
+        customerNote: cleanCommandText(line.customerNote ?? line.note),
+        officeNote: cleanCommandText(line.officeNote),
+        note: [...new Set([line.customerNote ?? line.note, line.officeNote].map(cleanCommandText).filter(Boolean))].join("、"),
         source: body.sourceText ?? line.source ?? "",
         inventory: line.inventory ?? "",
         confidence: line.confidence ?? "",
@@ -1431,8 +1459,8 @@ export function createOrderDraftCommandService(dependencies = {}) {
       printSide: mapPrintSide(row.printSide),
       artworkStatus: mapArtworkStatus(row.artworkStatus, row.print === "是"),
       artworkAttachment: normalizeArtworkAttachment(row.artworkAttachment),
-      customerNote: row.note,
-      officeNote: "",
+      customerNote: row.customerNote ?? row.note,
+      officeNote: row.officeNote ?? "",
       recognitionStatus:
         row.confidence === "high"
           ? "high_confidence"
@@ -1465,6 +1493,40 @@ export function createOrderDraftCommandService(dependencies = {}) {
         excludedFromConfirmation: row.excludedFromConfirmation === true,
       },
     };
+  }
+
+  // Miniapp designs are validated by the transfer job and its locked source.
+  // For office uploads only the attachment repository can attest file ownership.
+  async function verifyOfficeArtwork(workspace, draftId, lines) {
+    for (const line of lines) {
+      if (line.artworkStatus !== "已上传") {
+        line.artworkAttachment = undefined;
+        continue;
+      }
+      const attachmentId = line.artworkAttachment?.attachmentId;
+      const stored = !attachmentId ? null : workspace.attachmentRepository?.findAttachmentById
+        ? await workspace.attachmentRepository.findAttachmentById({ workspace, attachmentId })
+        : workspace.attachments?.find(item => item.attachmentId === attachmentId);
+      if (!stored || stored.attachmentId !== attachmentId || stored.status !== "uploaded" || stored.hasContent !== true
+        || stored.ownerType !== "order_draft_line" || stored.ownerId !== `${draftId}:${line.id}` || stored.purpose !== "print_artwork") {
+        return businessError(409, "ORDER_ARTWORK_INVALID", "本行稿件缺失、已失效或不属于本行，请重新上传或核对已有稿件。");
+      }
+      line.artworkAttachment = normalizeArtworkAttachment({ ...stored, version: line.artworkAttachment.version });
+    }
+    return null;
+  }
+
+  function captureLineInstructions(confirmation, miniappPricing) {
+    for (const [index, line] of confirmation.newLines.entries()) {
+      const row = confirmation.checkedRows[index];
+      line.instructions = {
+        draftLineId: row.id,
+        customerNote: cleanCommandText(row.customerNote ?? row.note),
+        officeNote: cleanCommandText(row.officeNote),
+        artworkStatus: row.artworkStatus,
+        ...(row.artworkAttachment && !miniappPricing ? { artworkAttachment: row.artworkAttachment } : {}),
+      };
+    }
   }
 
   function normalizeArtworkAttachment(value) {
@@ -1959,6 +2021,7 @@ const confirmGuardedLineFields = Object.freeze([
   ["printColorCount", "印刷色数"],
   ["incomingRollCount", "来料卷数"],
   ["note", "备注"],
+  ["officeNote", "办公室备注"],
   ["latest", "要求时间"],
   ["fulfillment", "交付方式"],
 ]);

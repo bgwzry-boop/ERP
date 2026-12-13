@@ -12,7 +12,7 @@ import { OrderMutationDialog } from "./OrderMutationDialog.jsx";
 import { DeliveryEvidenceReviewPanel } from "../../../../src/features/fulfillment/DeliveryEvidenceReviewPanel.jsx";
 import {getOfficeProductionTaskDetail} from "../../../../src/services/officeProductionPackingLazyApi.js";
 import {refreshAfterProductionPhotoReview} from "./production-review-refresh.js";
-import {resolveTodoWorkspaceLink} from "./todo-workspace-link.js";
+import { resolveTodoWorkspaceLink, todoMatchesView } from "./todo-workspace-link.js";
 import { TodoReminderForm } from "../../../../src/features/todos/TodoReminderForm.jsx";
 import { STATUS_TONE_LABEL, statusTone } from "./status-tone.js";
 import { TODAY_GROUPS, buildTodayItems, todayStatus } from "./todayItems.js";
@@ -384,7 +384,7 @@ function buildFulfillmentRows(items = [], orderLines = []) {
 }
 
 function statementStatusLabel(status) {
-  return ({ current_period: "本期待对账", debt_or_variance: "有欠款/差异", payment_pending: "收款待确认", settled: "已结清", voided: "已作废" })[status] || status || "待确认";
+  return ({ current_period: "本期待对账", debt_or_variance: "有欠款/差异", overpayment_pending: "多收待处理", payment_pending: "收款待确认", settled: "已结清", voided: "已作废" })[status] || status || "待确认";
 }
 
 // 2026-11-07：对账的"本期未收"直接取权威 currentUnpaid；缺失显示待核实，
@@ -1000,19 +1000,6 @@ function todoArea(todo) {
   if (todo.refType === "maintenance_task") return "设备";
   return "其他";
 }
-
-function todoMatchesView(todo, view) {
-  if (view === "全部") return true;
-  if (view === "未处理") return !todo.handled;
-  if (view === "已处理") return Boolean(todo.handled);
-  if (view === "今天要发") return !todo.handled && String(todo.latest).includes("今天");
-  if (view === "异常/提醒") return !todo.handled && todo.urgency === "异常";
-  if (view === "待打印") return !todo.handled && String(todo.type).includes("打印");
-  if (view === "稍后提醒") return !todo.handled && Boolean(todo.snoozedUntil);
-  return true;
-}
-
-
 
 // 负责人 2026-11-08：工作台「今天」。分类按钮 + 一件事一行（客户 ｜ 订单 ｜ 卡在哪 ｜ 按钮），急的在上面。
 export function TodayWorkspace({ formal, onNavigate }) {

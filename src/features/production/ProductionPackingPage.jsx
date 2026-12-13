@@ -40,9 +40,10 @@ import {
   productionExceptionResolutionOptions,
 } from "./ProductionExceptionPanel.jsx";
 import { buildPackingCompletionSummary } from "../../services/packingCompletionConfirmationClient.js";
-import { buildProductionReportSummary } from "../../services/productionReportConfirmationClient.js";
+import { useProductionReportSubmission } from "./useProductionReportSubmission.js";
+import { buildProductionReportSummary, productionQuantityDraft } from "../../services/productionReportConfirmationClient.js";
 import { isDelegatedBusinessDecisionComplete } from "../../components/DelegatedBusinessDecisionFields.jsx";
-import { normalizeOrderType } from "../../../shared/orderRouting.js";
+import { isDirectProductionOrderType } from "../../../shared/orderRouting.js";
 import {
   buildPackingCompletionActionPayload,
   buildProductionExceptionActionPayload,
@@ -155,7 +156,7 @@ export function ProductionPackingPage({
   const restoreScheduleActionTriggerRef = useRef(false);
   const [scheduleWriteConflict, setScheduleWriteConflict] = useState(null);
   const resolveInventoryItem = (line, task = null) => findProductionInventoryItem(line, inventoryRecords) ?? line?.inventoryItem ?? task?.inventoryItem ?? null;
-  const isAttentionProductionLine = (line) => (!resolveInventoryItem(line) && normalizeOrderType(line?.orderType) !== "custom_special") || line.confidence === "medium";
+  const isAttentionProductionLine = (line) => (!resolveInventoryItem(line) && !isDirectProductionOrderType(line?.orderType)) || line.confidence === "medium";
   const productionAttentionCount = productionLines.filter(isAttentionProductionLine).length;
   const productionTaskCards = [...productionLines].sort((left, right) => {
     const leftAttention = Number(isAttentionProductionLine(left));
@@ -191,7 +192,12 @@ export function ProductionPackingPage({
   const acceptFinishedPhotoState = getUiActionState("productionPacking", "确认成品图");
   const rejectFinishedPhotoState = getUiActionState("productionPacking", "退回成品图");
   const packingState = getUiActionState("productionPacking", "提交打包完成");
-  const reportQualifiedQty = getNumericInput(reportInputs, selectedTaskKey, "qualifiedQty", selectedProductionLine?.qty ?? 0);
+  const quantityDraft = productionQuantityDraft(selectedProductionLine, reportInputs[selectedTaskKey]);
+  const reportQualifiedQty = quantityDraft.finalInput;
+  const reportSubmission = useProductionReportSubmission({
+    authState, currentUser, line: selectedProductionLine, taskKey: selectedTaskKey,
+    setInputs: setReportInputs, confirmation: productionReportConfirmation, setConfirmation: setProductionReportConfirmation,
+  });
   const reportExceptionQty = getNumericInput(reportInputs, selectedTaskKey, "exceptionQty", 0);
   const reportMachineCount = getNumericInput(reportInputs, selectedTaskKey, "machineCount", "");
   const productionExceptionType = String(reportInputs[selectedTaskKey]?.exceptionType ?? "");
@@ -203,7 +209,7 @@ export function ProductionPackingPage({
   const packingActualQty = getNumericInput(packingInputs, selectedPackingTask?.packingTaskId, "actualPackedQty", selectedPackingTask?.plannedQty ?? 0);
   const packingPackageCount = getNumericInput(packingInputs, selectedPackingTask?.packingTaskId, "packageCount", selectedPackingTask?.packageCount ?? inferPackageCountFromQty(selectedPackingTask?.plannedQty));
   const selectedProductionCanReport = selectedProductionLine ? isProductionReportCandidate(selectedProductionLine) : false;
-  const selectedProductionIsCustomSpecial = normalizeOrderType(selectedProductionLine?.orderType) === "custom_special";
+  const selectedProductionNoInventory = isDirectProductionOrderType(selectedProductionLine?.orderType);
   const selectedProductionPaused = isProductionReportingBlocked(selectedProductionLine);
   const selectedPublishedScheduleId = getProductionPublishedScheduleId(selectedProductionLine);
   const selectedProductionMachineId = getProductionMachineIdLabel(selectedProductionLine);
@@ -287,9 +293,9 @@ export function ProductionPackingPage({
     ["待打包", packingTasks.filter((item) => item.status !== "已完成").length, "blue"],
     ["已打包", packingTasks.filter((item) => item.status === "已完成").length, "success"],
   ];
-  const reportDisabled = reportState.disabled || !selectedProductionLine || (!detailInventoryItem && !selectedProductionIsCustomSpecial) || !selectedProductionCanReport || selectedProductionPaused;
-  const reportTitle = reportState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : !selectedProductionCanReport ? "该订单明细已完成生产报工或不在可报工状态" : !detailInventoryItem && !selectedProductionIsCustomSpecial ? "未找到匹配库存键，不能报工入库" : "");
-  const reportDailyDisabled = reportDailyState.disabled || !selectedProductionLine || !selectedProductionCanReport || selectedProductionPaused;
+  const reportDisabled = reportSubmission.busy || !!reportSubmission.pending || !quantityDraft.finalValid || reportState.disabled || !selectedProductionLine || (!detailInventoryItem && !selectedProductionNoInventory) || !selectedProductionCanReport || selectedProductionPaused;
+  const reportTitle = reportState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : !selectedProductionCanReport ? "该订单明细已完成生产报工或不在可报工状态" : !detailInventoryItem && !selectedProductionNoInventory ? "未找到匹配库存键，不能报工入库" : "");
+  const reportDailyDisabled = reportSubmission.busy || (!reportSubmission.pending && (!quantityDraft.dailyValid || selectedProductionLine?.status === "待完工确认")) || reportDailyState.disabled || !selectedProductionLine || !selectedProductionCanReport || selectedProductionPaused;
   const reportDailyTitle = reportDailyState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : !selectedProductionCanReport ? "该订单明细已完成生产报工或不在可报工状态" : "");
   const productionExceptionDisabled = productionExceptionState.disabled || !selectedProductionLine || !productionExceptionType;
   const productionExceptionTitle = productionExceptionState.title || (!productionExceptionType ? "请先选择异常类型" : "");
@@ -558,6 +564,7 @@ export function ProductionPackingPage({
       ...current,
       [selectedTaskKey]: {
         ...(current[selectedTaskKey] ?? {}),
+        ...(field === "additionalQualifiedQty" ? { finalQty: undefined, quantityCorrectionReason: "" } : {}),
         [field]: value,
       },
     }));
@@ -583,7 +590,8 @@ export function ProductionPackingPage({
       getLineColorSpecLabel,
       getLinePrintSide,
       getLineRemark,
-      reportQualifiedQty,
+      reportQualifiedQty: kind === "daily" ? quantityDraft.additionalInput : reportQualifiedQty,
+      completion: quantityDraft.completion,
       reportExceptionQty,
       reportMachineCount,
     });
@@ -637,8 +645,10 @@ export function ProductionPackingPage({
   function requestProductionReportConfirmation(kind) {
     const payload = buildProductionReportPayload(kind);
     if (!payload) return;
+    const pending = kind === "daily" && reportSubmission.pending;
+    if (pending) Object.assign(payload, pending);
     setProductionReportConfirmation({
-      kind,
+      kind, uncertain: Boolean(pending),
       action: kind === "daily" ? "报当日数量" : "报工完成",
       payload,
       summary: buildProductionReportSummary({
@@ -654,11 +664,11 @@ export function ProductionPackingPage({
   function confirmProductionReport() {
     if (!productionReportConfirmation) return;
     const { action, payload } = productionReportConfirmation;
-    setProductionReportConfirmation(null);
-    onAction(action, { ...payload, productionReportConfirmed: true });
+    return reportSubmission.submit(() => onAction(action, { ...payload, productionReportConfirmed: true }));
   }
 
   function returnToProductionReportEdit() {
+    if (reportSubmission.busy || productionReportConfirmation?.uncertain) return;
     restoreProductionReportTriggerKindRef.current = productionReportConfirmation?.kind ?? "";
     setProductionReportConfirmation(null);
   }
@@ -772,14 +782,14 @@ export function ProductionPackingPage({
     productionExceptionTitle, productionExceptionType, productionReportConfirmation,
     productionReportConfirmationRef, publishScheduleDisabled, publishScheduleTitle,
     reportDailyDisabled, reportDailyTitle, reportDisabled, reportExceptionQty,
-    reportMachineCount, reportQualifiedQty, reportTitle, requestPackingCompletion,
+    reportMachineCount, reportQualifiedQty, quantityDraft, reportTitle, requestPackingCompletion,
     requestProductionExceptionResolutionConfirmation, requestProductionReportConfirmation,
     requestScheduleAction, returnToPackingCompletionEdit,
     returnToProductionExceptionResolutionEdit, returnToProductionReportEdit,
     scheduleActionConfirmation, scheduleActionSubmitting, scheduleDecision,
     scheduleDecisionPayload, scheduleDirectAllowed, onScheduleEvidenceReady: scheduleEvidence.onReadinessChange, selectedFinishedGoodsPhoto,
     selectedPackingTask, selectedProductionLine, selectedProductionMachineId,
-    selectedPublishedScheduleId, selectedProductionIsCustomSpecial, setScheduleDecision, submitProductionException,
+    selectedPublishedScheduleId, onRefreshProduction, setScheduleDecision, submitProductionException,
     updatePackingInput, updateReportInput, visibleSourceDetail,
   };
 

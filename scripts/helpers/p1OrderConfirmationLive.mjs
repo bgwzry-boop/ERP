@@ -96,14 +96,14 @@ export async function checkP1OrderConfirmationLive({ databaseUrl, pool, bagwinSe
   const completed=await production.completeProductionReport({workspace,productionTaskId:downstream.productionTaskId,operatorId:'U-MINIAPP-PRICE-CREATOR',body:{qualifiedQty:500,idempotencyKey:'p1-live-special-complete'}});
   assert.ok(completed.response,JSON.stringify(completed));assert.equal(completed.response.inventoryItemId,'');
   const packing = createApiSharedServiceRegistry().packingCommandService;
-  const packed=await packing.completePackingTask({workspace,packingTaskId:completed.response.packingTaskId,operatorId:'U-MINIAPP-PRICE-CREATOR',body:{actualPackedQty:500,packages:[{packedQty:300},{packedQty:200}],idempotencyKey:'p1-live-pack'}});
+  const packed=await packing.completePackingTask({workspace,packingTaskId:completed.response.packingTaskId,operatorId:'U-MINIAPP-PRICE-CREATOR',body:{actualPackedQty:500,packages:[{packedQty:300,confirmed:true},{packedQty:200,confirmed:true}],remark:"隔离回归已核对两包，分别 300、200 个",idempotencyKey:'p1-live-pack'}});
   assert.ok(packed.response,JSON.stringify(packed));
   assert.equal((await pool.query('SELECT sum(packed_qty)::int n FROM packages WHERE order_line_id=$1',[task.orderLineId])).rows[0].n,500);
   const fulfillmentId=workspace.fulfillments[0].id;
   const ids=workspace.packages.map(p=>p.packageId);
   assert.equal((await pool.query('SELECT erp_require_driver_packages($1,$2,$3) ok',[fulfillmentId,task.orderLineId,ids])).rows[0].ok,true);
   for (const scanned of [[],[ids[0],ids[0]],ids.concat('FOREIGN-PACKAGE')]) await assert.rejects(pool.query('SELECT erp_require_driver_packages($1,$2,$3)',[fulfillmentId,task.orderLineId,scanned]),/DRIVER_REAL_PACKAGES_CHANGED/);
-  const retry=await packing.completePackingTask({workspace,packingTaskId:completed.response.packingTaskId,operatorId:'U-MINIAPP-PRICE-CREATOR',body:{actualPackedQty:500,packages:[{packedQty:300},{packedQty:200}],idempotencyKey:'p1-live-pack'}});
+  const retry=await packing.completePackingTask({workspace,packingTaskId:completed.response.packingTaskId,operatorId:'U-MINIAPP-PRICE-CREATOR',body:{actualPackedQty:500,packages:[{packedQty:300,confirmed:true},{packedQty:200,confirmed:true}],remark:"隔离回归已核对两包，分别 300、200 个",idempotencyKey:'p1-live-pack'}});
   assert.deepEqual(retry.response.packageIds,packed.response.packageIds);
 
   // A second fulfillment is fixture intake; actual package creation still uses the real service + PostgreSQL transaction.

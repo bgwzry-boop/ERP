@@ -4374,7 +4374,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [default_pending, current_period, debt_or_variance, payment_pending, settled, voided, all]
+            enum: [default_pending, current_period, debt_or_variance, overpayment_pending, payment_pending, settled, voided, all]
         - name: keyword
           in: query
           schema:
@@ -7252,7 +7252,7 @@ components:
         days: { type: array, items: { type: object, additionalProperties: true } }
         summary: { type: object, additionalProperties: true }
         payrollEstimate: { type: [object, "null"], additionalProperties: true }
-        estimateStatus: { type: string, enum: [available, policy_not_published, attendance_not_available] }
+        estimateStatus: { type: string, enum: [available, policy_not_published, attendance_not_available, rate_unavailable] }
         estimateLabel: { type: string }
         selfView: { type: boolean }
         generatedAt: { type: string, format: date-time }
@@ -7270,7 +7270,8 @@ components:
       properties:
         status: { type: string, enum: [approved, adjusted, rejected] }
         explanation: { type: string, minLength: 1 }
-        adjustedWorkMinutes: { type: [integer, "null"], minimum: 0 }
+        adjustedWorkMinutes: { type: [integer, "null"], minimum: 0, maximum: 1440 }
+        expectedPunchIds: { type: array, items: { type: string } }
         evidenceAttachmentIds: { type: array, items: { type: string } }
     AttendanceSyncPrecheckResponse:
       type: object
@@ -7392,9 +7393,17 @@ components:
     PayrollLineAdjustmentRequest:
       type: object
       additionalProperties: false
-      required: [performanceAward, leaveDeduction, otherDeduction, reason]
+      required: [performanceAward, leaveDeduction, otherDeduction, reason, expectedValues]
       description: performanceAward、leaveDeduction 或 otherDeduction 相对当前工资行发生变化时，evidenceAttachmentIds 至少包含 1 个已上传的图片或 PDF 调整凭证；未变化的幂等保存不强制新增凭证。
       properties:
+        expectedValues:
+          type: object
+          description: 打开调整表单时读取的原值，用于防止覆盖别人的修改。
+          required: [performanceAward, leaveDeduction, otherDeduction]
+          properties:
+            performanceAward: { type: number }
+            leaveDeduction: { type: number }
+            otherDeduction: { type: number }
         performanceAward: { type: number, minimum: 0, maximum: 100000000 }
         leaveDeduction: { type: number, minimum: 0, maximum: 100000000 }
         otherDeduction: { type: number, minimum: 0, maximum: 100000000 }
@@ -22862,7 +22871,18 @@ components:
         qualifiedQty:
           type: integer
           minimum: 1
-          description: 合格成品数量；这是入库和订单占用的唯一数量来源。
+          description: 本次最终完工总数量，包含已报合格数和本次新增数。
+        previousQualifiedQty:
+          type: integer
+          minimum: 0
+          description: 提交时核对的已报合格累计，若与服务器不一致则需重新核对。
+        additionalQualifiedQty:
+          type: integer
+          minimum: 0
+          description: 本次新增合格数，已有日报时未传按 0 处理。
+        quantityCorrectionReason:
+          type: string
+          description: 最终完工数与已报累计加本次新增不一致时必须填写校正原因。
         exceptionQty:
           type: integer
           minimum: 0
@@ -23482,8 +23502,9 @@ components:
         packageCount:
           type: integer
           minimum: 1
-          description: 未逐包传明细时，服务端按此数量拆分包裹。
+          description: 包数必须与实包明细一致。仅兼容旧通货请求按包数拆分。
         packages:
+          description: 定制和外加工须逐包填报实数、核对实物，并在 remark 填写核对依据。
           type: array
           items:
             $ref: "#/components/schemas/PackingPackageInput"
@@ -23512,6 +23533,9 @@ components:
     PackingPackageInput:
       type: object
       properties:
+        confirmed:
+          type: boolean
+          description: 定制及外加工订单须逐包确认实物，值为 true。
         packageId:
           type: string
         bizNo:
@@ -23521,7 +23545,7 @@ components:
           minimum: 1
         packedQty:
           type: integer
-          minimum: 0
+          minimum: 1
         labelPrintRecordId:
           type: string
         status:
@@ -23622,7 +23646,7 @@ components:
           format: date-time
         status:
           type: string
-          enum: [current_period, debt_or_variance, payment_pending, settled, voided]
+          enum: [current_period, debt_or_variance, overpayment_pending, payment_pending, settled, voided]
         statementId:
           type: string
 
@@ -23709,13 +23733,47 @@ components:
           type: string
         status:
           type: string
-          enum: [待生成, 待发送, 已发送, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待生成, 待发送, 已发送, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         receivable:
           type: number
         received:
           type: number
         variance:
           type: number
+        overpaymentAmount:
+          type: number
+          minimum: 0
+          description: 尚未分配的多收金额，单位为元。
+        availableCredits:
+          type: array
+          items:
+            type: object
+            required: [creditId, statementId, remaining]
+            properties:
+              creditId: { type: string }
+              statementId: { type: string }
+              remaining: { type: number, minimum: 0.01 }
+        offsetTargets:
+          type: array
+          items:
+            type: object
+            required: [statementId, revision, unpaid]
+            properties:
+              statementId: { type: string }
+              period: { type: string }
+              revision: { type: integer, minimum: 1 }
+              unpaid: { type: number, minimum: 0.01 }
+        incomingOffsets:
+          type: array
+          items:
+            type: object
+            required: [sourceStatementId, varianceRecordId, amount]
+            properties:
+              sourceStatementId: { type: string }
+              varianceRecordId: { type: string }
+              amount: { type: number, minimum: 0.01 }
+              operatorId: { type: string }
+              recordedAt: { type: string, format: date-time }
         lineCount:
           type: integer
         lastSentAt:
@@ -24017,7 +24075,7 @@ components:
           type: string
         status:
           type: string
-          enum: [待发送, 已发送, 客户已确认, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待发送, 已发送, 客户已确认, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         sendRecordId:
           type: string
         operationLogId:
@@ -24036,7 +24094,7 @@ components:
           type: string
         status:
           type: string
-          enum: [待发送, 已发送, 客户已确认, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待发送, 已发送, 客户已确认, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         sendRecordId:
           type: string
         receiptStatus:
@@ -24139,7 +24197,7 @@ components:
           type: string
         status:
           type: string
-          enum: [待发送, 已发送, 客户已确认, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待发送, 已发送, 客户已确认, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         sendRecordId:
           type: string
         receiptStatus:
@@ -24196,7 +24254,7 @@ components:
           $ref: "#/components/schemas/PaymentRecordSummary"
         statementStatus:
           type: string
-          enum: [收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         statementRevision:
           $ref: "#/components/schemas/ExpectedRevision"
         varianceAmount:
@@ -24237,6 +24295,24 @@ components:
             - bill_needs_recalc
             - waiting_more_payments
             - other
+            - overpayment_credit
+            - overpayment_refund
+            - overpayment_offset
+            - apply_credit
+        refundMethod:
+          type: string
+          enum: [bank_transfer, wechat, alipay, cash, other]
+          description: 仅登记已完成退款，同时需要本单独立退款图片凭证。
+        creditId:
+          type: string
+        expectedCreditRemaining:
+          type: number
+          minimum: 0.01
+        targetStatementId:
+          type: string
+          description: 冲抵同一客户另一笔应收时使用。
+        targetRevision:
+          $ref: "#/components/schemas/ExpectedRevision"
         reason:
           type: string
         customerConfirmed:
@@ -28497,6 +28573,23 @@ components:
           type: string
         reason:
           type: string
+        fundsMovement:
+          type: object
+          description: 资金分配依据。余额以分为单位保存，原始收款流水继续保留。
+          required: [kind, customerId, recordedAt, receivedBefore]
+          properties:
+            kind: { type: string, enum: [overpayment_credit, overpayment_offset, overpayment_refund, apply_credit] }
+            customerId: { type: string }
+            recordedAt: { type: string, format: date-time }
+            receivedBefore: { type: number, minimum: 0 }
+            remainingCents: { type: integer, minimum: 0 }
+            refundMethod: { type: string }
+            targetStatementId: { type: string }
+            targetRevision: { type: integer, minimum: 1 }
+            creditId: { type: string }
+            creditStatementId: { type: string }
+            creditBeforeCents: { type: integer, minimum: 1 }
+            creditAfterCents: { type: integer, minimum: 0 }
 
     InventoryQuantitySnapshot:
       type: object

@@ -204,7 +204,7 @@ function buildDetailWorksheet(model) {
       cell(line.deliveredQty, { styleId: "Number" }),
       cell(line.billQty, { styleId: "Number" }),
       cell(line.freeQty, { styleId: "Number" }),
-      cell(line.unitPrice, { styleId: "Money" }),
+      cell(line.unitPrice, { styleId: "UnitPrice" }),
       cell(line.amount, { styleId: "Money" }),
       cell(line.adjustmentAmount, { styleId: line.adjustmentAmount ? "MoneyWarning" : "Money" }),
       cell(line.finalAmount, { styleId: "Money" }),
@@ -245,11 +245,11 @@ function normalizeLines(lines) {
       deliveredQty,
       billQty,
       freeQty: toFiniteNumber(line.freeQty ?? line.free_qty ?? Math.max(0, deliveredQty - billQty)),
-      unitPrice: toFiniteNumber(line.unitPrice ?? line.unit_price ?? (billQty > 0 ? amount / billQty : 0)),
+      unitPrice: unitPriceValue(line.unitPrice ?? line.unit_price ?? (billQty > 0 ? amount / billQty : 0)),
       amount,
       adjustmentAmount: toFiniteNumber(line.adjustmentAmount ?? line.adjustment_amount),
       finalAmount,
-      remark: String(line.remark ?? line.note ?? "").trim(),
+      remark: [String(line.remark ?? line.note ?? "").trim(), line.unitPriceIsAverage ? "单价为分摊均价，以行金额为准" : ""].filter(Boolean).join("；"),
     };
   });
 }
@@ -366,7 +366,7 @@ ${worksheetRels}
 function buildXlsxStyles() {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
- <numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;¥&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="#,##0"/></numFmts>
+ <numFmts count="3"><numFmt numFmtId="166" formatCode="&quot;¥&quot;#,##0.00##"/><numFmt numFmtId="164" formatCode="&quot;¥&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="#,##0"/></numFmts>
  <fonts count="6">
   <font><sz val="10"/><name val="Microsoft YaHei"/></font>
   <font><b/><sz val="15"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/></font>
@@ -390,7 +390,7 @@ function buildXlsxStyles() {
   <border><left style="thin"><color rgb="FFD0D5DD"/></left><right style="thin"><color rgb="FFD0D5DD"/></right><top style="thin"><color rgb="FFD0D5DD"/></top><bottom style="thin"><color rgb="FFD0D5DD"/></bottom><diagonal/></border>
  </borders>
  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
- <cellXfs count="13">
+ <cellXfs count="14">
   <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
   <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
   <xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
@@ -404,6 +404,7 @@ function buildXlsxStyles() {
   <xf numFmtId="0" fontId="2" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
   <xf numFmtId="165" fontId="2" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"/>
   <xf numFmtId="164" fontId="2" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"/>
+  <xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
  </cellXfs>
  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
@@ -451,7 +452,8 @@ function buildXlsxCell(ref, cellValue) {
   const styleIndex = getXlsxStyleIndex(cellValue.styleId);
   const styleText = styleIndex ? ` s="${styleIndex}"` : "";
   if (cellValue.type === "Number") {
-    return `<c r="${ref}"${styleText}><v>${toFiniteNumber(cellValue.value)}</v></c>`;
+    const number = cellValue.styleId === "UnitPrice" ? unitPriceValue : toFiniteNumber;
+    return `<c r="${ref}"${styleText}><v>${number(cellValue.value)}</v></c>`;
   }
   return `<c r="${ref}"${styleText} t="inlineStr"><is><t>${escapeXmlText(cellValue.value)}</t></is></c>`;
 }
@@ -470,6 +472,7 @@ function getXlsxStyleIndex(styleId) {
     Total: 10,
     NumberTotal: 11,
     MoneyTotal: 12,
+    UnitPrice: 13,
   };
   return styleMap[styleId] ?? 0;
 }
@@ -494,6 +497,7 @@ function buildSpreadsheetMlWorkbook({ title, worksheets }) {
   <Style ss:ID="Input"><Interior ss:Color="#FFF2CC" ss:Pattern="Solid"/><Borders>${allBorders()}</Borders></Style>
   <Style ss:ID="Muted"><Font ss:FontName="Microsoft YaHei" ss:Size="9" ss:Color="#667085"/></Style>
   <Style ss:ID="Number"><NumberFormat ss:Format="#,##0"/></Style>
+  <Style ss:ID="UnitPrice"><NumberFormat ss:Format="&quot;¥&quot;#,##0.00##"/></Style>
   <Style ss:ID="Money"><NumberFormat ss:Format="&quot;¥&quot;#,##0.00"/></Style>
   <Style ss:ID="MoneyWarning"><Font ss:FontName="Microsoft YaHei" ss:Size="10" ss:Color="#C00000"/><NumberFormat ss:Format="&quot;¥&quot;#,##0.00"/></Style>
   <Style ss:ID="Total"><Font ss:FontName="Microsoft YaHei" ss:Size="10" ss:Bold="1"/><Interior ss:Color="#E2F0D9" ss:Pattern="Solid"/><Borders>${allBorders()}</Borders></Style>
@@ -562,6 +566,11 @@ function inferSpreadsheetMlType(value) {
 
 function normalizePreviewType(value) {
   return value === "internal_archive" ? "internal_archive" : "customer_send";
+}
+
+function unitPriceValue(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
 }
 
 function toFiniteNumber(value) {

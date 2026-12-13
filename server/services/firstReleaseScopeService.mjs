@@ -35,6 +35,7 @@ const rawMaterialInboundActions = new Set([
   "issue-to-machine",
   "issue_to_machine",
   "exception",
+  "resolve-exception",
 ]);
 // 2026-10-29 owner decision: the first batch covers supplier reconciliation
 // through payment (installments and 抹零), so payable and payment writes open too.

@@ -1,3 +1,5 @@
+import { deliveryPeriodEvidence } from "./customerStatementPeriod.mjs";
+import { cancellationReservations } from "./fulfillmentReservationRelease.mjs";
 import { captureWarehouseInstruction, mayReportDeductedPaperMismatchBeforeHandoff, resolveWarehouseInstructionQuantity } from "./warehouseInstructionQuantityService.mjs";
 import { netDeductedFulfillmentQuantity, netDeductedStockByItem } from "../fulfillmentNoteCorrectionTransaction.mjs";
 import { isDirectStockShipment, latestStockPreparation, stockPreparationAction, voidNoteStatuses } from "../../shared/fulfillmentNoteReadiness.js";
@@ -215,7 +217,8 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
         ? "待作废纸单"
         : resolutionResult === "暂停等待确认"
           ? before.paperOutboundStatus
-          : "待重新打印",
+          : fulfillmentException.reasonCode === "packing_physical_difference" && !before.paperOutboundDocumentId && !before.stockDeductedAt
+            ? "待生成纸单" : "待重新打印",
     };
     const updatedException = {
       ...fulfillmentException,
@@ -755,6 +758,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       confirmedBy: operatorId,
     };
     const inventoryRelease = buildCancelInventoryRelease(workspace, after, { operatorId, reason });
+    if (inventoryRelease.error) return inventoryRelease;
     const operationLog = buildOperationLog(workspace, {
       targetType: "fulfillment",
       targetId: fulfillmentId,
@@ -1859,28 +1863,14 @@ function cleanText(value) {
 
   function buildCancelInventoryRelease(workspace, fulfillment, input = {}) {
     const fulfillmentId = fulfillment.fulfillmentId ?? fulfillment.id;
-    const orderLineId = fulfillment.orderLineId ?? fulfillment.lineId ?? "";
-    const activeReservations = (workspace.inventoryReservations ?? []).filter(
-      (reservation) => reservation.orderLineId === orderLineId && isReleasableInventoryReservation(reservation),
-    );
+    const release = cancellationReservations(workspace, fulfillment, isReleasableInventoryReservation);
+    if (release.error) return release;
     const inventoryReservations = [];
-    const inventoryLedgerEntries = [];
     const inventoryAdjustments = [];
-    const projectedReservedByItem = new Map();
-
-    for (const reservation of activeReservations) {
-      const reservedQty = Math.max(0, Number(reservation.reservedQty ?? reservation.qty ?? 0));
-      if (!reservedQty) continue;
-      const reservationId = reservation.reservationId ?? reservation.id;
-      const inventoryItem = findInventoryItem(workspace, reservation.inventoryItemId);
+    const inventoryLedgerEntries = [];
+    for (const { row: reservation, reservationId, qty: reservedQty, before: projectedBefore, after: projectedAfter } of release.holds) {
       inventoryReservations.push({ ...reservation, reservationId, reservedQty: 0, qty: 0, status: "已释放" });
       inventoryAdjustments.push({ inventoryItemId: reservation.inventoryItemId, reservedQtyChange: -reservedQty });
-
-      const projectedBefore = projectedReservedByItem.has(reservation.inventoryItemId)
-        ? projectedReservedByItem.get(reservation.inventoryItemId)
-        : Number(inventoryItem?.reserved ?? 0);
-      const projectedAfter = Math.max(0, projectedBefore - reservedQty);
-      projectedReservedByItem.set(reservation.inventoryItemId, projectedAfter);
       inventoryLedgerEntries.push({
         ledgerId: nextPlainId("LEDGER", `${fulfillmentId}-${reservationId}-CANCEL`),
         inventoryItemId: reservation.inventoryItemId,
@@ -2065,13 +2055,13 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
   const completedDate = normalizeDateInput(completedAt);
   if (!completedDate) throw Object.assign(new Error("交付日期无效，不能自动归入今天的账期。"), {code:"FULFILLMENT_BILLING_DATE_INVALID",statusCode:409});
   if (requireOpenPeriod && statements.some(statement => statement.customerId === customerId && statementContainsDeliveryDate(statement, completedDate)
-    && (statement.sent === true || !["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim())))) {
+    && (statement.sent === true || statement.lastSentAt || !["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim())))) {
     throw Object.assign(new Error("实际拉走日期所在账期已发送或关闭，请财务核实后走补记流程，本次未改账。"), { code: "FULFILLMENT_BILLING_PERIOD_CLOSED", statusCode: 409 });
   }
   const eligibleStatements = statements.filter((statement) =>
     statement.customerId === customerId &&
     statementContainsDeliveryDate(statement, completedDate) &&
-    statement.sent !== true &&
+    statement.sent !== true && !statement.lastSentAt &&
     ["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim()),
   );
   if (eligibleStatements.length > 1) throw Object.assign(new Error("该客户有多个重叠的待入账账期，请先核对账单归属，本次未自动入账。"), {code:"FULFILLMENT_STATEMENT_PERIOD_AMBIGUOUS",statusCode:409});
@@ -2084,10 +2074,13 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
   const allocation = allocateFulfillmentAmount({ totalAmount: price?.finalAmount ?? orderLine.amount ?? orderLine.finalAmount, totalChargeableQty: price?.chargeableQty ?? orderLine.qty ?? orderLine.originalQty, chargeableQty: billing.chargeableQty, priorLines: historicalLinks });
   const amount = allocation.amount;
   const statementId = eligibleStatement?.id ?? createStatementCandidateId(statements, customerId, completedDate);
+  const periodEvidence = deliveryPeriodEvidence(workspace, customerId, completedDate, eligibleStatement);
+  const receivable = roundMoney(Number(eligibleStatement?.receivable ?? 0) + amount);
+  const variance = Math.max(0, roundMoney(receivable - Number(eligibleStatement?.received ?? 0)));
   const statement = eligibleStatement
     ? {
         ...eligibleStatement,
-        receivable: roundMoney(Number(eligibleStatement.receivable ?? 0) + amount),
+        receivable, variance, receivableAmount: receivable, varianceAmount: variance,
         lineIds: [...new Set([...(eligibleStatement.lineIds ?? []), orderLineId])],
         revision: Math.max(1, Number(eligibleStatement.revision ?? 1) || 1) + 1,
       }
@@ -2095,10 +2088,10 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
         id: statementId,
         customerId,
         status: "待生成",
-        receivable: amount,
+        receivable,
         received: 0,
-        variance: 0,
-        period: `${completedDate} 至 ${completedDate}`,
+        variance,
+        period: `${periodEvidence.start} 至 ${periodEvidence.end}`,
         lineIds: [orderLineId],
         sent: false,
         revision: 1,
@@ -2107,6 +2100,7 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
       };
   return {
     statement,
+    periodEvidence,
     billingSnapshot,
     statementLine: {
       id: `STL-${String(fulfillment.id ?? fulfillment.fulfillmentId).replace(/[^a-z0-9-]+/gi, "-")}`,

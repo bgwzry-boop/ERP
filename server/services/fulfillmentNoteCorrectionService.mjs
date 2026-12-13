@@ -6,6 +6,8 @@
 //   4. 整张不要了：扣过的库存全部退回，对账单删掉这一行，这次交付改成已取消。
 // 已经收过款、结清或作废的对账单不能改；对账单已经发给客户的，改完提示要重新发。
 // 改数量 / 单价只支持这个订单只发了这一批的情况（分批发货的订单金额是按批分摊的，改一批会打乱后面几批）。
+import { cancellationReservations } from "./fulfillmentReservationRelease.mjs";
+import { resolveFulfillmentBillingQuantity } from "./fulfillmentBillingQuantityService.mjs";
 import { randomUUID } from "node:crypto";
 import { closedStatementPaymentStatuses } from "../../shared/statementPaymentPolicy.js";
 import { packageAnchorId } from "../../shared/packageContents.js";
@@ -135,8 +137,17 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
         return businessError(409, "NOTE_CORRECTION_SPLIT_ORDER", "这个订单分了几批发货，金额是按批分摊的，改一批的数量 / 单价会打乱其它批，请找技术处理。");
       }
     }
+    const oldPicker = clean(fulfillment.receiverName);
+    const clearPicker = body.clearPickerName === true;
+    const enteredPicker = clean(body.pickerName);
+    if (!voidWhole && (clearPicker || enteredPicker)
+      && (documentTypeOf(printRecord) === "delivery_note" || (clearPicker && enteredPicker) || enteredPicker.length > 20)) {
+      return businessError(422, "FULFILLMENT_PICKER_NAME_INVALID", "请在自提单或出库单填写不超过 20 字的提货人，或单独选择清空。");
+    }
+    const pickerName = voidWhole ? oldPicker : clearPicker ? "" : enteredPicker || oldPicker;
+    const pickerChanged = pickerName !== oldPicker;
     const textChanged = address !== null && address !== clean(fulfillment.customerSnapshot?.address);
-    if (!voidWhole && !qtyChanged && !priceChanged && !textChanged && !clean(body.pickerName)) {
+    if (!voidWhole && !qtyChanged && !priceChanged && !textChanged && !pickerChanged) {
       return businessError(422, "NOTE_CORRECTION_NOTHING_CHANGED", "没有要改的内容。只是重新打一张，请用「重打」。");
     }
 
@@ -146,14 +157,22 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
     const inventoryAdjustments = [];
     const inventoryLedgerEntries = [];
     const stockNotes = [];
+    const reservationReleases = [];
+    let stockShortfallQty = 0;
+    function adjustmentFor(itemId) {
+      let entry = inventoryAdjustments.find((row) => row.inventoryItemId === itemId);
+      if (!entry) {
+        const item = findInventoryItem(workspace, itemId);
+        entry = { inventoryItemId: itemId, onHandQtyChange: 0, expectedOnHand: Number(item?.inStock ?? item?.onHandQty ?? item?.onHand ?? 0),
+          expectedNetDeducted: Math.max(0, deductedByItem.get(itemId) ?? 0), fulfillmentId: idOf(fulfillment) };
+        inventoryAdjustments.push(entry);
+      }
+      return entry;
+    }
     const pushLedger = (itemId, change, label) => {
-      const item = findInventoryItem(workspace, itemId);
-      const before = Number(item?.inStock ?? item?.onHandQty ?? item?.onHand ?? 0);
-      const existing = inventoryAdjustments.find((row) => row.inventoryItemId === itemId);
-      const projected = existing ? existing.expectedOnHand + existing.onHandQtyChange : before;
-      if (existing) existing.onHandQtyChange += change;
-      else inventoryAdjustments.push({ inventoryItemId: itemId, onHandQtyChange: change, expectedOnHand: before,
-        expectedNetDeducted: Math.max(0, deductedByItem.get(itemId) ?? 0), fulfillmentId: idOf(fulfillment) });
+      const entry = adjustmentFor(itemId);
+      const projected = entry.expectedOnHand + entry.onHandQtyChange;
+      entry.onHandQtyChange += change;
       inventoryLedgerEntries.push({
         ledgerId: `LEDGER-${idOf(fulfillment)}-FIX-${randomUUID().slice(0, 8)}`, inventoryItemId: itemId,
         changeType: change > 0 ? "改单退回库存" : "改单补扣库存", qtyBefore: projected, qtyChange: change, qtyAfter: projected + change,
@@ -162,6 +181,21 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
       });
     };
     if (voidWhole) {
+      const release = cancellationReservations(workspace, fulfillment);
+      if (release.error) return release;
+      for (const { row, reservationId, itemId, qty, before, after } of release.holds) {
+        reservationReleases.push({ id: reservationId, itemId, qty, status: row.status, revision: Number(row.revision ?? 1) });
+        const entry = adjustmentFor(itemId);
+        entry.expectedReserved ??= before;
+        entry.releaseQty = (entry.releaseQty ?? 0) + qty;
+        inventoryLedgerEntries.push({
+          ledgerId: `LEDGER-${idOf(fulfillment)}-RELEASE-${randomUUID()}`, inventoryItemId: itemId,
+          changeType: "取消出库释放占用", qtyBefore: before, qtyChange: -qty, qtyAfter: after,
+          sourceType: "fulfillment_cancel", sourceId: idOf(fulfillment), reason,
+          remark: `整张作废，释放占用 ${qty} 个（${reservationId}）`,
+        });
+      }
+      if (release.holds.length) stockNotes.push(`释放占用 ${release.holds.reduce((sum, row) => sum + row.qty, 0)} 个`);
       for (const [itemId, qty] of deductedItems) pushLedger(itemId, qty, `整张作废，退回 ${qty}`);
     } else if (qtyChanged && deductedByItem.size) {
       const gap = netDeducted - newQty;
@@ -174,22 +208,21 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
           pushLedger(itemId, back, `数量 ${oldQty} 改成 ${newQty}，实际净扣 ${netDeducted}，退回 ${back}`);
           left -= back;
         }
-      } else if (gap < 0 && approvedAdjustment) {
+      } else if (gap < 0) {
         let left = -gap;
-        for (const [itemId] of deductedItems) {
+        // 仅从该批实际扣过的库存项补扣。已经全额退回的库存项仍有本批流水。
+        const candidates = [...deductedByItem].sort((a, b) => b[1] - a[1]);
+        for (const [itemId] of candidates) {
           const take = Math.min(noteCorrectionAvailableStock(findInventoryItem(workspace, itemId)), left);
-          if (take > 0) pushLedger(itemId, -take, `改为 ${newQty} 个，按批准实数补扣 ${take} 个`);
+          if (take > 0) pushLedger(itemId, -take, `改为 ${newQty} 个，按实数补扣 ${take} 个`);
           left -= take;
           if (left === 0) break;
         }
-        if (left > 0) return businessError(409, "NOTE_CORRECTION_AVAILABLE_STOCK_SHORT", `可用库存少 ${left} 个，核对库存后再改数量。旧纸单和库存没有变化。`);
-      } else if (gap < 0) {
-        const itemId = deductedItems[0]?.[0] ?? [...deductedByItem.keys()][0];
-        const item = findInventoryItem(workspace, itemId);
-        const onHand = Number(item?.inStock ?? item?.onHandQty ?? item?.onHand ?? 0);
-        const take = Math.min(Math.max(0, onHand), -gap);
-        if (take > 0) pushLedger(itemId, -take, `数量 ${oldQty} 改成 ${newQty}，实际净扣 ${netDeducted}，补扣 ${take}`);
-        if (take < -gap) stockNotes.push(`线上库存不够，少扣了 ${-gap - take} 个，请盘点修正`);
+        if (left > 0 && approvedAdjustment) return businessError(409, "NOTE_CORRECTION_AVAILABLE_STOCK_SHORT", `可用库存少 ${left} 个，核对库存后再改数量。旧纸单和库存没有变化。`);
+        if (left > 0) {
+          stockShortfallQty = left;
+          stockNotes.push(`可用库存不足，少扣了 ${left} 个，请盘点修正`);
+        }
       }
     }
     if (approvedAdjustment) {
@@ -202,8 +235,20 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
     let statementPlan = null;
     let priceSnapshot = null;
     if (statementLine && (voidWhole || qtyChanged || priceChanged)) {
-      const freeQty = voidWhole ? 0 : Math.min(Number(statementLine.freeQty ?? 0), newQty);
-      const chargeableQty = voidWhole ? 0 : newQty - freeQty;
+      let freeQty = voidWhole ? 0 : Number(statementLine.freeQty ?? 0);
+      let chargeableQty = voidWhole ? 0 : Number(statementLine.chargeableQty);
+      if (qtyChanged) {
+        try {
+          const previous = resolveFulfillmentBillingQuantity({ workspace, fulfillment, actualQty: oldQty });
+          if (previous.freeQty !== freeQty || previous.chargeableQty !== chargeableQty) {
+            return businessError(409, "FULFILLMENT_GIFT_QUANTITY_CONFLICT", "原计费数量或赠送记录与当前依据不一致，请先复核。");
+          }
+          ({ freeQty, chargeableQty } = resolveFulfillmentBillingQuantity({ workspace, fulfillment, actualQty: newQty }));
+        } catch (error) {
+          if (error.code === "FULFILLMENT_GIFT_QUANTITY_CONFLICT") return businessError(409, error.code, error.message);
+          throw error;
+        }
+      }
       const unit = correctedUnitPrice ?? oldUnit ?? 0;
       const amount = voidWhole ? 0 : money(unit * chargeableQty);
       const adjustment = Number(statementLine.adjustmentAmount ?? 0);
@@ -212,7 +257,7 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
       linePlan = {
         id: clean(statementLine.statementLineId ?? statementLine.id), remove: voidWhole,
         deliveredQty: newQty, chargeableQty, freeQty, amount, finalAmount,
-        expectedDeliveredQty: Number(statementLine.deliveredQty), expectedFinalAmount: oldFinal,
+        expectedRevision: Number(statementLine.revision ?? 1), expectedDeliveredQty: Number(statementLine.deliveredQty), expectedFinalAmount: oldFinal,
       };
       const receivable = money(Number(statement.receivable ?? statement.receivableAmount ?? 0) - oldFinal + finalAmount);
       const received = Number(statement.received ?? statement.receivedAmount ?? 0);
@@ -245,16 +290,17 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
       qtyChanged ? `数量 ${oldQty} → ${newQty}` : null,
       priceChanged ? `单价 ${oldUnit === null ? "—" : price4(oldUnit)} → ${price4(correctedUnitPrice)}` : null,
       textChanged ? `地址改为「${address}」` : null,
-      clean(body.pickerName) ? `提货人改为「${clean(body.pickerName)}」` : null,
+      pickerChanged ? (pickerName ? `提货人改为「${pickerName}」` : "已清空提货人") : null,
       ...stockNotes,
     ].filter(Boolean);
     const paper = (workspace.paperOutboundDocuments ?? []).find((row) => clean(row.printRecordId ?? row.print_record_id) === printRecordIdOf(printRecord) && clean(row.status) !== "已作废");
-    const summary = { changes, voidWhole, reprint: !voidWhole, previousPrintRecordId: printRecordIdOf(printRecord), documentType: documentTypeOf(printRecord),
+    const summary = { changes, ...(stockShortfallQty ? { stockShortfallQty } : {}), voidWhole, reprint: !voidWhole, previousPrintRecordId: printRecordIdOf(printRecord), documentType: documentTypeOf(printRecord),
       statementNeedsResend: Boolean(statementPlan?.correctedAfterSend), ...(approvedAdjustment ? { preDepartureQuantityCorrection: true } : {}) };
     return {
       plan: {
-        now: occurredAt, operatorId,
+        now: occurredAt, operatorId, orderLineId, reservationReleases,
         fulfillment: { id: idOf(fulfillment), expectedRevision: Number(fulfillment.revision ?? 1), actualQty: newQty,
+          ...(pickerChanged ? { receiverName: pickerName } : {}),
           status: voidWhole ? "已取消" : approvedAdjustment ? "待出库" : clean(fulfillment.status), customerSnapshot },
         printRecord: { id: printRecordIdOf(printRecord), documentType: documentTypeOf(printRecord), voidReason: `作废重打：${reason}` },
         paper: paper ? { id: paperIdOf(paper), revision: Number(paper.revision ?? 1), version: Number(paper.documentVersion ?? paper.document_version ?? 1) } : null,
@@ -263,8 +309,10 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
         statementLine: linePlan, statement: statementPlan, priceSnapshot,
         summary,
         operationLog: { id: `LOG-NOTE-FIX-${randomUUID()}`, targetType: "fulfillment", targetId: idOf(fulfillment), action: "correct_fulfillment_note", operatorId,
-          before: { actualQty: oldQty, status: clean(fulfillment.status), printRecordId: printRecordIdOf(printRecord), statementLineAmount: statementLine ? Number(statementLine.finalAmount ?? statementLine.amount) : null },
-          after: { actualQty: newQty, changes, ...(approvedAdjustment ? { preDepartureQuantityCorrection: true,
+          before: { actualQty: oldQty, ...(pickerChanged ? { receiverName: oldPicker } : {}), status: clean(fulfillment.status), printRecordId: printRecordIdOf(printRecord), statementLineAmount: statementLine ? Number(statementLine.finalAmount ?? statementLine.amount) : null },
+          after: { actualQty: newQty, changes, ...(pickerChanged ? { receiverName: pickerName } : {}),
+            ...(reservationReleases.length ? { releasedReservationIds: reservationReleases.map(row => row.id) } : {}),
+            ...(qtyChanged || voidWhole ? { stockShortfallQty, fulfillmentRevision: Number(fulfillment.revision ?? 1) + 1 } : {}), ...(approvedAdjustment ? { preDepartureQuantityCorrection: true,
             quantityDecisionId: approvedAdjustment.decisionId, previousPaperId: paperIdOf(paper) } : {}) },
           reason, occurredAt, createdAt: occurredAt, pageKey: "outbound-delivery" },
       },
@@ -279,7 +327,7 @@ export function createFulfillmentNoteCorrectionService({ findInventoryItem, now 
     if (typeof repository?.recordNoteCorrection !== "function") return businessError(503, "NOTE_CORRECTION_UNAVAILABLE", "暂时不能作废重打，请稍后再试。");
     const idempotencyPayload = { fulfillmentId: clean(fulfillmentId), expectedRevision: body.expectedRevision ?? null, voidWhole: body.voidWhole === true,
       correctedQty: body.correctedQty ?? null, correctedUnitPrice: body.correctedUnitPrice ?? null,
-      address: body.address ?? null, pickerName: body.pickerName ?? null, reason: clean(body.reason), operatorId };
+      address: body.address ?? null, ...(body.clearPickerName === true ? { clearPickerName: true } : {}), pickerName: body.pickerName ?? null, reason: clean(body.reason), operatorId };
     try {
       const replay = await repository.findNoteCorrectionReplay?.({ workspace, idempotencyKey, idempotencyPayload });
       if (replay) return { statusCode: 200, response: replay };
