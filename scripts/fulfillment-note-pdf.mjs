@@ -87,9 +87,20 @@ export async function buildFulfillmentNotePdf(template) {
   const sheetColumns = deliveryNoteColumns(items);
   const totalWeight = sheetColumns.reduce((sum, column) => sum + column.width, 0);
   const columns = sheetColumns.map(column => ({ ...column, w: (column.width / totalWeight) * tableWidth }));
+  // A stock-only sheet has just one price cell. Reserve the measured title
+  // width before positioning the grid so neither the unit nor the closing mark is lost.
+  const priceColumns = columns.filter(column => column.group);
+  const cellPadding = mm(1.3);
+  if (priceColumns.length === 1) {
+    const [price] = priceColumns;
+    const minWidth = font.widthOfTextAtSize(safe(price.group), SIZE.head) + 2 * cellPadding + 0.1;
+    const extra = Math.max(0, minWidth - price.w);
+    const flexible = columns.filter(column => ["productName", "remark"].includes(column.key));
+    for (const column of flexible) column.w -= extra / flexible.length;
+    price.w += extra;
+  }
   let cursor = left;
   for (const column of columns) { column.x = cursor; cursor += column.w; }
-  const priceColumns = columns.filter(column => column.group);
   const deliveredColumn = columns.find(column => column.key === "deliveredQtyText");
   const chargeableColumn = columns.find(column => column.key === "chargeableQtyText");
   const amountColumn = columns.find(column => column.key === "amountText");
@@ -111,8 +122,11 @@ export async function buildFulfillmentNotePdf(template) {
   };
   // Text vertically centred in a band [topMm, topMm + bandMm].
   const cell = (page, value, box, topMm, bandMm, size) => {
-    const pad = mm(1.3);
+    const pad = cellPadding;
     const { value: out, size: fitted } = fit(value, size, box.w - 2 * pad);
+    if ((box.align === "right" || box.requireFullText) && out !== safe(value)) {
+      fail(`${box.label || "合计"}超出单据列宽，请核对内容和纸张设置后重打。`);
+    }
     if (!out) return;
     const w = width(out, fitted);
     const x = box.align === "right" ? box.x + box.w - pad - w : box.align === "center" ? box.x + (box.w - w) / 2 : box.x + pad;
@@ -177,7 +191,7 @@ export async function buildFulfillmentNotePdf(template) {
     }
     if (priceColumns.length) {
       const groupX = priceColumns[0].x, groupW = priceColumns.reduce((total, column) => total + column.w, 0);
-      cell(page, priceColumns[0].group, { x: groupX, w: groupW, align: "center" }, top, LAYOUT.headerRow, SIZE.head);
+      cell(page, priceColumns[0].group, { x: groupX, w: groupW, align: "center", label: "单价表头", requireFullText: true }, top, LAYOUT.headerRow, SIZE.head);
       hLine(page, top + LAYOUT.headerRow, LINE.inner, groupX, groupX + groupW);
     }
     hLine(page, bodyTop, LINE.rule);
@@ -214,7 +228,7 @@ export async function buildFulfillmentNotePdf(template) {
     const totalTop = bodyBottom, totalBottom = bodyBottom + LAYOUT.totalRow;
     if (lastPage) {
       const uppercase = Number.isFinite(totalAmount) ? (fields.totalAmountUppercase && items.length === 1 ? fields.totalAmountUppercase : amountInChineseUppercase(totalAmount)) : "待核价";
-      cell(page, `合计（大写）：${uppercase}`, { x: left, w: deliveredColumn.x - left, align: "left" }, totalTop, LAYOUT.totalRow, SIZE.total);
+      cell(page, `合计（大写）：${uppercase}`, { x: left, w: deliveredColumn.x - left, align: "left", requireFullText: true }, totalTop, LAYOUT.totalRow, SIZE.total);
       cell(page, String(sum(items.map(delivered))), deliveredColumn, totalTop, LAYOUT.totalRow, SIZE.total);
       cell(page, String(sum(items.map(chargeable))), chargeableColumn, totalTop, LAYOUT.totalRow, SIZE.total);
       cell(page, Number.isFinite(totalAmount) ? groupedMoney(totalAmount) : "待核价", amountColumn, totalTop, LAYOUT.totalRow, SIZE.total);
