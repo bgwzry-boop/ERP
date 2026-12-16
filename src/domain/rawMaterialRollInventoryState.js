@@ -1,6 +1,8 @@
 import {
   formatRawMaterialMobileSpec,
   parseRawMaterialSpec,
+  rawMaterialRollSpecHeader,
+  rawMaterialRollWidthCm,
   resolveRawMaterialUsage,
 } from "../../shared/rawMaterialSpec.js";
 
@@ -101,11 +103,12 @@ export function getRawMaterialRollFilterOptions(rolls = []) {
 }
 
 function buildRollRecord(inbound = {}, roll = {}) {
-  const specRaw = cleanText(roll.spec || inbound.specRaw || inbound.spec);
+  const header = rawMaterialRollSpecHeader(roll, inbound);
+  const specRaw = cleanText(roll.spec || roll.specRaw || roll.specDisplay || header.spec || header.specRaw);
   const parsedSpec = parseRawMaterialSpec(specRaw);
-  const widthCm = positiveNumber(roll.widthCm) || positiveNumber(inbound.widthCm) || positiveNumber(parsedSpec.widthCm);
+  const widthCm = rawMaterialRollWidthCm(roll, inbound);
   const isPiece = cleanText(roll.unit || inbound.unit) === "件";
-  const materialType = cleanText(roll.materialType || inbound.materialType);
+  const materialType = cleanText(roll.materialType || header.materialType);
   const { materialCategory, materialUsage } = resolveRawMaterialUsage({
     widthCm,
     texts: [materialType, parsedSpec.materialCategory],

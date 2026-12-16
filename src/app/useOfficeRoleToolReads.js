@@ -1,3 +1,4 @@
+import { readCompleteCollection } from "../../shared/readCompleteCollection.js";
 import { listOfficeRawMaterialStockInbounds } from "../services/officeRawMaterialLazyApi.js";
 import { useCallback, useRef } from "react";
 import { listDriverDeliveryTasks } from "../services/driverMobileLazyApi.js";
@@ -170,14 +171,10 @@ export function createOfficeRoleToolReadActions({
 
   async function refreshRawMaterialSupplierStatementReviews({ showToast = false } = {}) {
     setRawMaterialSupplierStatementReviewMeta((current) => ({ ...current, loading: true, error: "" }));
-    const result = normalizeReadResultForRuntime(
-      await api.listOfficeRawMaterialSupplierStatementReviews({
-        authState,
-        operatorId: currentUserId,
-        pageSize: 20,
-      }, { serverRequired: serverRequired() }),
-      { label: "供应商月结复核草稿", serverRequired },
-    );
+    const result = await readCompleteCollection((page) => api.listOfficeRawMaterialSupplierStatementReviews({
+      authState, operatorId: currentUserId, ...page,
+    }, { serverRequired: serverRequired() }), { isCurrent: isRawMaterialReadCurrent });
+    if (!isRawMaterialReadCurrent()) return { source: "superseded", blocked: true };
     if (result.blocked) {
       setRawMaterialSupplierStatementReviewMeta((current) => ({
         ...current,
@@ -244,7 +241,7 @@ export function useOfficeRoleToolReads(options) {
     ),
     refreshRawMaterialSupplierStatementReviews: useCallback(
       actions.refreshRawMaterialSupplierStatementReviews,
-      [authState, currentUserId, serverRequired],
+      [activePage, authState, currentUserId, serverRequired],
     ),
   };
 }

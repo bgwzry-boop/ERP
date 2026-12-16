@@ -41,6 +41,8 @@ async function runCli() {
         ...(options.expectedTarget === "tencent-production"
           ? {
               VITE_ERP_RUNTIME_MODE: "production",
+              VITE_ERP_STAGING_AUTH_BYPASS: "false",
+              VITE_ERP_STAGING_PREVIEW_USER_ID: "",
               VITE_ERP_API_BASE_URL: "/api",
               VITE_RAW_MATERIAL_FIRST_RELEASE: "true",
             }

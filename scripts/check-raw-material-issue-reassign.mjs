@@ -21,7 +21,7 @@ const workspace = {
 };
 const inbound = {
   id: "RMI-RE-1", materialType: "无纺布", productName: "大红无纺布", spec: "30g", factoryColor: "大红", unit: "kg", unitPrice: 2,
-  rolls: [{ id: "ROLL-1", supplierRollNo: "S-1", weightKg: 100, labelStatus: "已贴标/可用库存", inventoryStatus: "可用", location: "原料库-可用区" }],
+  rolls: [{ id: "ROLL-1", supplierRollNo: "S-1", widthCm: 90, weightKg: 100, labelStatus: "已贴标/可用库存", inventoryStatus: "可用", location: "原料库-可用区" }],
 };
 const common = { workspace, operatorId: "U-WORKER", operatorName: "制袋工" };
 assert.equal(toRawMaterialInboundActionSlug("转挂订单"), "reassign-issue");
@@ -38,6 +38,16 @@ assert.throws(() => reassign(usedForA, { rollId: "ROLL-1", productionTaskId: "PT
 assert.throws(() => reassign(usedForA, { rollId: "ROLL-1", productionTaskId: "PT-A", reason: "试" }), { code: "RAW_MATERIAL_REASSIGN_SAME_TASK" });
 assert.throws(() => reassign(usedForA, { rollId: "ROLL-1", productionTaskId: "PT-X", reason: "试" }), { code: "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT" });
 assert.throws(() => reassign(inbound, { rollId: "ROLL-1", productionTaskId: "PT-B", reason: "试" }), { code: "RAW_MATERIAL_REASSIGN_REQUIRES_MACHINE_SIDE_ROLL" });
+
+// 30*37*10 要用 90cm 布。过往记录缺宽或错宽时不能把剩余布转给 B 单。
+for (const [widthCm, code] of [[0, "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_REQUIRED"], [88, "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_MISMATCH"]]) {
+  const invalid = structuredClone(usedForA);
+  Object.assign(invalid.rolls[0], { widthCm, ocrLineId: "L2", materialType: "无纺布" });
+  invalid.widthCm = 90;
+  const unchanged = structuredClone(invalid);
+  assert.throws(() => reassign(invalid, { rollId: "ROLL-1", productionTaskId: "PT-B", reason: "转挂复核" }), { code });
+  assert.deepEqual(invalid, unchanged, "拒绝时不改领料、已耗重量或原单归属");
+}
 
 // 3) A 单改了，剩下 80kg 转挂到 B 单
 const before = structuredClone(usedForA);

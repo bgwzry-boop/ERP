@@ -1,3 +1,4 @@
+import { orderBillFilterSql } from "./services/orderStatementScope.mjs";
 import { matchesDeliveryPeriod, deliveryPeriodGuardSql } from "./services/customerStatementPeriod.mjs";
 import {
   createLocalNoteCorrectionMethods, createPostgresNoteCorrectionMethods, netDeductedFulfillmentQuantity,
@@ -812,7 +813,7 @@ inserted_inventory_ledger_entries AS (
   ${buildInsertInventoryLedgerEntriesSql(inventoryLedgerEntries, parameters)}
 ),
 upserted_statement AS (
-  ${buildUpsertStatementSql(statementCandidate?.statement, statementCandidate?.statementLine, parameters)}
+  ${buildUpsertStatementSql(statementCandidate?.statement, statementCandidate?.statementLine, parameters, input.statementCandidate?.periodEvidence?.orderId)}
 ),
 inserted_statement_line AS (
   ${buildInsertStatementLineSql(statementCandidate?.statementLine, parameters)}
@@ -1947,9 +1948,12 @@ function carrierBusinessDate(input) {
 function buildLockedCarrierStatementsSql(input, parameters) {
   if (!input.finalDeliveryTimeEvidence) return "SELECT NULL::text AS id, NULL::integer AS revision, NULL::text AS status, NULL::timestamptz AS last_sent_at WHERE false";
   const date = carrierBusinessDate(input);
+  const orderId = input.statementCandidate?.periodEvidence?.orderId;
+  const scope = orderId ? orderBillFilterSql(orderId, parameters)
+    : `period_start <= ${parameters.text(date)}::date AND period_end >= ${parameters.text(date)}::date`;
   return `SELECT id, revision, status, last_sent_at FROM statements
     WHERE customer_id = ${parameters.text(input.finalDeliveryTimeEvidence.customerId)}
-      AND period_start <= ${parameters.text(date)}::date AND period_end >= ${parameters.text(date)}::date
+      AND ${scope}
     ORDER BY id FOR UPDATE`;
 }
 
@@ -2371,7 +2375,7 @@ ON CONFLICT (id) DO UPDATE SET
 RETURNING ${todoJsonExpression("todos")} AS result`;
 }
 
-function buildUpsertStatementSql(statement, statementLine, parameters) {
+function buildUpsertStatementSql(statement, statementLine, parameters, orderId) {
   if (!statement) return "SELECT NULL::text AS id, NULL::json AS result WHERE false";
   const receivableIncrement = statementLine
     ? `CASE WHEN EXISTS (
@@ -2406,6 +2410,8 @@ function buildUpsertStatementSql(statement, statementLine, parameters) {
   now()
 )
 ON CONFLICT (id) DO UPDATE SET
+  ${orderId ? `period_start = LEAST(statements.period_start, EXCLUDED.period_start),
+  period_end = GREATEST(statements.period_end, EXCLUDED.period_end),` : ""}
   receivable_amount = statements.receivable_amount + EXCLUDED.receivable_amount,
   variance_amount = CASE WHEN EXCLUDED.receivable_amount <> 0
     THEN GREATEST(0, statements.receivable_amount + EXCLUDED.receivable_amount - statements.received_amount)
@@ -2865,10 +2871,16 @@ function assertLocalFulfillmentOperationalBounds(input) {
     const actual = Date.parse(evidence.actualHandoffAt), recorded = Date.parse(evidence.confirmedAt), physical = Date.parse(current.physicalOutboundAt);
     if (!Number.isFinite(actual) || !Number.isFinite(recorded) || !Number.isFinite(physical) || actual < physical || actual > recorded
       || physical !== Date.parse(evidence.physicalOutboundAt) || current.finalDeliveryAt || current.deliveredAt) throw fulfillmentConflict(current.revision);
-    const date = new Date(actual + 8 * 3600000).toISOString().slice(0, 10);
-    const matching = (input.workspace.statements ?? []).filter(row => row.customerId === evidence.customerId && statementDateContains(row, date));
-    if (matching.length > 1 || matching.some(row => row.sent || !["待生成", "待发送", "本期待对账"].includes(row.status)
-      || row.id !== input.statementCandidate?.statement?.id)) throw fulfillmentConflict(current.revision);
+    // For per-order bills matchesDeliveryPeriod checks every linked line, including
+    // closed bills for this order. Other orders on the same day are independent.
+    if (input.statementCandidate?.periodEvidence?.orderId) {
+      if (input.statementCandidate.periodEvidence.customerId !== evidence.customerId) throw fulfillmentConflict(current.revision);
+    } else {
+      const date = new Date(actual + 8 * 3600000).toISOString().slice(0, 10);
+      const matching = (input.workspace.statements ?? []).filter(row => row.customerId === evidence.customerId && statementDateContains(row, date));
+      if (matching.length > 1 || matching.some(row => row.sent || !["待生成", "待发送", "本期待对账"].includes(row.status)
+        || row.id !== input.statementCandidate?.statement?.id)) throw fulfillmentConflict(current.revision);
+    }
   }
   if (action === "resolve_driver_delivery_exception") {
     const priorTodo = input.driverExceptionTodoBefore;

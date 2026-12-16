@@ -8,10 +8,11 @@ import { hasStrongRawMaterialSupplierReturnEvidence, hasAmbiguousRawMaterialSupp
 import {
   RAW_MATERIAL_HANDLE_WIDTH_CM,
   RAW_MATERIAL_STANDARD_HANDLE_GSM,
+  RAW_MATERIAL_STANDARD_FABRIC_GSM,
   formatRawMaterialMobileSpec,
   parseRawMaterialSpec,
 } from "../../shared/rawMaterialSpec.js";
-import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll } from "./rawMaterialWholeRollPolicy.js";
+import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "./rawMaterialWholeRollPolicy.js";
 
 export const OFFICE_LABEL_PAPER = Object.freeze({
   widthMm: 76,
@@ -130,7 +131,8 @@ export function buildOfficeReviewRows(inbound = {}, lineDrafts = {}) {
     lineRollCount: 1,
     supplierColor: roll.supplierColor || "",
     factoryColor: roll.factoryColor || "",
-    spec: roll.spec || inbound.spec || "",
+    spec: roll.spec || "",
+    widthCm: rawMaterialRollWidthCm(roll, inbound),
     weightKg: roll.weightKg,
   }, inbound));
 }
@@ -154,8 +156,9 @@ export function applyOfficeRollCorrection({ lineDrafts = {}, documentDraft = {},
   // A corrected ticket name is not evidence for reusing its former factory mapping.
   if (supplierColorChanged) current.factoryColor = "";
   else if (correction.color != null) current.factoryColor = clean(correction.color);
-  if (correction.widthCm != null && clean(correction.widthCm)) {
-    current.spec = replaceWidthInSpec(current.spec || row.spec, correction.widthCm);
+  const originalSpec = current.spec || row.spec;
+  if (clean(correction.widthCm) && (Number(correction.widthCm) !== Number(row.widthCm) || clean(correction.gramWeightGsm))) {
+    current.spec = replaceWidthInSpec(originalSpec, correction.widthCm, correction.gramWeightGsm);
   }
   if (correction.weightKg != null && clean(correction.weightKg)) {
     const weights = readWeightDraft(current.rollWeightsKg, count);
@@ -166,30 +169,43 @@ export function applyOfficeRollCorrection({ lineDrafts = {}, documentDraft = {},
   }
   const nextLineDrafts = { ...lineDrafts, [lineId]: current };
   const nextDocument = { ...documentDraft };
+  if (row.sourceLineIndex === 0 && current.spec !== originalSpec) nextDocument.spec = current.spec;
   if (correction.weightKg != null) nextDocument.totalWeightKg = sumDraftWeight(nextLineDrafts);
   return { lineDrafts: nextLineDrafts, documentDraft: nextDocument };
 }
 
-export function replaceWidthInSpec(spec, widthCm) {
+export function officeSpecGramWeight(spec) {
+  const parsed = parseRawMaterialSpec(spec);
+  const explicit = clean(spec).match(/(?:^|[*×xX/])\s*(\d+(?:\.\d+)?)\s*(?:克|gsm|g)(?:$|[*×xX/])/iu);
+  if (explicit) return Number(explicit[1]);
+  if (parsed.gramWeightGsm) return parsed.gramWeightGsm;
+  const pair = clean(spec).split(/[*×xX]/u);
+  return pair.length === 2 && pair.some(part => Number(part) === RAW_MATERIAL_STANDARD_FABRIC_GSM)
+    ? RAW_MATERIAL_STANDARD_FABRIC_GSM : 0;
+}
+
+export function replaceWidthInSpec(spec, widthCm, gramWeightGsm) {
   const width = Number(widthCm);
   const original = String(spec ?? "");
-  if (!(width > 0)) return original;
+  if (!Number.isFinite(width) || width <= 0) return original;
   const parsed = parseRawMaterialSpec(original);
-  if (parsed.lengthM > 0 && parsed.gramWeightGsm > 0) {
-    return `${formatPlainNumber(parsed.gramWeightGsm)}*${formatPlainNumber(width)}*${formatPlainNumber(parsed.lengthM)}`;
+  const gram = Number(gramWeightGsm) || officeSpecGramWeight(original)
+    || (width === RAW_MATERIAL_HANDLE_WIDTH_CM ? RAW_MATERIAL_STANDARD_HANDLE_GSM : 0);
+  if (!Number.isFinite(gram) || gram < 20 || gram > 300) return original;
+  // A two-part note such as 90g*1.6米 does not prove the length of a roll.
+  const parts = original.split(/[*×xX]/u);
+  const length = parsed.lengthM || (parts.length === 3 ? Number(parts[2].trim().replace(/(?:米|m)$/iu, "")) : 0);
+  const lengthM = Number.isFinite(length) && length > 0 ? length : 0;
+  if (width === RAW_MATERIAL_HANDLE_WIDTH_CM || (gram === RAW_MATERIAL_STANDARD_FABRIC_GSM && lengthM)) {
+    return [gram, width, ...(lengthM ? [lengthM] : [])].map(formatPlainNumber).join("*");
   }
-  if (width === RAW_MATERIAL_HANDLE_WIDTH_CM) {
-    const gram = parsed.gramWeightGsm || RAW_MATERIAL_STANDARD_HANDLE_GSM;
-    return parsed.lengthM > 0
-      ? `${gram}*${RAW_MATERIAL_HANDLE_WIDTH_CM}*${formatPlainNumber(parsed.lengthM)}`
-      : `${gram}*${RAW_MATERIAL_HANDLE_WIDTH_CM}`;
-  }
-  return original;
+  const confirmed = [gram + "克", width + "cm"];
+  if (lengthM) confirmed.push(lengthM + "米");
+  return confirmed.join("*");
 }
 
 function toOfficeReviewRow(row, inbound) {
-  const parsed = parseRawMaterialSpec(row.spec);
-  const widthCm = parsed.widthCm || Number(row.widthCm) || Number(inbound.widthCm) || 0;
+  const widthCm = rawMaterialRollWidthCm(row.line ? row.lineDraft : row, inbound);
   // A missing per-line colour must not inherit the first line's document colour.
   const color = row.line
     ? clean(row.lineDraft?.factoryColor ?? row.line.values?.factoryColor)
@@ -221,11 +237,10 @@ function draftFromLineValues(values = {}) {
 }
 
 function describeOfficeRollFacts(roll = {}, inbound = {}) {
-  const parsed = parseRawMaterialSpec(roll.spec || inbound.spec);
   return {
     color: clean(roll.factoryColor) || clean(roll.supplierColor) || clean(inbound.factoryColor) || clean(inbound.supplierColor),
     specLabel: formatRawMaterialMobileSpec(roll.spec || inbound.spec),
-    widthCm: parsed.widthCm || Number(roll.widthCm) || Number(inbound.widthCm) || 0,
+    widthCm: rawMaterialRollWidthCm(roll, inbound),
   };
 }
 

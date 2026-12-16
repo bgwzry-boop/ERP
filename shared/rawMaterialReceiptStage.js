@@ -1,5 +1,12 @@
 export const RAW_MATERIAL_RECEIPT_STAGES = Object.freeze(["待核对", "退货单", "待打印", "待贴标", "异常"]);
 
+// A supplier's generic 件 unit alone does not reclassify an ordinary fabric roll.
+export function rawMaterialReceiptCountUnit(row = {}) {
+  const isHandlePiece = [row.materialType, row.materialCategory].some(value => String(value ?? "").includes("提手"))
+    && String(row.unit ?? "").trim() === "件";
+  return row.documentDirection === "supplier_return" || isHandlePiece ? "件" : "卷";
+}
+
 // Receiving is a historical event. Issuing or consuming a roll changes its
 // stock state, but leaves the successful attachment of its label intact.
 export function hasConfirmedRawMaterialAttachment(roll = {}) {

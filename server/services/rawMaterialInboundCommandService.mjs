@@ -7,7 +7,7 @@ import { applyConfirmRawMaterialSupplierReturnShipment, applyStageRawMaterialSup
 import { applyRawMaterialCostMarginAction } from "../rawMaterialCostMarginActionService.mjs";
 import { applyRawMaterialTraceabilityAction } from "../rawMaterialTraceabilityActionService.mjs";
 import { normalizeRawMaterialInbounds } from "../rawMaterialInboundRecordService.mjs";
-import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll } from "../../src/domain/rawMaterialWholeRollPolicy.js";
+import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "../../src/domain/rawMaterialWholeRollPolicy.js";
 
 export function applyRawMaterialInboundAction(input = {}) {
   const workspace = input.workspace ?? {};
@@ -204,6 +204,12 @@ export function applyRawMaterialInboundAction(input = {}) {
       });
     }
     if (matchResult === "matched") {
+      if (!rawMaterialRollWidthCm(targetRoll, before)) {
+        throw Object.assign(new Error("本卷宽幅待核对，不能确认进入可用库存。"), {
+          statusCode: 422,
+          code: "RAW_MATERIAL_ATTACH_WIDTH_REQUIRED",
+        });
+      }
       const fields = getRawMaterialLabelMismatchFields(verification.expected, verification.checked);
       if (fields.length) throw Object.assign(new Error(`实物${fields.join("、")}与当前卷标不一致，不能确认匹配。`), { statusCode: 409, code: "RAW_MATERIAL_LABEL_FACTS_MISMATCH", details: { fields } });
     }
@@ -269,6 +275,7 @@ export function applyRawMaterialInboundAction(input = {}) {
           rollCount: gate.rollCount,
           printedLabelCount: gate.printedLabelCount,
           pendingStickConfirmCount: gate.pendingStickConfirmCount,
+          missingWidthCount: gate.missingWidthCount,
           exceptionCount: gate.exceptionCount,
         },
       });

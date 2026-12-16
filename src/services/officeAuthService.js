@@ -17,32 +17,21 @@ const legacySeedAuthStorageKey = "erp.seedAuthSession.v1";
 
 const defaultApiBaseUrl = "http://127.0.0.1:8787/api";
 
+function requiresFormalAccount(options) {
+  // A release setting cannot be overridden by a component's preview options.
+  return options.serverRequired === true ||
+    String(import.meta.env?.VITE_ERP_RELEASE_TARGET ?? "").trim().toLowerCase() === "tencent-production" ||
+    [options.runtimeMode, import.meta.env?.VITE_ERP_RUNTIME_MODE, import.meta.env?.VITE_ERP_OPERATION_MODE]
+      .some((mode) => ["production", "strict", "server_required"].includes(String(mode ?? "").trim().toLowerCase()));
+}
+
 export function isOfficeApiServerRequired(options = {}) {
-  const stagingAuthBypass =
-    options.stagingAuthBypass === true ||
-    String(import.meta.env?.VITE_ERP_STAGING_AUTH_BYPASS ?? "").trim().toLowerCase() === "true";
-  if (stagingAuthBypass) return false;
-  const runtimeMode = String(
-    options.runtimeMode ?? import.meta.env?.VITE_ERP_RUNTIME_MODE ?? import.meta.env?.VITE_ERP_OPERATION_MODE ?? "",
-  )
-    .trim()
-    .toLowerCase();
-  if (import.meta.env?.PROD === true || ["production", "strict", "server_required"].includes(runtimeMode)) return true;
-  if (options.serverRequired === true) return true;
-  if (options.serverRequired === false) return false;
-  return false;
+  return requiresFormalAccount(options) ||
+    (import.meta.env?.PROD === true && !isStagingAuthBypassEnabled(options));
 }
 
 export function isOfficeSharedDataServerRequired(options = {}) {
-  const runtimeMode = String(
-    options.runtimeMode ?? import.meta.env?.VITE_ERP_RUNTIME_MODE ?? import.meta.env?.VITE_ERP_OPERATION_MODE ?? "",
-  )
-    .trim()
-    .toLowerCase();
-  if (import.meta.env?.PROD === true || ["production", "strict", "server_required"].includes(runtimeMode)) return true;
-  if (options.serverRequired === true) return true;
-  if (options.serverRequired === false) return false;
-  return false;
+  return requiresFormalAccount(options) || import.meta.env?.PROD === true;
 }
 
 export function createInitialAuthState(options = {}) {
@@ -84,6 +73,9 @@ export async function initializeSeedAuth(options = {}) {
   const storedSession = readStoredSeedSession(storage);
   const stagingPreviewUserId = resolveLocalPreviewUserId(options);
   const stagingAuthBypassEnabled = isStagingAuthBypassEnabled(options);
+  if (isOfficeApiServerRequired(options) && storedSession?.accessToken && storedSession.sessionType !== "runtime") {
+    return createServerRequiredAuthState("formal_session_required");
+  }
   if (!storedSession?.accessToken) {
     if (stagingAuthBypassEnabled) {
       return loginSeedUser(stagingPreviewUserId, options);
@@ -172,7 +164,7 @@ function resolveLocalPreviewUserId(options = {}) {
 }
 
 function isStagingAuthBypassEnabled(options = {}) {
-  return (
+  return !requiresFormalAccount(options) && (
     options.stagingAuthBypass === true ||
     String(import.meta.env?.VITE_ERP_STAGING_AUTH_BYPASS ?? "").trim().toLowerCase() === "true"
   );
@@ -435,6 +427,10 @@ export async function logoutRuntimeUser(options = {}) {
       },
     });
     const json = await readJson(response);
+    const active = readStoredSeedSession(storage);
+    if (active?.accessToken && active.accessToken !== session.accessToken) {
+      return { source: "api_runtime", loggedOut: json?.loggedOut === true, localSessionCleared: false, stale: true };
+    }
     if (!response.ok) {
       if (canDiscardRejectedSession(response.status, json?.code)) {
         clearStoredSeedSession(storage);

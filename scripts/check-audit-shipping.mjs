@@ -9,6 +9,7 @@ import { createLocalBusinessDecisionEvidenceRepository } from "../server/busines
 import { createLocalFulfillmentActionTransactionRepository } from "../server/fulfillmentActionTransactionRepository.mjs";
 import { buildNoteCorrectionQuery } from "../server/fulfillmentNoteCorrectionTransaction.mjs";
 import { createFulfillmentNoteCorrectionService } from "../server/services/fulfillmentNoteCorrectionService.mjs";
+import { completeWalkInPickup, readWalkInPickupConfirmation } from "../src/features/fulfillment/walkInPickup.js";
 import { getOfficeFulfillment, listOfficeFulfillments, correctOfficeFulfillmentNote } from "../src/services/officeFulfillmentApiClient.js";
 
 const { fulfillmentPrintCommandService: service, fulfillmentReadProjectionService: projection,
@@ -190,6 +191,70 @@ for (const status of ["待出库", "数量差异待处理"]) {
   assert.equal(w.inventories[0].inStock, 160);
   assert.equal(w.statementLines.length, 0);
   assert.ok(!w.fulfillments[0].physicalOutboundAt);
+
+  // 使用实际更正结果和读写服务，仅模拟打印机、HTTP 传输和回执中断。
+  const previousFetch = globalThis.fetch;
+  const pickup = { fulfillmentIds: ["F"], executorEmployeeId: "E", operatorId: request.operatorId };
+  const writes = [];
+  let loseOutbound = true;
+  let loseComplete = true;
+  globalThis.fetch = async (url, init) => {
+    if (init.method === "GET") return Response.json(projection.getFulfillment(request));
+    const step = new URL(url).pathname.split("/").at(-1);
+    const body = JSON.parse(init.body);
+    writes.push({ step, body });
+    const command = { ...request, body };
+    let saved;
+    if (step === "paper-handoff") saved = await actions.handoffPaperOutboundDocument(command);
+    else if (step === "warehouse-execution") saved = await actions.recordWarehouseOutboundExecution(command);
+    else if (step === "complete") saved = await actions.updateFulfillmentStatus({ ...command, action: "完成出库/交付" });
+    else throw new Error("意外的快捷自提请求");
+    if (!saved.response) throw new Error(JSON.stringify(saved));
+    if (step === "warehouse-execution" && loseOutbound) {
+      loseOutbound = false;
+      throw new Error("模拟出库已保存但未收到回执");
+    }
+    if (step === "complete" && loseComplete) {
+      loseComplete = false;
+      throw new Error("模拟提货已保存但未收到回执");
+    }
+    return Response.json(saved.response);
+  };
+  try {
+    assert.deepEqual((await readWalkInPickupConfirmation(pickup)).rows, [], "重打未确认时不可提货");
+    const record = w.printRecords.find(row => row.printRecordId === w.paperOutboundDocuments[0].printRecordId);
+    Object.assign(record, { status: "reprinted", printedAt: new Date().toISOString() });
+    const { rows: confirmation, message } = await readWalkInPickupConfirmation(pickup);
+    assert.equal(confirmation[0]?.quantity, 90, message);
+    assert.equal(confirmation[0].fulfillment.qty, 100, "更正后仍保留原计划数");
+    const oldVersion = structuredClone(confirmation);
+    oldVersion[0].paper.documentVersion -= 1;
+    const stale = await completeWalkInPickup({ ...pickup, confirmation: oldVersion });
+    assert.ok(stale.refreshRequired);
+    assert.equal(writes.length, 0, "即使数量一致也不能按旧版办理");
+    const command = { ...pickup, confirmation };
+    const outbound = await completeWalkInPickup(command);
+    assert.equal(outbound.done, false);
+    assert.ok(outbound.attempt, outbound.message);
+    assert.deepEqual(writes.map(row => row.step), ["paper-handoff", "warehouse-execution"], outbound.message);
+    assert.equal(writes[1].body.actualQty, 90);
+    assert.equal(w.warehouseOutboundExecutions.filter(row => row.result === "实物已出库").length, 1, outbound.message);
+    assert.equal(w.statementLines.length, 0, "出库回执未核实不得继续提货入账");
+    const delivery = await completeWalkInPickup({ ...command, attempt: outbound.attempt });
+    assert.equal(delivery.done, false);
+    assert.ok(delivery.attempt, delivery.message);
+    assert.equal(writes[2]?.step, "complete", delivery.message);
+    assert.equal(writes[2].body.actualQty, 90);
+    const done = await completeWalkInPickup({ ...command, attempt: delivery.attempt });
+    assert.ok(done.done, done.message);
+    assert.equal(writes.length, 3, "已保存的出库与交付不能重复提交");
+    assert.equal(w.inventories[0].inStock, 160, "更正后按净扣数办理，不再次扣库");
+    assert.equal(w.fulfillments[0].actualQty, 90);
+    assert.deepEqual(w.statementLines.map(line => [line.deliveredQty, line.chargeableQty, line.finalAmount]), [[90, 90, 36]],
+      "90 个按原单价 0.4 元计入一笔应收");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 }
 
 // S5 仅改地址、修改姓名、明确清空，均从提交后的履约记录生成新模板。
@@ -207,4 +272,4 @@ for (const [input, name] of [[{ address: "合成街道", pickerName: "" }, "王�
   assert.equal(w.printRecords.find(row => row.id === "PR").status, "voided");
 }
 
-console.log("PASS S1–S5: 取消释放与重试、可用库存与并发、赠送重算、实际桌面审批入口、提货人保留/改名/清空。");
+console.log("PASS S1–S5: 取消释放与重试、可用库存与并发、赠送重算、实际桌面审批入口、按更正纸单自提与回执恢复、提货人保留/改名/清空。");

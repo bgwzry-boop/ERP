@@ -1,3 +1,4 @@
+import { RAW_MATERIAL_FIRST_RELEASE_ENABLED } from "../config/rawMaterialFirstRelease.js";
 import { useEffect, useState } from "react";
 import {
   allNavigationItems,
@@ -19,7 +20,7 @@ export function resolveOfficeWorkbenchNavigation({
   fieldPreviewAccess,
 }) {
   const defaultNavigationPage = getDefaultNavigationPage(permissionContext);
-  const fieldPreviewRequested = fieldPreviewAccess?.enabled === true && activePage === "workshopMobile";
+  const fieldPreviewRequested = !RAW_MATERIAL_FIRST_RELEASE_ENABLED && fieldPreviewAccess?.enabled === true && activePage === "workshopMobile";
   const requestedPage = mobileViewport
     ? fieldPreviewRequested ? "workshopMobile"
       : signedPreviewMode && activePage === "todos" && isNavigationPageVisible("rawMaterials", permissionContext)
@@ -51,7 +52,7 @@ export function useOfficeWorkbenchNavigation({ permissionContext, signedPreviewM
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   useEffect(() => {
-    if (!(activePage === "workshopMobile" && fieldPreviewAccess?.enabled)
+    if (!(!RAW_MATERIAL_FIRST_RELEASE_ENABLED && activePage === "workshopMobile" && fieldPreviewAccess?.enabled)
       && !isNavigationPageVisible(activePage, permissionContext)) {
       setActivePage(getDefaultNavigationPage(permissionContext));
     }

@@ -1,4 +1,4 @@
-import { canReopenReceiptException } from "../../../shared/rawMaterialReceiptStage.js";
+import { canReopenReceiptException, rawMaterialReceiptCountUnit } from "../../../shared/rawMaterialReceiptStage.js";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import "../../styles/features/office-inbound-flow.css";
@@ -15,6 +15,7 @@ import {
   listOfficePrintableRolls,
   officeInboundUsesCountGate,
   officeReviewSubmitBlocker,
+  officeSpecGramWeight,
   resolveOfficeInboundStep,
 } from "../../domain/officeRawMaterialInboundFlow.js";
 
@@ -45,6 +46,7 @@ export function OfficeInboundFlow({
   const rows = buildOfficeReviewRows(inbound, lineDrafts);
   const printableCount = listOfficePrintableRolls(inbound).length;
   const isReturn = inbound?.documentDirection === "supplier_return";
+  const unit = rawMaterialReceiptCountUnit(inbound);
   const directionConflict = hasStrongRawMaterialSupplierReturnEvidence(inbound);
   const ambiguousDirection = hasAmbiguousRawMaterialSupplierReturnEvidence(inbound);
   const [resolution, setResolution] = useState("");
@@ -143,7 +145,9 @@ export function OfficeInboundFlow({
         ) : null}
         {step === "complete" ? (
           <>
-            <p className="office-inbound-note">不用填已贴张数。这一下表示整单标签都已贴上，不是按识别出来的行数入库。</p>
+            {completion.reason
+              ? <p className="office-inbound-block" role="status">{completion.reason}</p>
+              : <p className="office-inbound-note">不用填已贴张数。这一下表示整单标签都已贴上，不是按识别出来的行数入库。</p>}
             <button
               className="primary-action"
               disabled={Boolean(attachState?.disabled) || !completion.allowed || completing}
@@ -172,6 +176,7 @@ export function OfficeInboundFlow({
         canEdit={canEdit}
         editingDisabled={submitting || Boolean(reviewState?.disabled)}
         isReturn={isReturn}
+        unit={unit}
         onMapColor={onOpenColorMapping ? (row) => onOpenColorMapping({
           supplierName: inbound.supplierName,
           supplierColor: row.supplierColor,
@@ -183,11 +188,9 @@ export function OfficeInboundFlow({
         onSave={saveCorrection}
         rows={rows}
       /> : null}
-      {!directionConflict && !ambiguousDirection && rows.length ? <div className="office-roll-summary"><span>本页明细 <strong>{rows.length}</strong> {isReturn ? "项" : "卷"} · <strong>{formatFactNumber(Math.round(rows.reduce((total, row) => total + (Number(row.weightKg) || 0), 0) * 1000) / 1000)}</strong> kg</span><span>原单总重 {inbound.totalWeightKg == null ? "待确认" : `${formatFactNumber(inbound.totalWeightKg)} kg`}</span></div> : null}
-      {canEdit && blockedRow && !directionConflict ? <div className="office-inbound-block office-inbound-block-locate" role="status"><span>第 {blockedRow.physicalRollIndex} 卷{blockedRow.blocker}{!blockedRow.lineId ? "。该历史卷缺少可编辑的识别明细，需先核实并维护原始逐卷资料。" : ""}</span>{blockedRow.lineId ? <button disabled={submitting || Boolean(reviewState?.disabled)} onClick={() => setEditingId(blockedRow.reviewId)} type="button">定位第 {blockedRow.physicalRollIndex} 卷</button> : null}</div> : null}
-      {step === "complete" && completion.reason ? (
-        <p className="office-inbound-block" role="status">{completion.reason}</p>
-      ) : null}
+      {!directionConflict && !ambiguousDirection && rows.length
+        ? <OfficeRollSummary rows={rows} unit={unit} totalWeightKg={inbound.totalWeightKg} /> : null}
+      {canEdit && blockedRow && !directionConflict ? <div className="office-inbound-block office-inbound-block-locate" role="status"><span>第 {blockedRow.physicalRollIndex} {unit}{blockedRow.blocker}{!blockedRow.lineId ? "。该历史卷缺少可编辑的识别明细，需先核实并维护原始逐卷资料。" : ""}</span>{blockedRow.lineId ? <button disabled={submitting || Boolean(reviewState?.disabled)} onClick={() => setEditingId(blockedRow.reviewId)} type="button">定位第 {blockedRow.physicalRollIndex} {unit}</button> : null}</div> : null}
       {reviewBlocker && !directionConflict && !ambiguousDirection ? (
         // Supplier missing: fill it in right here instead of hunting in the OCR section.
         <label className="office-inbound-supplier">
@@ -221,7 +224,7 @@ export function OfficeInboundFlow({
           <div>
             {(inbound.rolls ?? []).map((roll, index) => (
               <button key={roll.id} onClick={() => onVerifyRoll?.(roll)} type="button">
-                第 {index + 1} 卷
+                第 {index + 1} {unit}
               </button>
             ))}
           </div>
@@ -231,12 +234,25 @@ export function OfficeInboundFlow({
   );
 }
 
-function OfficeRollTable({ canEdit, isReturn, editingDisabled, editingId, onEdit, onSave, onMapColor, mappingDisabled, rows }) {
+function OfficeRollSummary({ rows, unit, totalWeightKg }) {
+  const weights = rows.map(row => Number(row.weightKg));
+  const missing = weights.filter(weight => !Number.isFinite(weight) || weight === 0).length;
+  const weightLabel = missing
+    ? (missing === rows.length ? "重量待补" : `${missing} ${unit}重量待补`)
+    : `${formatFactNumber(Math.round(weights.reduce((total, value) => total + value, 0) * 1000) / 1000)} kg`;
+  const total = Number(totalWeightKg);
+  return <div className="office-roll-summary">
+    <span>本页明细 <strong>{rows.length}</strong> {unit} · <strong>{weightLabel}</strong></span>
+    <span>原单总重 {Number.isFinite(total) && total !== 0 ? `${formatFactNumber(total)} kg` : "待确认"}</span>
+  </div>;
+}
+
+function OfficeRollTable({ canEdit, isReturn, unit, editingDisabled, editingId, onEdit, onSave, onMapColor, mappingDisabled, rows }) {
   if (!rows.length) return null;
   return (
-    <div className="office-roll-table" role="table" aria-label="核对每一卷的颜色、宽幅、公斤">
+    <div className="office-roll-table" role="table" aria-label={unit === "件" ? "核对每一件的颜色、宽幅、公斤" : "核对每一卷的颜色、宽幅、公斤"}>
       <div className="office-roll-head" role="row">
-        <span>卷</span>
+        <span>{unit}</span>
         <span>颜色</span>
         <span>宽幅</span>
         <span>公斤</span>
@@ -244,7 +260,7 @@ function OfficeRollTable({ canEdit, isReturn, editingDisabled, editingId, onEdit
       </div>
       {rows.map((row) => (
         <div className={row.blocker ? "office-roll-row is-blocked" : "office-roll-row"} key={row.reviewId} role="row">
-          <strong>第 {row.physicalRollIndex} 卷</strong>
+          <strong>第 {row.physicalRollIndex} {unit}</strong>
           <span className="office-roll-fact">
             <i aria-hidden="true" className="raw-material-color-chip" style={{ "--raw-roll-color": getRawMaterialColorValue(row.color, row.supplierColor) }} />
             <span className="office-roll-color-text" title={isReturn ? undefined : formatRawMaterialColorDisplay(row.color, row.supplierColor)}>
@@ -255,11 +271,11 @@ function OfficeRollTable({ canEdit, isReturn, editingDisabled, editingId, onEdit
           <span className="office-roll-fact">{Number(row.weightKg) ? `${formatFactNumber(row.weightKg)}kg` : "公斤待补"}</span>
           {canEdit && row.lineId ? (
             <button disabled={editingDisabled} onClick={() => onEdit(editingId === row.reviewId ? "" : row.reviewId)} type="button">
-              {editingId === row.reviewId ? "收起" : !isReturn && !row.color && !row.supplierColor ? "补颜色" : "改这一卷"}
+              {editingId === row.reviewId ? "收起" : !isReturn && !row.color && !row.supplierColor ? "补颜色" : unit === "件" ? "改这一件" : "改这一卷"}
             </button>
           ) : <span />}
           {editingId === row.reviewId ? (
-            <RollEditor disabled={editingDisabled} isReturn={isReturn} key={row.reviewId} mappingDisabled={mappingDisabled} onMapColor={onMapColor ? () => { onEdit(""); onMapColor(row); } : undefined} onCancel={() => onEdit("")} onSave={(correction) => onSave(row, correction)} row={row} />
+            <RollEditor unit={unit} disabled={editingDisabled} isReturn={isReturn} key={row.reviewId} mappingDisabled={mappingDisabled} onMapColor={onMapColor ? () => { onEdit(""); onMapColor(row); } : undefined} onCancel={() => onEdit("")} onSave={(correction) => onSave(row, correction)} row={row} />
           ) : null}
         </div>
       ))}
@@ -267,10 +283,12 @@ function OfficeRollTable({ canEdit, isReturn, editingDisabled, editingId, onEdit
   );
 }
 
-function RollEditor({ disabled, isReturn, mappingDisabled, onMapColor, onCancel, onSave, row }) {
+function RollEditor({ unit, disabled, isReturn, mappingDisabled, onMapColor, onCancel, onSave, row }) {
   const [color, setColor] = useState(row.color || "");
   const [supplierColor, setSupplierColor] = useState(row.supplierColor || "");
   const [widthCm, setWidthCm] = useState(row.widthCm || "");
+  const [gramWeightGsm, setGramWeightGsm] = useState(officeSpecGramWeight(row.spec) || "");
+  const confirmGram = !isReturn && (!row.widthCm || !officeSpecGramWeight(row.spec)) && Number(widthCm) !== 5;
   const [weightKg, setWeightKg] = useState(row.weightKg || "");
   const editorRef = useRef(null);
   const supplierChanged = supplierColor.trim() !== String(row.supplierColor || "").trim();
@@ -285,17 +303,18 @@ function RollEditor({ disabled, isReturn, mappingDisabled, onMapColor, onCancel,
       onSubmit={(event) => {
         event.preventDefault();
         if (disabled) return;
-        onSave({ ...(isReturn ? {} : { color, supplierColor }), widthCm, weightKg });
+        onSave({ ...(isReturn ? {} : { color, supplierColor }), ...(confirmGram ? { gramWeightGsm } : {}), widthCm, weightKg });
       }}
     >
-      {!isReturn ? <label>厂家票面颜色<input aria-label={`第 ${row.physicalRollIndex} 卷厂家票面颜色`} disabled={disabled} onChange={(event) => { setSupplierColor(event.target.value); setColor(""); }} placeholder="照原单填写颜色" required={!color} value={supplierColor} /></label> : null}
+      {!isReturn ? <label>厂家票面颜色<input aria-label={`第 ${row.physicalRollIndex} ${unit}厂家票面颜色`} disabled={disabled} onChange={(event) => { setSupplierColor(event.target.value); setColor(""); }} placeholder="照原单填写颜色" required={!color} value={supplierColor} /></label> : null}
       <label>宽幅 cm<input disabled={disabled} inputMode="decimal" min={isReturn ? "0" : "0.1"} onChange={(event) => setWidthCm(event.target.value)} required={!isReturn} step="0.1" type="number" value={widthCm} /></label>
-      <label>公斤<input aria-label="本卷公斤" disabled={disabled} inputMode="decimal" min={isReturn ? undefined : "0.001"} max={isReturn ? "-0.001" : undefined} onChange={(event) => setWeightKg(event.target.value)} required step="0.001" type="number" value={weightKg} /></label>
+      {confirmGram ? <label>克重 g/㎡<input disabled={disabled} inputMode="decimal" min="20" max="300" onChange={(event) => setGramWeightGsm(event.target.value)} required step="0.1" type="number" value={gramWeightGsm} /></label> : null}
+      <label>公斤<input aria-label={`本${unit}公斤`} disabled={disabled} inputMode="decimal" min={isReturn ? undefined : "0.001"} max={isReturn ? "-0.001" : undefined} onChange={(event) => setWeightKg(event.target.value)} required step="0.001" type="number" value={weightKg} /></label>
       {!isReturn ? <label className="office-roll-standard-color">厂内标准色（可待统一）<select disabled={disabled || supplierChanged} onChange={(event) => setColor(event.target.value)} value={color}><option value="">暂用厂家票面色</option>{FACTORY_STANDARD_COLORS.map((name) => <option key={name} value={name}>{name}</option>)}</select></label> : null}
-      <p className="office-roll-editor-help">{supplierChanged ? "票面色更改后，原厂内色对应暂不沿用。" : "本页修改将在下方统一复核时提交。"}{row.lineRollCount > 1 ? `此识别行的 ${row.lineRollCount} 卷共用颜色和宽幅，公斤仅修改本卷。` : ""}</p>
+      <p className="office-roll-editor-help">{supplierChanged ? "票面色更改后，原厂内色对应暂不沿用。" : "本页修改将在下方统一复核时提交。"}{row.lineRollCount > 1 ? `此识别行的 ${row.lineRollCount} ${unit}共用颜色和宽幅，公斤仅修改本${unit}。` : ""}</p>
       <div className="office-roll-editor-actions">
         {!isReturn && onMapColor && row.supplierColor ? <button disabled={mappingDisabled || supplierChanged} onClick={onMapColor} type="button">维护厂家颜色对应</button> : null}
-        <button className="primary-action" disabled={disabled} type="submit">保存这一卷</button>
+        <button className="primary-action" disabled={disabled} type="submit">保存这一{unit}</button>
         <button onClick={onCancel} type="button">取消</button>
       </div>
     </form>

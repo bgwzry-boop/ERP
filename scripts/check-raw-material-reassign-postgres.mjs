@@ -23,7 +23,7 @@ try {
     VALUES ('PT-RE-A', 'PT-RE-A', 'OL-RE-A', '制袋', 'BAG-01', 1000, '制袋中', 'SCH-RE-A', 'U-OFFICE-A'),
            ('PT-RE-B', 'PT-RE-B', 'OL-RE-B', '制袋', 'BAG-01', 2000, '制袋中', 'SCH-RE-B', 'U-OFFICE-A');`);
   const inbound = { id: "RMI-RE", revision: 1, supplierName: "测试无纺布", status: "已贴标/可用库存", materialType: "无纺布", productName: "红色无纺布", factoryColor: "红色", rollCount: 1, totalWeightKg: 100, unit: "kg",
-    rolls: [{ id: "RMI-RE-01", weightKg: 100, inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }] };
+    rolls: [{ id: "RMI-RE-01", widthCm: 90, weightKg: 100, inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }] };
   await pool.query("INSERT INTO raw_material_inbounds(id,delivery_note_no,supplier_name,status,payload_json,revision) VALUES ($1,$1,$2,$3,$4::jsonb,1)", [inbound.id, inbound.supplierName, inbound.status, JSON.stringify(inbound)]);
   const line = (id, status = "制袋中") => ({ id, orderLineId: id, size: "30*37*10", bagColor: "红色", qty: 1000, lineStatus: status, status, revision: 1 });
   const task = (id, lineId) => ({ productionTaskId: id, id, orderLineId: lineId, machineId: "BAG-01", publishedScheduleId: id === "PT-RE-A" ? "SCH-RE-A" : "SCH-RE-B", taskType: "制袋", taskStatus: "制袋中", status: "制袋中", plannedQty: 1000, revision: 1 });

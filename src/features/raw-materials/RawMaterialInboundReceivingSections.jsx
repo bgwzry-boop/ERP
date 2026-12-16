@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { buildRawMaterialPickList, checkRollAgainstPickTask, PRINT_WORKSHOP } from "../../domain/rawMaterialTaskPicking.js";
 import { getAuthApiBaseUrl } from "../../services/officeAuthService.js";
 import { listOfficeProductionMachineQueue } from "../../services/officeProductionPackingLazyApi.js";
-import { RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS, RAW_MATERIAL_WHOLE_ROLL_PRINT_MACHINE_LABELS, resolveRawMaterialWholeRollMachine } from "../../domain/rawMaterialWholeRollPolicy.js";
+import { rawMaterialRollWidthCm, RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS, RAW_MATERIAL_WHOLE_ROLL_PRINT_MACHINE_LABELS, resolveRawMaterialWholeRollMachine } from "../../domain/rawMaterialWholeRollPolicy.js";
 import { InfoGrid, StatusPill } from "../../shared/ui/operational.jsx";
 import { OfficeInboundFlow } from "./OfficeInboundFlow.jsx";
 import { RawMaterialSourceEvidence } from "./RawMaterialSourceEvidence.jsx";
@@ -91,7 +91,9 @@ export function RawMaterialInboundReceivingSections({
   } = actionStates;
   const handlePrintLabels = onPrintLabels;
   const handleReprintLabel = onReprintLabel;
-
+  const verificationRoll = labelVerification && selected?.rolls?.find(roll => roll.id === labelVerification.rollId);
+  const missingWidth = verificationRoll && !rawMaterialRollWidthCm(verificationRoll, selected);
+  const invalidMatch = missingWidth && labelVerification.matchResult === "matched";
 
   return (
     <>
@@ -290,7 +292,7 @@ export function RawMaterialInboundReceivingSections({
           重打本卷标签
         </button>
         <button
-          hidden={!(["领料成本", "扫码出库"].includes(detailTab))}
+          hidden={firstReleaseMode || !(["领料成本", "扫码出库"].includes(detailTab))}
           disabled={issueState.disabled || !canIssueRoll}
           title={issueState.title || (!canIssueRoll ? "该卷/件还不是可用库存，或已经领到机边" : "")}
           onClick={() => setIssueSelection(buildRawMaterialIssueOptions(selected, roll, [], true))}
@@ -325,7 +327,7 @@ export function RawMaterialInboundReceivingSections({
     className="raw-material-label-verification"
     onSubmit={async (event) => {
       event.preventDefault();
-      if (!labelVerification.matchResult || labelVerification.inboundId !== selected.id) return;
+      if (invalidMatch || !labelVerification.matchResult || labelVerification.inboundId !== selected.id) return;
       const result = await onAction?.("确认贴标入库", selected.id, {
         rollId: labelVerification.rollId,
         expectedRevision: labelVerification.expectedRevision,
@@ -353,7 +355,7 @@ export function RawMaterialInboundReceivingSections({
         value={labelVerification.matchResult}
       >
         <option value="">请选择</option>
-        <option value="matched">标签与实物一致</option>
+        <option disabled={missingWidth} value="matched">{missingWidth ? "宽幅待核对，不能入库" : "标签与实物一致"}</option>
         <option value="mismatched">标签与实物不一致</option>
       </select>
     </label>
@@ -363,7 +365,7 @@ export function RawMaterialInboundReceivingSections({
     <label>库位<input onChange={(event) => setLabelVerification((current) => ({ ...current, location: event.target.value }))} value={labelVerification.location} /></label>
     <label>说明<textarea onChange={(event) => setLabelVerification((current) => ({ ...current, verificationNote: event.target.value }))} value={labelVerification.verificationNote} /></label>
     <div className="action-row">
-      <button className="primary-action" disabled={attachState.disabled || !labelVerification.matchResult} type="submit">确认本卷核对</button>
+      <button className="primary-action" disabled={invalidMatch || attachState.disabled || !labelVerification.matchResult} type="submit">确认本卷核对</button>
       <button onClick={() => setLabelVerification(null)} type="button">取消</button>
     </div>
   </form>

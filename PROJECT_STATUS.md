@@ -1,6 +1,6 @@
 # Project Status
 
-Updated: 2026-11-18. Staging, canonical and the clean main checkout must be verified live; V8.306 is historical. The owner-approved build-only dependency replacement clears all five audits while preserving business assertions and security gates. PR #118 net-stock correction, combined CI/screenshots and an exact controlled lock remain required; PR #119 is separate. No deployment or production change. See the [toolchain review](docs/development/build-toolchain-replacement-20261118.zh-CN.md).
+Updated: 2026-12-16. V8.306 is a historical product label. Validate the full ERP in isolation and roll it out in stages. Batch one covers receiving, labelling, stock entry, supplier returns and supplier settlement through payment recording. Workshop picking starts with scheduled production. See the [acceptance checklist](docs/development/material-rollout-20261216.zh-CN.md). Verify the actual release live.
 
 ## Current Verified Release
 

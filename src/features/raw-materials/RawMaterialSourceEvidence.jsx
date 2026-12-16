@@ -14,6 +14,7 @@ export function RawMaterialSourceEvidence({ authState, operatorId, selected, sou
   const inlinePages = Array.isArray(sourcePreviewDataUrls) ? sourcePreviewDataUrls : [sourcePreviewDataUrls];
   const pageCount = attachmentIds.length || inlinePages.filter(Boolean).length;
   const attachmentId = attachmentIds[pageIndex] || "";
+  const pdf = selected.sourcePdfDocuments?.find(item => item.pages.some(page => page.sourcePageIndex === pageIndex));
   const inlineUrl = String(inlinePages[pageIndex] || "");
 
   useEffect(() => {
@@ -68,10 +69,52 @@ export function RawMaterialSourceEvidence({ authState, operatorId, selected, sou
       {pageCount > 1 ? <nav aria-label="原单页码">
         {Array.from({ length: pageCount }, (_, index) => <button aria-current={pageIndex === index ? "page" : undefined} key={index} onClick={() => setPageIndex(index)} type="button">第 {index + 1} 页</button>)}
       </nav> : null}
+      {pdf ? <OriginalPdfDownload key={pdf.attachmentId} pdf={pdf} pageIndex={pageIndex} authState={authState} operatorId={operatorId} /> : null}
       {preview.loading ? <p role="status">正在读取原单…</p> : preview.error ? <p role="alert">{preview.error}</p> : preview.url ? (
         preview.type.includes("pdf") ? <object aria-label={`原单第 ${pageIndex + 1} 页 PDF`} data={preview.url} type="application/pdf"><a href={preview.url} download>下载原单 PDF</a></object>
           : <img alt={`原单照片，第 ${pageIndex + 1} 页`} src={preview.url} />
       ) : null}
     </dialog> : null}
   </div>;
+}
+
+function OriginalPdfDownload({ pdf, pageIndex, authState, operatorId }) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const page = pdf.pages.find(item => item.sourcePageIndex === pageIndex);
+  const activeRequest = useRef(null);
+  useEffect(() => () => activeRequest.current?.abort(), [authState, operatorId]);
+
+  async function download() {
+    if (activeRequest.current) return;
+    const request = new AbortController();
+    activeRequest.current = request;
+    setLoading(true);
+    setError("");
+    try {
+      const result = await downloadOfficeAttachmentContent(
+        { attachmentId: pdf.attachmentId, authState, operatorId },
+        { serverRequired: true, signal: request.signal },
+      );
+      if (request.signal.aborted) return;
+      if (result.source !== "api" || !result.contentBlob?.size) {
+        setError(result.error?.message || "原始 PDF 读取失败，请重试。");
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(result.contentBlob);
+      link.download = pdf.fileName || "原单.pdf";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } finally {
+      activeRequest.current = null;
+      setLoading(false);
+    }
+  }
+
+  return <p>
+    <button type="button" disabled={loading} onClick={download}>{loading ? "正在读取…" : "下载原始 PDF"}</button>
+    {" "}本页对应原件第 {page.pdfPageNumber} 页，原件共 {pdf.pageCount} 页
+    {error ? <span role="alert">{error}</span> : null}
+  </p>;
 }

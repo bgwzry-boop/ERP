@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { checkRootSupplierReturn } from "./helpers/checkRootSupplierReturn.mjs";
 
 const script = await build({
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
@@ -48,6 +49,7 @@ const css = readFileSync(new URL("../src/features/raw-materials/raw-material-sup
 const rights = ["raw_material.stock.read", "raw_material.leftover.return", "raw_material.leftover.review"];
 const browser = await chromium.launch();
 try {
+  await checkRootSupplierReturn(browser);
   for (const [width, kind] of [[1366, "desktop"], [390, "mobile"]]) {
     const page = await browser.newPage({ viewport: { width, height: 840 } });
     await page.setContent('<div id="app"></div>');

@@ -32,14 +32,14 @@ const rawMaterialInboundActions = new Set([
   "stage_supplier_return",
   "confirm-supplier-return-shipment",
   "confirm_supplier_return_shipment",
-  "issue-to-machine",
-  "issue_to_machine",
+  // Workshop issue opens with scheduling. Supplier return staging and dispatch remain independent.
   "exception",
   "resolve-exception",
 ]);
 // 2026-10-29 owner decision: the first batch covers supplier reconciliation
 // through payment (installments and 抹零), so payable and payment writes open too.
 const rawMaterialSupplierStatementActions = new Set([
+  "set-period",
   "confirm-review",
   "confirm-statement",
   "generate-payable",

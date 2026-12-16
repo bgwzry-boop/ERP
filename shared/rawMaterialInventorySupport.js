@@ -5,6 +5,8 @@ import {
   RAW_MATERIAL_STANDARD_FABRIC_GSM,
   classifyRawMaterialCategory,
   parseRawMaterialSpec,
+  rawMaterialRollSpecHeader,
+  rawMaterialRollWidthCm,
 } from "./rawMaterialSpec.js";
 
 export function buildRawMaterialStockLookup(inbounds = [], filters = {}) {
@@ -16,8 +18,8 @@ export function buildRawMaterialStockLookup(inbounds = [], filters = {}) {
     ...roll,
     inbound,
     color: cleanText(roll.factoryColor || roll.supplierColor || inbound.factoryColor || inbound.supplierColor),
-    widthCm: positiveNumber(roll.widthCm) || resolveSpec(inbound).widthCm,
-    gramWeightGsm: positiveNumber(roll.gramWeightGsm) || resolveSpec(inbound).gramWeightGsm,
+    widthCm: rawMaterialRollWidthCm(roll, inbound),
+    gramWeightGsm: resolveSpec(roll).gramWeightGsm || resolveSpec(rawMaterialRollSpecHeader(roll, inbound)).gramWeightGsm,
     kgReferencePrice: resolveKgReferencePrice(inbound, roll),
   }))).filter((roll) =>
     (!colorKey || normalizeColorKey(roll.color) === colorKey) &&
@@ -96,7 +98,7 @@ export function evaluateRawMaterialOrderSupport({ inbounds = [], order = {} } = 
 }
 
 function resolveSpec(value = {}) {
-  const parsed = parseRawMaterialSpec(value.specRaw || value.spec);
+  const parsed = parseRawMaterialSpec(value.spec || value.specRaw || value.specDisplay);
   return {
     widthCm: positiveNumber(value.widthCm) || parsed.widthCm,
     gramWeightGsm: positiveNumber(value.gramWeightGsm) || parsed.gramWeightGsm,

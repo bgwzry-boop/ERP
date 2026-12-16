@@ -6,7 +6,7 @@ import { requireRawMaterialIssueAssignment } from "../shared/rawMaterialIssueAss
 import { rawMaterialRecordIdentitySuffix } from "../shared/rawMaterialRecordIdentity.js";
 import { rawMaterialRollFacts } from "../shared/rawMaterialRollFacts.js";
 import { normalizeRawMaterialMachineId, resolveRawMaterialProductionTaskMatch } from "./rawMaterialInboundRecordService.mjs";
-import { assertWholeRollIssue } from "../src/domain/rawMaterialWholeRollPolicy.js";
+import { assertWholeRollIssue, rawMaterialRollWidthCm } from "../src/domain/rawMaterialWholeRollPolicy.js";
 import {
   normalizeRawMaterialConsumptionRecords,
   normalizeRawMaterialIssueRecords,
@@ -73,7 +73,7 @@ export function applyRawMaterialTraceabilityAction(input = {}) {
         ...before,
         ...rawMaterialRollFacts(before, selectedRoll),
         materialCategory: selectedRoll?.materialCategory || (selectedRoll?.ocrLineId ? "" : before.materialCategory),
-        widthCm: Number(selectedRoll?.widthCm) > 0 ? Number(selectedRoll.widthCm) : selectedRoll?.ocrLineId ? 0 : before.widthCm,
+        widthCm: rawMaterialRollWidthCm(selectedRoll, before),
       },
       machineId,
       productionTaskId,
@@ -452,7 +452,7 @@ export function applyRawMaterialIssueReassignment({ before, workspace, body = {}
       ...before,
       ...rawMaterialRollFacts(before, roll),
       materialCategory: roll.materialCategory || (roll.ocrLineId ? "" : before.materialCategory),
-      widthCm: Number(roll.widthCm) > 0 ? Number(roll.widthCm) : roll.ocrLineId ? 0 : before.widthCm,
+      widthCm: rawMaterialRollWidthCm(roll, before),
     },
     machineId,
     productionTaskId,

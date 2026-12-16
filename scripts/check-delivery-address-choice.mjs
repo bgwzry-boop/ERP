@@ -132,6 +132,17 @@ console.log("Customer addresses can be edited: change text (old location cleared
   assert.equal(renamed.response.profile.phone, "13900000003");
   assert.equal(workspace.customerContacts.length, 1, "the default contact is updated, not duplicated");
   assert.equal((await service.updateCustomerProfile({ workspace, customerId: "C8", body: { phone: "13900000003", expected: { ...again, phone: "13900000003" } } })).response.changed, false);
+  const updateCycle = settlementCycle => service.updateCustomerProfile({
+    workspace, customerId: "C8", operatorId: "U-OFFICE-A",
+    body: { settlementCycle, expected: service.readCustomerProfile({ workspace, customerId: "C8" }).response.profile },
+  });
+  for (const invalid of ["每隔几天", "1 5天一结", "0天一结", "1000天一结", "每周五", "月底加15天", ""]) {
+    assert.equal((await updateCycle(invalid)).code, "CUSTOMER_SETTLEMENT_CYCLE_INVALID");
+    assert.equal(workspace.customers[0].settlementCycle, "月结");
+  }
+  assert.equal((await updateCycle("周结")).response.profile.settlementCycle, "7天一结");
+  assert.equal((await updateCycle("每 7 天结一次")).response.changed, false);
+  assert.equal((await updateCycle("每10天结算一次")).response.profile.settlementCycle, "10天一结");
   const query = buildUpdateCustomerProfileQuery({ customerId: "C8", name: null, shortName: "赵", settlementCycle: null, contactName: null, phone: null, newContactId: "CC-1",
     expected: { name: "赵记制袋", shortName: "赵记", settlementCycle: "月结", contactName: "赵老板", phone: "13900000003" } }, { id: "LOG" });
   assert.match(query.text, /'CUSTOMER_PROFILE_CHANGED'/);

@@ -92,11 +92,10 @@ const allowedRoutes = [
   "/api/raw-material-inbounds/RMI-1/stage_supplier_return",
   "/api/raw-material-inbounds/RMI-1/confirm-supplier-return-shipment",
   "/api/raw-material-inbounds/RMI-1/confirm_supplier_return_shipment",
-  "/api/raw-material-inbounds/RMI-1/issue-to-machine",
-  "/api/raw-material-inbounds/RMI-1/issue_to_machine",
   "/api/raw-material-inbounds/RMI-1/exception",
   "/api/raw-material-inbounds/RMI-1/resolve-exception",
   "/api/raw-material-supplier-statement-reviews",
+  "/api/raw-material-supplier-statement-reviews/RMSSR-1/set-period",
   "/api/raw-material-supplier-statement-reviews/RMSSR-1/confirm-review",
   "/api/raw-material-supplier-statement-reviews/RMSSR-1/confirm-statement",
 ];
@@ -127,7 +126,11 @@ assert.equal(evaluateFirstReleaseWrite({
 }).allowed, false, "unrelated binary attachments must remain blocked during first release");
 
 const blockedRoutes = [
+  "/api/raw-material-inbounds/RMI-1/issue-to-machine",
+  "/api/raw-material-inbounds/RMI-1/issue_to_machine",
+  "/api/raw-material-inbounds/RMI-1/reassign-issue",
   "/api/master-data/import-confirmation-plans",
+  "/api/raw-material-supplier-statement-reviews/RMSSR-1/unknown",
   "/api/master-data/raw-material-supplier-colors/unknown",
   "/api/order-drafts/recognize",
   "/api/production-tasks/PT-1/complete",
@@ -206,6 +209,15 @@ async function checkApiBoundary() {
       headers: officeHeaders,
       expectedStatus: 200,
     });
+
+    for (const action of ["issue-to-machine", "issue_to_machine"]) {
+      const denied = await requestJson(baseUrl, "/api/raw-material-inbounds/RMI-1/" + action, {
+        method: "POST", headers: { ...managerHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ machineId: "BAG-01", productionTaskId: "PT-FIRST", rollId: "ROLL-FIRST" }),
+        expectedStatus: 403,
+      });
+      assert.equal(denied.body.code, "FIRST_RELEASE_SCOPE_BLOCKED");
+    }
 
     const blockedOrder = await requestJson(baseUrl, "/api/order-drafts/recognize", {
       method: "POST",

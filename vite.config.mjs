@@ -13,6 +13,9 @@ export function frontendAssetFileNames(asset = {}) {
 export function assertRawMaterialFirstReleaseBuildEnv(env = {}) {
   const runtimeMode = String(env.VITE_ERP_RUNTIME_MODE ?? "").trim().toLowerCase();
   if (runtimeMode !== "production") return;
+  if (String(env.VITE_ERP_STAGING_AUTH_BYPASS ?? "").trim().toLowerCase() === "true") {
+    throw Object.assign(new Error("Production builds cannot enable preview login."), { code: "VITE_PREVIEW_AUTH_FORBIDDEN" });
+  }
   const firstReleaseEnabled = String(env.VITE_RAW_MATERIAL_FIRST_RELEASE ?? "").trim().toLowerCase();
   if (firstReleaseEnabled === "true") return;
   const error = new Error(

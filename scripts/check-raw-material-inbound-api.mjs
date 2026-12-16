@@ -26,6 +26,10 @@ const checkStorageRoot = join(process.cwd(), ".erp-local-storage", "checks", "ra
 const repositoryStorageRoot = join(checkStorageRoot, "repository");
 const apiStorageRoot = join(checkStorageRoot, "api");
 const seededReviewInbound = initialRawMaterialInbounds.find((item) => item.id === "RMI-0704-001");
+// Only the first roll was physically measured. The old header "90g*1600m"
+// provides no width for either of the other two rolls.
+const whiteFixture = initialRawMaterialInbounds.find((item) => item.id === "RMI-0704-002");
+whiteFixture.rolls[0].widthCm = 92;
 const handleFixture = initialRawMaterialInbounds.find((item) => item.id === "RMI-0704-003");
 Object.assign(handleFixture, {
   status: "已贴标/可用库存",
@@ -1010,6 +1014,12 @@ async function checkApi() {
     assert.equal(wholeIssue.json.inbound.rawMaterialIssueRecords[0].productionTaskMatchStatus, "已匹配", "issue must persist the selected production task match");
     assert.equal(wholeIssue.json.inbound.rawMaterialSplitRecords.length, 0, "whole-roll issue must not create a split record");
 
+    const unmeasuredWhite = await postJson(`${baseUrl}/raw-material-inbounds/RMI-0704-002/attach-confirm`, {
+      userId: "U-WAREHOUSE-A",
+      body: { rollId: "RM-240704-002-02", expectedLabelVersion: 1, matchResult: "matched" },
+    });
+    assert.equal(unmeasuredWhite.status, 422);
+    assert.equal(unmeasuredWhite.json.code, "RAW_MATERIAL_ATTACH_WIDTH_REQUIRED");
     const attachedWhite = await postJson(`${baseUrl}/raw-material-inbounds/RMI-0704-002/attach-confirm`, {
       userId: "U-WAREHOUSE-A",
       body: { rollId: "RM-240704-002-01", expectedLabelVersion: 1, matchResult: "matched", now: "2026-07-04T02:13:00.000Z" },

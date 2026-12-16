@@ -135,14 +135,18 @@ function action(before, name, body = {}) {
 }
 const ready = { id: "MOBILE", revision: 1, status: "已复核待打印标签", supplierName: "测试厂", factoryColor: "红色",
   rolls: buildRawMaterialOcrReviewedRolls({ inboundId: "MOBILE", lines: ["海兰", "米色"].map((supplierColor, index) =>
-    ({ lineId: String(index + 1), values: { rollCount: 1, supplierColor, factoryColor: "", spec: "78*80", rollWeightsKg: [118] } })) }) };
+    ({ lineId: String(index + 1), values: { rollCount: 1, supplierColor, factoryColor: "", spec: "78*80*1500", rollWeightsKg: [118] } })) }) };
 const printed = action(ready, "print_labels").inbound;
+const unknownPrinted = { ...printed, widthCm: 70, rolls: printed.rolls.map(roll => ({
+  ...roll, widthCm: 0, spec: "78*80", specRaw: "78*80", specDisplay: "78*80",
+})) };
 
 // M4. Mount the real phone view. Only its transport is replaced by the in-memory command.
 const require = createRequire(import.meta.url);
 const { outputFiles } = await build({
   stdin: { contents: `export { RawMaterialMobileReceiving, getReceivingStep } from "./src/features/raw-materials/RawMaterialMobileReceiving.jsx";
-    export { useInboundPageState } from "./src/features/raw-materials/useInboundPageState.js";`,
+    export { useInboundPageState } from "./src/features/raw-materials/useInboundPageState.js";
+    export { OfficeInboundFlow } from "./src/features/raw-materials/OfficeInboundFlow.jsx";`,
     resolveDir: process.cwd(), loader: "jsx" },
   define: { "import.meta.env": "{}" }, loader: { ".css": "empty" }, bundle: true, format: "cjs", platform: "node", write: false, jsx: "automatic",
   external: ["react", "react-dom", "@ant-design/icons"],
@@ -254,7 +258,17 @@ try {
   await renderer.act(async () => recent.findByType("button").props.onClick());
   assert.match(textOf(view.root), /2 卷全部入库完成/);
   await renderer.act(async () => view.unmount());
-  liveInbound = printed;
+  // A two-part, unlabeled OCR spec alone does not confirm a width.
+  liveInbound = unknownPrinted;
+  await renderer.act(async () => { view = renderer.create(createElement(Phone)); });
+  await click("继续贴标");
+  assert.match(textOf(view.root), /2 卷宽幅还没看清/);
+  assert.equal(view.root.findByProps({ className: "raw-material-mobile-attach-all" }).props.disabled, true);
+  assert.equal(view.root.findAllByType("button").filter(button => textOf(button).includes("确认已贴") && button.props.disabled).length, 2);
+  assert.throws(() => action(unknownPrinted, "attach_confirm", attach(0)), { code: "RAW_MATERIAL_ATTACH_WIDTH_REQUIRED" });
+  assert.equal(action(unknownPrinted, "attach_confirm", { ...attach(0), matchResult: "mismatched" }).inbound.rolls[0].inventoryStatus, "待确认");
+  await renderer.act(async () => view.unmount());
+  liveInbound = { ...unknownPrinted, rolls: unknownPrinted.rolls.map(roll => ({ ...roll, widthCm: 80 })) };
   await renderer.act(async () => { view = renderer.create(createElement(Phone)); });
   await click("继续贴标");
   await click("本单已贴齐/一键入库");
@@ -265,4 +279,26 @@ try {
   if (oldFrame) globalThis.requestAnimationFrame = oldFrame;
   else delete globalThis.requestAnimationFrame;
 }
+async function desktopSummary(inbound) {
+  await renderer.act(async () => {
+    view = renderer.create(createElement(compiled.exports.OfficeInboundFlow, { inbound }));
+  });
+  const summary = textOf(view.root.findByProps({ className: "office-roll-summary" }));
+  if (inbound === unknownPrinted) {
+    assert.match(textOf(view.root), /2 卷宽幅还没看清/);
+    assert.equal(view.root.findAllByType("button").find(button => textOf(button).includes("一键入库")).props.disabled, true);
+  }
+  await renderer.act(async () => view.unmount());
+  return summary;
+}
+assert.match(await desktopSummary(unknownPrinted), /2 卷 · 236 kg/);
+const missingWeights = { ...printed, totalWeightKg: 0, unit: "件", materialCategory: "提手条",
+  rolls: printed.rolls.map(roll => ({ ...roll, weightKg: 0 })) };
+const missingSummary = await desktopSummary(missingWeights);
+assert.match(missingSummary, /2 件 · 重量待补/);
+assert.match(missingSummary, /原单总重 待确认/);
+assert.doesNotMatch(missingSummary, /0 kg/);
+assert.match(await desktopSummary({ ...printed, rolls: [printed.rolls[0], missingWeights.rolls[1]] }), /1 卷重量待补/);
+assert.match(await desktopSummary({ ...printed, documentDirection: "supplier_return", totalWeightKg: -118,
+  rolls: [{ ...printed.rolls[0], weightKg: -118 }] }), /1 件 · -118 kg原单总重 -118 kg/);
 console.log("PASS M1–M6 supplier statement, receipt matching, mobile attachment, exception and queue checks.");

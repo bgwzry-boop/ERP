@@ -102,6 +102,16 @@ try {
   });
   await requestOfficeApi("/todos", {
     apiBaseUrl: "http://127.0.0.1:8787/api",
+    authState: { ...runtimeAuthState, session: { ...runtimeAuthState.session, accessToken: "previous" } },
+    fetchImpl: async () => createJsonResponse(401, { code: "AUTH_TOKEN_REVOKED" }),
+  });
+  assert.equal(state.auth, null, "a previous session cannot log out the current operator");
+  assert.equal(JSON.parse(sessionStorage.getItem(seedAuthStorageKey)).accessToken, runtimeAuthState.session.accessToken);
+  assert.equal(received.length, 1);
+  assert(!JSON.stringify(received[0]).includes("previous"), "never include tokens in the event payload");
+  received.length = 0;
+  await requestOfficeApi("/todos", {
+    apiBaseUrl: "http://127.0.0.1:8787/api",
     authState: runtimeAuthState,
     fetchImpl: async () => createJsonResponse(401, { code: "AUTH_USER_DISABLED", message: "ignored server detail" }),
   });

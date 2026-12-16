@@ -90,6 +90,12 @@ export function resolveRawMaterialProductionTaskMatch(input = {}) {
     plannedQty: productionTask.plannedQty ?? productionTask.planned_qty ?? productionTask.qty,
   });
 
+  if (isBagBodyMaterial && orderRequirement.requiredWidthCm > 0 && !(materialWidthCm > 0)) {
+    throw Object.assign(new Error("本卷宽幅待核对，不能按任务领料。"), {
+      statusCode: 422, code: "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_REQUIRED",
+    });
+  }
+
   if (
     isBagBodyMaterial &&
     materialWidthCm > 0 &&

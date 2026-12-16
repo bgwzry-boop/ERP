@@ -276,21 +276,29 @@ export function useFormalDesktopWorkspace() {
     return result;
   }, [data.rawMaterialInbounds, lookupInbound, getDetailState, acceptRawMaterialInbound]);
 
-  const recognizeRawMaterialPages = useCallback(async ({ pages = [], documentDirectionHint = "supplier_delivery", supplierNameHint = "", onProgress } = {}) => {
+  const recognizeRawMaterialPages = useCallback(async ({
+    pages = [], documentDirectionHint = "supplier_delivery", supplierNameHint = "", onProgress,
+    ocrJobId, duplicateConfirmationToken, ocrStatusOnly,
+  } = {}) => {
     if (!pages.length) return { source: "ui_error", blocked: true, error: { message: "请先添加送货单照片或 PDF。" } };
     assertRawMaterialDeliveryNotePageCapacity(0, pages.length);
     if (documentDirectionHint === "supplier_return" && !String(supplierNameHint).trim()) {
       return { source: "ui_error", blocked: true, error: { message: "请先选择退货供应商。" } };
     }
+    const identity = getAuthWorkspaceIdentity(authStateRef.current);
     const result = await recognizeOfficeRawMaterialDeliveryNote({
       authState: authStateRef.current,
       operatorId,
       pages,
       documentDirectionHint,
-      supplierNameHint,
+      supplierNameHint: documentDirectionHint === "supplier_return" ? supplierNameHint : "",
+      ocrJobId,
+      duplicateConfirmationToken,
+      ocrStatusOnly,
       onProgress,
       useNewModel: false,
     }, readOptions);
+    if (identity !== getAuthWorkspaceIdentity(authStateRef.current)) return { source: "superseded", blocked: true };
     if (result.source === "api" && result.inbound?.id) {
       acceptRawMaterialInbound(result.inbound);
     }

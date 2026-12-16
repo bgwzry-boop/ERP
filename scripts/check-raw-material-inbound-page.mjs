@@ -63,6 +63,8 @@ const rawMaterialPageSource = [
   readFileSync(new URL("../src/features/raw-materials/RawMaterialInboundSupportingSections.jsx", import.meta.url), "utf8"),
   readFileSync(new URL("../src/features/raw-materials/rawMaterialInboundOcrDraft.js", import.meta.url), "utf8"),
   readFileSync(new URL("../src/features/raw-materials/RawMaterialSupplierStatementReview.jsx", import.meta.url), "utf8"),
+  readFileSync(new URL("../src/features/raw-materials/SupplierSettlementActions.jsx", import.meta.url), "utf8"),
+  readFileSync(new URL("../src/features/raw-materials/supplier-settlement-model.js", import.meta.url), "utf8"),
   readFileSync(new URL("../src/features/raw-materials/rawMaterialInboundWorkflow.js", import.meta.url), "utf8"),
 ].join("\n");
 const inboundDetailSource = readFileSync(new URL("../src/features/raw-materials/InboundDetail.jsx", import.meta.url), "utf8");
@@ -209,7 +211,8 @@ assert.deepEqual(reviewAction.payload.lineReviews[1], {
   excludedRollIndices: [1, 3],
   exclusionReason: "误识别",
 });
-assert.match(reviewAction.payload.note, /待补标/);
+assert.match(reviewAction.payload.note, /等待打印卷标/);
+assert.doesNotMatch(reviewAction.payload.note, /先保存为待补标/);
 const returnReviewAction = buildRawMaterialOcrReviewAction({
   selected: { ...reviewSelected, documentDirection: "supplier_return" },
   reviewFields: {},
@@ -230,7 +233,7 @@ assert.deepEqual(
 );
 const printCompletion = resolveRawMaterialOcrReviewCompletion({ isSupplierReturn: false, completedInbound: { status: "已复核待打印标签" } });
 assert.equal(printCompletion.stage, "print");
-assert.match(printCompletion.message.body, /不要把未贴标卷料当作可用库存/);
+assert.equal(printCompletion.message, null, "review does not automatically attempt a deferral");
 assert.equal(resolveRawMaterialAttachStage({ rolls: [{ labelStatus: "已打印待贴标" }] }), null);
 assert.equal(resolveRawMaterialAttachStage({ rolls: [{ labelStatus: "标签或实物不符/待确认" }] }), "receive-partial");
 assert.equal(resolveRawMaterialAttachStage({ rolls: [{ inventoryStatus: "可用" }] }), "receive-complete");
@@ -538,17 +541,20 @@ assertIncludes(officePageSource, "打印标签只是待贴标", "page should kee
 assertIncludes(rawMaterialListStateSource, "后端 API 已同步", "raw-material list state should expose API sync source");
 assertIncludes(officePageSource, "一卷一标", "page should expose one-label-per-roll rule");
 assertIncludes(officePageSource, "成本权限可见", "page should hide cost without permission");
-assertIncludes(officePageSource, "供应商月结对账只确认", "page should separate supplier matching from payment");
+assertIncludes(rawMaterialInboundPageSource, 'activeTab === "供应商对账"', "supplier settlement must be reachable outside the selected receipt");
+assertIncludes(rawMaterialInboundPageSource, "<SupplierStatementWorkspace", "mount the settlement workspace rather than a receipt filter");
+assertIncludes(rawMaterialPageSource, "<SupplierSettlementActionPanel", "the live workspace must mount the payment workflow");
+assertIncludes(rawMaterialPageSource, "下一步生成应付", "page should separate supplier matching from payment");
 assertIncludes(rawMaterialPageSource, "formatRawMaterialDeliveryNoteNo", "receipt facts retain the optional supplier number and mandatory ERP number formatter");
 assertIncludes(officePageSource, "外部/内部单号", "page should distinguish supplier and ERP numbers");
 assertIncludes(officePageSource, "precheckRawMaterialSupplierStatementWorkbook", "page should import supplier statement Excel precheck adapter");
 assertIncludes(officePageSource, "上传月结 Excel", "page should expose supplier statement Excel upload entry");
 assertIncludes(officePageSource, "支持白侯重1-重5", "page should explain supported supplier statement templates");
 assertIncludes(officePageSource, "保存复核草稿", "page should let operators save supplier statement precheck as review draft");
-assertIncludes(officePageSource, "月结复核草稿", "page should show persisted supplier statement review drafts");
+assertIncludes(officePageSource, "供应商月结单", "page should show persisted supplier statement review drafts");
 assertIncludes(officePageSource, "不会写库存、应付或付款", "page should keep supplier review drafts non-accounting");
 assertIncludes(officePageSource, "确认对账", "page should let operators confirm a reviewed consistent supplier statement");
-assertIncludes(officePageSource, "待财务付款确认", "page should keep supplier statement confirmation separate from payment");
+assertIncludes(officePageSource, "本步不会付款", "page should keep supplier statement confirmation separate from payment");
 assertIncludes(officePageSource, "生成应付", "page should expose finance-only supplier payable draft generation");
 assertIncludes(officePageSource, "待财务复核", "page should keep generated supplier payable drafts pending finance review");
 assertIncludes(officePageSource, "确认付款", "page should expose finance-only supplier payment confirmation");
@@ -556,7 +562,7 @@ assertIncludes(officePageSource, "已确认付款", "page should display supplie
 assertIncludes(rawMaterialPageSource, "确认已实际向", "supplier payment should require an explicit actual-payment confirmation");
 assertIncludes(rawMaterialPageSource, "付款金额：", "supplier payment confirmation should show the payable amount");
 assertIncludes(rawMaterialPageSource, "不会影响原材料库存", "supplier payment confirmation should keep its inventory boundary explicit");
-assertIncludes(rawMaterialPageSource, "Number(review.supplierPayableDraft.payableAmount) > 0", "supplier payment should require a positive payable amount before enabling confirmation");
+assertIncludes(rawMaterialPageSource, "totals.payable > 0", "supplier payment should require a positive payable amount before enabling confirmation");
 assertIncludes(officePageSource, "机边领料 / 消耗", "page should show raw-material machine-side issue records");
 assertExcludes(officePageSource, "全部机边领料", "page must not allow one action to issue every available roll");
 assertIncludes(officePageSource, "本单已贴齐/一键入库", "page should expose one-click inbound after labels are printed");
@@ -659,6 +665,7 @@ for (const selector of [
   assert.equal(rawMaterialBaseStyleSource.includes(selector), false, `raw-material base styles should not retain ${selector}`);
 }
 
+await import("./check-mobile-label-printers.mjs");
 console.log("raw-material inbound page check passed");
 
 function assertIncludes(source, expected, message) {

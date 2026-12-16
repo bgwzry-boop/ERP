@@ -69,12 +69,12 @@ export function OfficeWorkbenchShell({ runtime }) {
       <div className="workspace">
         {roleFocusedShellPage ? (
           <MobileRoleShellHeader
-            canViewOwnAttendance={permissionContext.actionPermissions?.includes("attendance.self.read") === true}
+            canViewOwnAttendance={!firstReleaseMode && permissionContext.actionPermissions?.includes("attendance.self.read") === true}
             currentUser={currentUser}
             currentUserId={currentUserId}
             demoMode={!formalLoginRequired && !signedPreviewMode}
             fixedPreviewMode={signedPreviewMode}
-            fieldPreviewAvailable={fieldPreviewAccess?.enabled === true}
+            fieldPreviewAvailable={!firstReleaseMode && fieldPreviewAccess?.enabled === true}
             logoutLoading={runtimeLoginLoading}
             onLogout={logoutRuntimeUserSession}
             onNavigate={setActivePage}

@@ -1,4 +1,5 @@
-import { deliveryPeriodEvidence } from "./customerStatementPeriod.mjs";
+import { orderBillId, orderBillIdPattern, orderBillScope } from "./orderStatementScope.mjs";
+import { customerCycle, deliveryPeriodEvidence } from "./customerStatementPeriod.mjs";
 import { cancellationReservations } from "./fulfillmentReservationRelease.mjs";
 import { captureWarehouseInstruction, mayReportDeductedPaperMismatchBeforeHandoff, resolveWarehouseInstructionQuantity } from "./warehouseInstructionQuantityService.mjs";
 import { netDeductedFulfillmentQuantity, netDeductedStockByItem } from "../fulfillmentNoteCorrectionTransaction.mjs";
@@ -2033,6 +2034,23 @@ function statementContainsDeliveryDate(statement, date) {
     normalizeDateInput(start) === start && normalizeDateInput(end) === end && start <= date && date <= end;
 }
 
+function openStatementForDate(statements, customerId, completedDate, requireOpenPeriod) {
+  const matching = statements.filter(statement =>
+    statement.customerId === customerId && statementContainsDeliveryDate(statement, completedDate));
+  if (matching.some(statement => orderBillIdPattern.test(statement.id))) {
+    throw Object.assign(new Error("当天已有每单结清账单，客户结算周期已变更。请先核对账单归属，再确认交付。"),
+      { code: "FULFILLMENT_BILLING_CYCLE_CONFLICT", statusCode: 409 });
+  }
+  const eligibleStatements = matching.filter(statement =>
+    statement.sent !== true && !statement.lastSentAt &&
+    ["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim()));
+  if (requireOpenPeriod && eligibleStatements.length !== matching.length) {
+    throw Object.assign(new Error("实际拉走日期所在账期已发送或关闭，请财务核实后走补记流程，本次未改账。"), { code: "FULFILLMENT_BILLING_PERIOD_CLOSED", statusCode: 409 });
+  }
+  if (eligibleStatements.length > 1) throw Object.assign(new Error("该客户有多个重叠的待入账账期，请先核对账单归属，本次未自动入账。"), {code:"FULFILLMENT_STATEMENT_PERIOD_AMBIGUOUS",statusCode:409});
+  return eligibleStatements[0];
+}
+
 function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine, actualQty, operatorId, completedAt, recordedAt = completedAt, requireOpenPeriod = false }) {
   if (!orderLine || !fulfillment) return null;
   const orderLineId = String(orderLine.id ?? orderLine.orderLineId ?? fulfillment.lineId ?? fulfillment.orderLineId ?? "").trim();
@@ -2054,18 +2072,9 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
 
   const completedDate = normalizeDateInput(completedAt);
   if (!completedDate) throw Object.assign(new Error("交付日期无效，不能自动归入今天的账期。"), {code:"FULFILLMENT_BILLING_DATE_INVALID",statusCode:409});
-  if (requireOpenPeriod && statements.some(statement => statement.customerId === customerId && statementContainsDeliveryDate(statement, completedDate)
-    && (statement.sent === true || statement.lastSentAt || !["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim())))) {
-    throw Object.assign(new Error("实际拉走日期所在账期已发送或关闭，请财务核实后走补记流程，本次未改账。"), { code: "FULFILLMENT_BILLING_PERIOD_CLOSED", statusCode: 409 });
-  }
-  const eligibleStatements = statements.filter((statement) =>
-    statement.customerId === customerId &&
-    statementContainsDeliveryDate(statement, completedDate) &&
-    statement.sent !== true && !statement.lastSentAt &&
-    ["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim()),
-  );
-  if (eligibleStatements.length > 1) throw Object.assign(new Error("该客户有多个重叠的待入账账期，请先核对账单归属，本次未自动入账。"), {code:"FULFILLMENT_STATEMENT_PERIOD_AMBIGUOUS",statusCode:409});
-  const eligibleStatement = eligibleStatements[0];
+  const scope = customerCycle(workspace, customerId) === "每单结清" ? orderBillScope(workspace, customerId, orderLine) : null;
+  const eligibleStatement = scope ? scope.existing
+    : openStatementForDate(statements, customerId, completedDate, requireOpenPeriod);
 
   const billing = resolveFulfillmentBillingQuantity({ workspace, fulfillment, actualQty });
   const billingSnapshot = captureFulfillmentBillingSnapshot(workspace, orderLineId);
@@ -2073,13 +2082,15 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
   if (!price && workspace.fulfillmentActionTransactionRepository?.kind === "postgres") throw Object.assign(new Error("缺少正式订单价格快照，不能生成交付入账。"), { code: "FULFILLMENT_PRICE_SNAPSHOT_REQUIRED", statusCode: 409 });
   const allocation = allocateFulfillmentAmount({ totalAmount: price?.finalAmount ?? orderLine.amount ?? orderLine.finalAmount, totalChargeableQty: price?.chargeableQty ?? orderLine.qty ?? orderLine.originalQty, chargeableQty: billing.chargeableQty, priorLines: historicalLinks });
   const amount = allocation.amount;
-  const statementId = eligibleStatement?.id ?? createStatementCandidateId(statements, customerId, completedDate);
-  const periodEvidence = deliveryPeriodEvidence(workspace, customerId, completedDate, eligibleStatement);
+  const statementId = eligibleStatement?.id ?? createStatementCandidateId(statements, customerId, completedDate, scope?.orderId);
+  const periodEvidence = deliveryPeriodEvidence(workspace, customerId, completedDate, eligibleStatement, scope?.orderId);
   const receivable = roundMoney(Number(eligibleStatement?.receivable ?? 0) + amount);
   const variance = Math.max(0, roundMoney(receivable - Number(eligibleStatement?.received ?? 0)));
   const statement = eligibleStatement
     ? {
         ...eligibleStatement,
+        ...(scope ? { periodStart: periodEvidence.start, periodEnd: periodEvidence.end,
+          period: `${periodEvidence.start} 至 ${periodEvidence.end}` } : {}),
         receivable, variance, receivableAmount: receivable, varianceAmount: variance,
         lineIds: [...new Set([...(eligibleStatement.lineIds ?? []), orderLineId])],
         revision: Math.max(1, Number(eligibleStatement.revision ?? 1) || 1) + 1,
@@ -2116,8 +2127,10 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
   };
 }
 
-function createStatementCandidateId(statements, customerId, completedDate) {
+function createStatementCandidateId(statements, customerId, completedDate, orderId) {
   const datePart = completedDate.replaceAll("-", "");
+  // Two orders confirmed from the same snapshot must not share a sequence number.
+  if (orderId) return orderBillId(datePart, customerId, orderId);
   const sequence = String(statements.length + 1).padStart(3, "0");
   return `ST-${datePart}-${customerId}-${sequence}`;
 }

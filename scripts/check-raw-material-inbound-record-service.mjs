@@ -32,6 +32,11 @@ assert.throws(
   }),
   (error) => error.code === "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_MISMATCH",
 );
+assert.throws(() => resolveRawMaterialProductionTaskMatch({
+  workspace: { ...workspace, orderLines: [{ ...workspace.orderLines[0], size: "30*38*8" }] },
+  inbound: { materialType: "无纺布", factoryColor: "白色", widthCm: 0 },
+  productionTaskId: "TASK-1",
+}), { code: "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_REQUIRED" });
 const fiveCentimeterHandleMatch = resolveRawMaterialProductionTaskMatch({
   workspace,
   inbound: { materialType: "无纺布", productName: "无纺布卷料", factoryColor: "白色", widthCm: 5 },

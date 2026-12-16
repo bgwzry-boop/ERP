@@ -19,10 +19,20 @@ const storage = createMemoryStorage();
 const apiBaseUrl = "http://127.0.0.1:8787/api";
 
 assert(isOfficeApiServerRequired({ runtimeMode: "production", serverRequired: false }) === true, "production mode must not allow callers to disable the server requirement");
-assert(
-  isOfficeApiServerRequired({ runtimeMode: "production", serverRequired: true, stagingAuthBypass: true }) === false,
-  "the explicit staging preview flag must bypass only the frontend login boundary",
-);
+for (const runtimeMode of ["production", " STRICT ", "server_required"]) {
+  const strictOptions = { runtimeMode, serverRequired: false, stagingAuthBypass: true };
+  assert(isOfficeApiServerRequired(strictOptions), "formal settings must win over preview flags");
+  assert(!createInitialAuthState(strictOptions).authenticated, "formal mode cannot create a local session");
+  const previewStorage = createMemoryStorage();
+  previewStorage.setItem(seedAuthStorageKey, JSON.stringify({ sessionType: "seed", accessToken: "preview" }));
+  let called = false;
+  const restored = await initializeSeedAuth({
+    ...strictOptions, storage: previewStorage, fetchImpl: async () => { called = true; },
+  });
+  assert(!called && !restored.authenticated && restored.reason === "formal_session_required",
+    "a preview credential must never be sent or restored on the formal entry");
+}
+assert(isOfficeApiServerRequired({ serverRequired: true, stagingAuthBypass: true }), "the explicit server requirement must win");
 assert(
   isOfficeSharedDataServerRequired({ runtimeMode: "production", stagingAuthBypass: true }) === true,
   "staging login bypass must not allow shared business data to fall back to browser-local state",
@@ -31,7 +41,7 @@ assert(
   isOfficeSharedDataServerRequired({ runtimeMode: "test", serverRequired: false }) === false,
   "an explicit local test runtime may retain local prototype data",
 );
-const stagingPreviewInitialState = createInitialAuthState({ runtimeMode: "production", stagingAuthBypass: true });
+const stagingPreviewInitialState = createInitialAuthState({ runtimeMode: "test", stagingAuthBypass: true });
 assert(stagingPreviewInitialState.source === "local_seed", "staging preview must use a local non-authoritative identity");
 assert(stagingPreviewInitialState.session === null, "staging preview must not fabricate an authenticated server session");
 const fullFeatureStagingPreview = createInitialAuthState({
@@ -291,6 +301,17 @@ assert(readStoredSeedSession(malformedRuntimeLoginStorage)?.accessToken === "pre
 
 productionStorage.setItem(seedAuthStorageKey, JSON.stringify(runtimeLogin.session));
 const runtimeLogoutCalls = [];
+const secondLoginStorage = createMemoryStorage();
+secondLoginStorage.setItem(seedAuthStorageKey, JSON.stringify(runtimeLogin.session));
+const lateLogout = await logoutRuntimeUser({
+  apiBaseUrl, authState: runtimeLogin, storage: secondLoginStorage,
+  fetchImpl: async () => {
+    secondLoginStorage.setItem(seedAuthStorageKey, JSON.stringify({ ...runtimeLogin.session, accessToken: "new-login" }));
+    return createJsonResponse(200, { loggedOut: true, tokenRevoked: true });
+  },
+});
+assert(lateLogout.stale && !lateLogout.localSessionCleared, "a stale logout must not report clearing a new session");
+assert(readStoredSeedSession(secondLoginStorage).accessToken === "new-login", "late logout must preserve new login");
 const runtimeLogout = await logoutRuntimeUser({
   apiBaseUrl,
   authState: runtimeLogin,

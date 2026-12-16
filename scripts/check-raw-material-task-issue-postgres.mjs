@@ -13,7 +13,7 @@ try {
   const query = async (sql, values = []) => (await pool.query(sql, values)).rows;
   const postgres = createPostgresPoolClient({ pool });
   const validCases = [["BOUND", "PRINT-02", "SCH-BOUND"], ["POOL", "", "SCH-POOL"], ["STALE", "PRINT-02", "SCH-STALE"]];
-  const cases = [...validCases, ["DRAFT", "PRINT-02", ""]];
+  const cases = [...validCases, ["DRAFT", "PRINT-02", ""], ["MISSING", "PRINT-02", "SCH-MISSING"]];
   const workspace = { rawMaterialInbounds: [], orderLines: [], productionTasks: [], rawMaterialUntaskedIssueAllowed: false };
   await query(`INSERT INTO machines (id,biz_no,name,machine_type,workshop,status,enabled)
     VALUES ('PRINT-02','PRINT-02','2号丝印机','screen_printing','丝印车间','active',true) ON CONFLICT DO NOTHING`);
@@ -21,8 +21,9 @@ try {
     const line = { id: `OL-PICK-${id}`, lineStatus: "丝印已排产", size: "30*37*10", bagColor: "红色", qty: 1000 };
     const task = { id: `PT-PICK-${id}`, orderLineId: line.id, machineId, publishedScheduleId, taskType: "丝印", taskStatus: "丝印已排产", plannedQty: 1000 };
     const inbound = { id: `RMI-PICK-${id}`, revision: 1, supplierName: "隔离供应商", materialType: "无纺布", factoryColor: "红色",
-      status: "已贴标/可用库存", rollCount: 1, totalWeightKg: 40, unit: "kg",
-      rolls: [{ id: `ROLL-PICK-${id}`, factoryColor: "红色", weightKg: 40, inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }] };
+      status: "已贴标/可用库存", rollCount: 1, totalWeightKg: 40, unit: "kg", widthCm: 90,
+      rolls: [{ id: `ROLL-PICK-${id}`, factoryColor: "红色", materialType: "无纺布", weightKg: 40,
+        ocrLineId: "L2", widthCm: id === "MISSING" ? 0 : 90, inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }] };
     await query(`INSERT INTO order_lines (id,biz_no,order_id,customer_id,product_name,order_type,size,bag_color,handle_type,style,original_qty,fulfillment_method,line_status)
       VALUES ($1,$1,'ORD-0629-001','C001','印刷袋','定制印刷',$2,$3,'普通提','空白袋',1000,'自提',$4)`, [line.id,line.size,line.bagColor,line.lineStatus]);
     await query(`INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,published_schedule_id)
@@ -37,7 +38,7 @@ try {
     ...task, productionTaskId: task.id, machineId: task.machineId || "PRINT-01", assignedMachineId: task.machineId,
   })) });
   assert.deepEqual(tasks.map(task => [task.productionTaskId,task.target]), [
-    ["PT-PICK-BOUND","2号丝印机"], ["PT-PICK-POOL","丝印车间"], ["PT-PICK-STALE","2号丝印机"],
+    ["PT-PICK-BOUND","2号丝印机"], ["PT-PICK-POOL","丝印车间"], ["PT-PICK-STALE","2号丝印机"], ["PT-PICK-MISSING","2号丝印机"],
   ]);
   const issue = (id, machineId, key, client = postgres) => {
     const repository = createPostgresRawMaterialInboundRepository({ postgresClient: client });
@@ -54,6 +55,11 @@ try {
   assert.equal(unpublished.code, "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT");
   assert.equal((await load("DRAFT")).revision,1);
 
+  // A second OCR line with no measured width cannot inherit the first line’s 90cm.
+  const unmeasured = await load("MISSING");
+  const rejected = await issue("MISSING", "2号丝印机", "raw-pick-unknown-width");
+  assert.equal(rejected.code, "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_REQUIRED");
+  assert.deepEqual(await load("MISSING"), unmeasured, "缺幅宽不得转机边或产生领料流水");
   const originalStock = await load("STALE");
   // Hold the office's cancellation uncommitted until the real issue transaction
   // reaches its line lock. It has already made the decision from the active snapshot.

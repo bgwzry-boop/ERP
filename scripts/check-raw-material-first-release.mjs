@@ -18,6 +18,13 @@ assert.doesNotThrow(() => assertRawMaterialFirstReleaseBuildEnv({
   VITE_ERP_RUNTIME_MODE: "production",
   VITE_RAW_MATERIAL_FIRST_RELEASE: "true",
 }));
+assert.throws(
+  () => assertRawMaterialFirstReleaseBuildEnv({
+    VITE_ERP_RUNTIME_MODE: "production", VITE_RAW_MATERIAL_FIRST_RELEASE: "true",
+    VITE_ERP_STAGING_AUTH_BYPASS: " TRUE ",
+  }),
+  (error) => error?.code === "VITE_PREVIEW_AUTH_FORBIDDEN",
+);
 for (const firstReleaseValue of [undefined, "", "false", "0"]) {
   assert.throws(
     () => assertRawMaterialFirstReleaseBuildEnv({

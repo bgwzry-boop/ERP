@@ -43,6 +43,28 @@ assert.equal(validResult.stagedRows.length, 5);
 assert(validResult.stagedRows.some((sheet) => sheet.sheetKey === "customers" && sheet.rows[0].values["客户名称"] === "张三服饰"));
 assert(validResult.stagedRows.some((sheet) => sheet.sheetKey === "inventory_items" && sheet.rows[0].values["在库数量"] === "2480"));
 
+const customerSpec = getMasterDataImportWorksheetSpecs().find(spec => spec.key === "customers");
+const customerValues = { 客户名称: "周期测试", 联系人姓名: "测试", 手机号: "13900000001" };
+for (const cycle of ["周结", "每7天结一次", "0天一结"]) {
+  const row = { ...customerValues, 结算周期: cycle };
+  const result = await precheckMasterDataImportWorkbook({
+    bytes: buildXlsxWorkbookFromWorksheets({
+      title: "校验结算周期", creator: "test", createdAt: generatedAt,
+      worksheets: [{
+        name: customerSpec.worksheetName, columns: customerSpec.columns.map(() => 120),
+        rows: [
+          customerSpec.columns.map(name => cell(name)),
+          customerSpec.columns.map(name => cell(customerSpec.requiredFields.includes(name) ? "必填" : "可选")),
+          customerSpec.columns.map(name => cell(row[name] ?? "")),
+        ],
+      }],
+    }),
+    fileName: "customer-cycles.xlsx", checkedAt: generatedAt,
+  });
+  assert.equal(result.issues.some(issue => issue.message.includes("结算周期请填")), cycle === "0天一结");
+  if (cycle === "0天一结") assert.equal(result.summary.importAllowed, false);
+}
+
 const emptyGeneratedResult = await precheckMasterDataImportWorkbook({
   bytes: buildMasterDataImportTemplateWorkbook({ templateKey: "all", generatedAt, generatedBy: "office-admin" }),
   fileName: "empty-system-template.xlsx",

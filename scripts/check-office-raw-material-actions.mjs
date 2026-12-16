@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { applySupplierPaymentConfirmation, applySupplierStatementPeriod } from "../server/rawMaterialSupplierStatementReviewRepository.mjs";
 import { createOfficeRawMaterialActions } from "../src/app/createOfficeRawMaterialActions.js";
 import { createRawMaterialInboundAutoRefresh } from "../src/app/useRawMaterialInboundAutoRefresh.js";
 import {
@@ -287,30 +288,39 @@ const supplierActionCases = [
   ["confirmRawMaterialSupplierStatementReviewDraft", "confirmOfficeRawMaterialSupplierStatementReview", "复核送货单"],
   ["confirmRawMaterialSupplierStatement", "confirmOfficeRawMaterialSupplierStatement", "复核送货单"],
   ["generateRawMaterialSupplierPayableDraft", "generateOfficeRawMaterialSupplierPayableDraft", "生成应付"],
-  ["confirmRawMaterialSupplierPayment", "confirmOfficeRawMaterialSupplierPayment", "确认付款"],
+  ["setRawMaterialSupplierStatementPeriod", "setOfficeRawMaterialSupplierStatementPeriod", "复核送货单"],
 ];
 
+const payableReview = {
+  reviewId: "RMSR-1", supplierName: "测试供应商", status: "已生成应付/待付款确认", reviewStatus: "statement_confirmed",
+  statementConfirmationId: "ST-1", supplierPayableId: "RMP-1", supplierPayableDraft: { supplierPayableId: "RMP-1", payableAmount: 100 },
+};
+const periodInput = { periodStart: "2026-10-01", periodEnd: "2026-10-31", expectedRevision: 1 };
 for (const [actionName, apiName, guardAction] of supplierActionCases) {
   let callCount = 0;
   const review = {
-    reviewId: "RMSR-1",
-    status: "已确认",
-    supplierPayableId: "RMP-1",
-    supplierPayableDraft: { payableAmount: 100 },
-    supplierPaymentConfirmationId: "RMPAY-1",
-    paymentStatus: "已确认付款",
-    supplierPaymentRecord: { paidAmount: 100, supplierPaymentConfirmationId: "RMPAY-1", sourceReviewId: "RMSR-1", supplierPayableId: "RMP-1" },
-  };
+    confirmRawMaterialSupplierStatementReviewDraft: { reviewId: "RMSR-1", status: "已人工复核/一致", reviewStatus: "reviewed" },
+    confirmRawMaterialSupplierStatement: { reviewId: "RMSR-1", reviewStatus: "statement_confirmed", statementConfirmationId: "ST-1" },
+    generateRawMaterialSupplierPayableDraft: payableReview,
+    setRawMaterialSupplierStatementPeriod: applySupplierStatementPeriod({
+      workspace: { rawMaterialSupplierStatementReviews: [{ reviewId: "RMSR-1", reviewStatus: "draft", revision: 1 }], rawMaterialInbounds: [] },
+      reviewId: "RMSR-1", ...periodInput,
+    }).review,
+  }[actionName];
   const harness = createHarness({
     allowLocalFallback: false,
     api: {
-      [apiName]: async () => {
+      [apiName]: async (input) => {
         callCount += 1;
+        assert.equal(input.idempotencyKey, "statement-action-key");
+        if (actionName === "setRawMaterialSupplierStatementPeriod") {
+          for (const [field, value] of Object.entries(periodInput)) assert.equal(input[field], value);
+        }
         return { source: "api", blocked: false, review, operationLogId: "LOG-1" };
       },
     },
   });
-  const result = await harness.actions[actionName]("RMSR-1", {});
+  const result = await harness.actions[actionName]("RMSR-1", { ...periodInput, decision: "一致", idempotencyKey: "statement-action-key" });
   assert.equal(callCount, 1, `${actionName} must call ${apiName}`);
   assert.equal(result, review);
   assert.equal(harness.supplierReviews[0], review);
@@ -318,13 +328,58 @@ for (const [actionName, apiName, guardAction] of supplierActionCases) {
 }
 
 {
-  const review = { reviewId: "RMSR-2", status: "待复核" };
+  let stored = payableReview;
+  let called = 0;
+  const payments = [];
+  const harness = createHarness({ allowLocalFallback: false, api: {
+    confirmOfficeRawMaterialSupplierPayment: async (input) => {
+      called += 1;
+      assert.equal(input.idempotencyKey, `payment-${called}`);
+      const result = applySupplierPaymentConfirmation({
+        ...input, supplierPaymentConfirmationId: `PAY-${called}`,
+        workspace: { rawMaterialSupplierStatementReviews: [stored] },
+      });
+      assert.ok(result.operationLogId);
+      stored = result.review;
+      payments.push(result);
+      return { ...result, source: "api" };
+    },
+  } });
+  const send = (options) => harness.actions.confirmRawMaterialSupplierPayment("RMSR-1", {
+    paymentMethod: "银行转账", returnReceipt: true, ...options,
+  });
+  const first = await send({ paidAmount: 99.5, paymentReferenceNo: "BANK-1", idempotencyKey: "payment-1" });
+  assert.equal(first.review.paymentStatus, "部分付款");
+  assert.equal(first.review.supplierPayableRemaining, 0.5);
+  assert.deepEqual(harness.calls[0], ["guard", "rawMaterial", "确认付款"]);
+  const final = await send({ paidAmount: 0, roundingAmount: 0.5, idempotencyKey: "payment-2" });
+  assert.equal(final.review.paymentStatus, "已确认付款");
+  assert.equal(final.review.supplierPaymentRecords.length, 2);
+  assert.equal(final.review.supplierPaidTotal, 99.5);
+  assert.equal(final.review.supplierRoundingTotal, 0.5);
+  assert.equal(final.review.supplierPayableDraft.payableAmount, 100);
+  for (const bad of [{ operationLogId: "" }, { review: { ...first.review, paymentStatus: "已确认付款" } },
+    { review: { ...first.review, supplierPaymentRecord: { ...first.review.supplierPaymentRecord, paymentReferenceNo: "OTHER" } } }]) {
+    const broken = createHarness({ api: { confirmOfficeRawMaterialSupplierPayment: async () => ({ source: "api", ...payments[0], ...bad }) } });
+    assert.equal(await broken.actions.confirmRawMaterialSupplierPayment("RMSR-1", {
+      paidAmount: 99.5, paymentMethod: "银行转账", paymentReferenceNo: "BANK-1", returnReceipt: true,
+    }), null);
+    assert.equal(broken.supplierReviews[0].status, "待复核");
+  }
+  const denied = createHarness({ guard: false });
+  assert.equal(await denied.actions.confirmRawMaterialSupplierPayment("RMSR-1", {}), null);
+  assert.equal(await denied.actions.setRawMaterialSupplierStatementPeriod("RMSR-1", periodInput), null);
+}
+
+{
+  const review = { reviewId: "RMSR-2", status: "待复核", reviewStatus: "draft" };
   const harness = createHarness({
     allowLocalFallback: false,
     api: {
       createOfficeRawMaterialSupplierStatementReviewDraft: async (input) => ({
         source: "api",
         blocked: false,
+        operationLogId: "LOG-CREATE",
         review: { ...review, sourceFileName: input.fileName },
       }),
     },

@@ -4744,6 +4744,15 @@ paths:
         P0 先保存设备、纸张、DPI、驱动模式和默认单据类型，后续再接真实驱动。
       operationId: listPrintDevices
       parameters:
+        - name: usage
+          in: query
+          description: >
+            raw_material_label 仅供有 print.read 和 raw_material.label.print 权限的账号选择卷标机。
+            返回启用的 76×130 毫米实体标签机及最新验收结果，每页最多 50 台。
+            设备配置变更后须重新验收。查询不返回连接地址、驱动参数、验收原始记录。
+          schema:
+            type: string
+            enum: [raw_material_label]
         - name: documentType
           in: query
           schema:
@@ -17816,6 +17825,9 @@ components:
         sourceNormalizedForOcr:
           type: boolean
           description: true 表示 contentDataUrl 是从原图自动生成的 OCR 识别副本。
+        pdfAttachmentId:
+          type: string
+          description: 每个 PDF 转图片页面另附同一拍单内上传的原始 PDF 附件编号，整份留档，不另计入识别页数。
         pdfPageNumber:
           type: integer
           minimum: 1
@@ -18427,6 +18439,33 @@ components:
           type: string
         sourceAttachmentId:
           type: string
+        sourcePdfDocuments:
+          type: array
+          description: 原 PDF 留档及保留页与原件页码的对应关系。历史记录和纯图片单据可无此项。
+          items:
+            type: object
+            properties:
+              attachmentId:
+                type: string
+              fileName:
+                type: string
+              fileSize:
+                type: integer
+              contentDigest:
+                type: string
+              pageCount:
+                type: integer
+              pages:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    sourcePageIndex:
+                      type: integer
+                      minimum: 0
+                    pdfPageNumber:
+                      type: integer
+                      minimum: 1
         sourceFileName:
           type: string
         sourceMimeType:
@@ -24515,6 +24554,33 @@ components:
               type: string
               format: date-time
 
+    RawMaterialLabelPrinter:
+      type: object
+      additionalProperties: false
+      required: [printDeviceId, name, deviceType, status, paperWidthMm, paperHeightMm, latestFieldTestRecord]
+      properties:
+        printDeviceId: { type: string }
+        name: { type: string }
+        deviceType: { const: label_printer }
+        status: { const: active }
+        paperWidthMm: { const: 76 }
+        paperHeightMm: { const: 130 }
+        latestFieldTestRecord:
+          description: 只有验收通过的设备才可被选择。空值代表尚未通过当前配置的验收。
+          type: [object, "null"]
+          required: [printDeviceId, summary]
+          properties:
+            printDeviceId: { type: string }
+            summary:
+              type: object
+              required: [acceptance]
+              properties:
+                acceptance:
+                  type: object
+                  required: [ready]
+                  properties:
+                    ready: { const: true }
+
     PrintDeviceListResponse:
       type: object
       required: [items, total, page, pageSize]
@@ -24522,7 +24588,9 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/PrintDeviceSummary"
+            oneOf:
+              - $ref: "#/components/schemas/PrintDeviceSummary"
+              - $ref: "#/components/schemas/RawMaterialLabelPrinter"
         total:
           type: integer
         page:

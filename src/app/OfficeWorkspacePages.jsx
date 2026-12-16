@@ -39,6 +39,7 @@ export function OfficeWorkspacePages({ renderedPage, runtime, signedPreviewMode 
     changePrinterDeviceQaCheck,
     changePrinterDeviceQaEvidenceField,
     changePrinterDeviceQaField,
+    setRawMaterialSupplierStatementPeriod,
     confirmRawMaterialSupplierPayment,
     confirmRawMaterialSupplierStatement,
     confirmRawMaterialSupplierStatementReviewDraft,
@@ -152,7 +153,8 @@ export function OfficeWorkspacePages({ renderedPage, runtime, signedPreviewMode 
   return (
     <>
           {renderedPage === "roleBoundary" && (
-            <DataState title="当前岗位没有 ERP 操作菜单" detail={roleBoundaryDescription} />
+            <DataState title={firstReleaseMode ? "当前岗位暂未开放" : "当前岗位没有 ERP 操作菜单"}
+              detail={firstReleaseMode ? "首批开放原料收货、退货和供应商对账。车间领料将在排产启用后开放。" : roleBoundaryDescription} />
           )}
           {renderedPage === "desktopRequiredMobile" && (
             <Suspense fallback={<DataState title="岗位终端说明加载中" />}>
@@ -311,8 +313,10 @@ export function OfficeWorkspacePages({ renderedPage, runtime, signedPreviewMode 
 },
               actions: {
   onAction: updateRawMaterialInbound,
+  onStockChanged: runtime.refreshRawMaterialInbounds,
   onDeliveryNoteRecognize: recognizeRawMaterialDeliveryNote,
   onPayableDraftGenerate: generateRawMaterialSupplierPayableDraft,
+  onStatementPeriodSave: setRawMaterialSupplierStatementPeriod,
   onPaymentConfirm: confirmRawMaterialSupplierPayment,
   onStatementConfirm: confirmRawMaterialSupplierStatement,
   onStatementReviewConfirm: confirmRawMaterialSupplierStatementReviewDraft,
@@ -400,7 +404,11 @@ export function OfficeWorkspacePages({ renderedPage, runtime, signedPreviewMode 
           )}
 
 
-          {renderedPage === "rawMaterialScanner" && (
+          {firstReleaseMode && renderedPage === "supplierReturn" && (
+            <PageLoader component={RawMaterialRoute} fallback="原料退厂加载中" view="supplierReturn"
+              state={{ authState }} actions={{ onStockChanged: runtime.refreshRawMaterialInbounds }} />
+          )}
+          {!firstReleaseMode && renderedPage === "rawMaterialScanner" && (
             <PageLoader component={RawMaterialRoute} fallback="原材料扫码加载中" view="scanner"
               state={{ authState, helpers: pageHelpers, inbounds: rawMaterialInbounds, productionState: productionPacking }}
               actions={{ onAction: updateRawMaterialInbound, onStockChanged: runtime.refreshRawMaterialInbounds }}

@@ -63,6 +63,15 @@ assert(payload.targetRecords.employees.some((record) => record.defaultMachineId 
 assert.equal(resolveImportedMasterDataMachineId({ machineName: "1号机", workshop: "1号车间" }), "BAG-01");
 assert.equal(resolveImportedMasterDataMachineId({ machineName: "9号制袋机", workshop: "3号车间" }), "BAG-09");
 
+const cycleImport = buildMasterDataImportExecutionPayload({ stagedRows: [{
+  sheetKey: "customers", worksheetName: "客户档案",
+  rows: ["每7天结一次", "周结", "0天一结", ""].map((cycle, index) => ({
+    rowNumber: index + 3, values: { 客户名称: `测试客户${index}`, 结算周期: cycle },
+  })),
+}] });
+assert.deepEqual(cycleImport.targetRecords.customers.map(row => row.settlementCycle), ["7天一结", "7天一结", "未设置"]);
+assert.equal(cycleImport.failedRows.length, 1);
+
 function machinePayload(rows, configuredMachines) {
   return buildMasterDataImportExecutionPayload({
     planId: "MDP-MACHINE-IDENTITY",

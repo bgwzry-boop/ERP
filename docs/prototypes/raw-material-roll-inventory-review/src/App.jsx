@@ -57,7 +57,7 @@ import { GlobalSearch } from "./GlobalSearch.jsx";
 // 那个弹窗出现在浏览器最上面、很容易看漏；挂上后改为屏幕正中间、背景变暗的确认框。
 import { ConfirmDialogHost } from "../../../../src/shared/ui/ConfirmDialogHost.jsx";
 import { SignedPreviewSessionNotice } from "../../../../src/app/SignedPreviewSessionNotice.jsx";
-import { confirmInApp } from "../../../../src/shared/ui/confirmDialog.js";
+import { getAuthWorkspaceIdentity } from "../../../../src/app/useSignedPreviewSessionRenewal.js";
 
 function buildInventoryRolls(inbounds = []) {
   return inbounds.flatMap((inbound) => (inbound.rolls || []).map((roll) => {
@@ -539,16 +539,12 @@ export function App({ permissionContext = defaultPermissionContext }) {
     setReceiveError("");
     try {
       const result = await formal.actions.recognizeRawMaterialPages(request);
-      if (result.source !== "api" || !result.inbound?.id) {
-        setReceiveError(result.error?.message || "正式 OCR 接口没有生成草稿。");
-        return;
-      }
+      if (result.source !== "api" || !result.inbound?.id) return result;
       formal.actions.setReceiptQuery({ keyword: "", receiptStage: receivingReceiptTab(result.inbound) || "全部" });
       setReceiptFocusId(result.inbound.id);
       setReceiveOpen(false);
       navigate("material-receiving");
-    } catch (error) {
-      setReceiveError(error?.message || "送货单文件读取失败。");
+      return result;
     } finally {
       receiveBusyRef.current = false;
       setReceiveBusy(false);
@@ -582,7 +578,7 @@ export function App({ permissionContext = defaultPermissionContext }) {
       </>}
       </WorkspaceErrorBoundary>
     </main>
-    {receiveOpen ? <RawMaterialReceiveDialog busy={receiveBusy} error={receiveError} inbounds={formal.data.rawMaterialInbounds} onClose={() => { if (!receiveBusyRef.current) setReceiveOpen(false); }} onRecognize={recognizeReceiptPages} /> : null}
+    {receiveOpen ? <RawMaterialReceiveDialog key={getAuthWorkspaceIdentity(formal.authState)} busy={receiveBusy} error={receiveError} inbounds={formal.data.rawMaterialInbounds} onClose={() => { if (!receiveBusyRef.current) setReceiveOpen(false); }} onRecognize={recognizeReceiptPages} /> : null}
     {sourceRoll ? <SourceDialog onClose={() => setSourceRoll(null)} roll={sourceRoll} /> : null}
     {stockOperation ? <RawMaterialStockOperationsDialog key={`${stockOperation.source}:${stockOperation.id}`} formal={formal} inboundId={stockOperation.source} rollId={stockOperation.id} onClose={() => setStockOperation(null)} /> : null}
     {colorMappingOpen ? <RawMaterialSupplierColorMappingDialog

@@ -3,6 +3,7 @@ import { createLazyApiClient } from "./createLazyApiClient.js";
 const lazyApiCall = createLazyApiClient(() => import("./officeRawMaterialApiClient.js"));
 const lazySupplierStatementApiCall = createLazyApiClient(() => import("./officeRawMaterialSupplierStatementApiClient.js"));
 
+export const setOfficeRawMaterialSupplierStatementPeriod = lazySupplierStatementApiCall("setOfficeRawMaterialSupplierStatementPeriod");
 export const confirmOfficeRawMaterialSupplierPayment = lazySupplierStatementApiCall("confirmOfficeRawMaterialSupplierPayment");
 export const confirmOfficeRawMaterialSupplierStatement = lazySupplierStatementApiCall("confirmOfficeRawMaterialSupplierStatement");
 export const confirmOfficeRawMaterialSupplierStatementReview = lazySupplierStatementApiCall("confirmOfficeRawMaterialSupplierStatementReview");

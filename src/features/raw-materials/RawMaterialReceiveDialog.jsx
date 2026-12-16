@@ -2,9 +2,23 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CameraOutlined, CloseOutlined, FileImageOutlined } from "@ant-design/icons";
 import { listRawMaterialCaptureSupplierOptions } from "../../../shared/rawMaterialSupplierProfiles.js";
 import { prepareRawMaterialDeliveryNotePages } from "../../services/rawMaterialDeliveryNoteImageClient.js";
+import { confirmInApp } from "../../shared/ui/confirmDialog.js";
 import { DeliveryNoteCameraCapture } from "./DeliveryNoteCameraCapture.jsx";
 import { prepareRawMaterialCapturePages, RAW_MATERIAL_DELIVERY_NOTE_MAX_PAGES } from "./rawMaterialInboundPageActions.js";
 import "./raw-material-receive-dialog.css";
+
+function retryFor(error) {
+  const details = error?.details;
+  if (!details?.jobId) return null;
+  const duplicate = error.code === "RAW_MATERIAL_DELIVERY_NOTE_DUPLICATE_CONFIRMATION_REQUIRED";
+  return {
+    jobId: details.jobId,
+    statusOnly: Boolean(details.statusOnly || (duplicate && !details.confirmationToken)),
+    confirmationToken: duplicate ? details.confirmationToken : undefined,
+    message: error.message,
+    failedPage: error.code === "RAW_MATERIAL_DELIVERY_NOTE_PAGE_OCR_FAILED",
+  };
+}
 
 export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = [], onClose, onRecognize }) {
   const fileRef = useRef(null);
@@ -12,6 +26,7 @@ export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = 
   const operationRef = useRef(false);
   const mountedRef = useRef(false);
   const [pages, setPages] = useState([]);
+  const [retry, setRetry] = useState(null);
   const [preparing, setPreparing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -21,6 +36,9 @@ export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = 
   const [cameraOpen, setCameraOpen] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(null);
   const locked = busy || preparing || submitting;
+  const actionLabel = submitting ? "正在识别…" : busy ? "正在读取供应商…"
+    : retry?.statusOnly ? "查询识别结果" : retry?.confirmationToken ? "核对疑似重复单"
+      : retry?.failedPage ? "重试失败页" : retry ? "重试识别" : "开始识别";
   const isReturn = direction === "supplier_return";
   const supplierRequired = isReturn && !supplier;
   const full = pages.length >= RAW_MATERIAL_DELIVERY_NOTE_MAX_PAGES;
@@ -75,7 +93,10 @@ export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = 
         prepareFilePages: prepareRawMaterialDeliveryNotePages,
         onProgress: message => { if (mountedRef.current) setProgress(message); },
       });
-      if (mountedRef.current) setPages(current => [...current, ...prepared]);
+      if (mountedRef.current) {
+        setRetry(null);
+        setPages(current => [...current, ...prepared]);
+      }
     } catch (failure) {
       if (mountedRef.current) setLocalError(failure?.message || "文件读取失败，请重新选择。");
     } finally {
@@ -89,14 +110,43 @@ export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = 
     operationRef.current = true;
     setSubmitting(true);
     setLocalError("");
-    setProgress("正在保存原图…");
-    try {
-      await onRecognize?.({
+    async function submit(job) {
+      setProgress(job?.statusOnly ? "正在查询识别结果…" : job ? "正在重试原任务…" : "正在保存原图…");
+      const result = await onRecognize?.({
         pages,
         documentDirectionHint: direction,
-        supplierNameHint: supplier,
+        supplierNameHint: isReturn ? supplier : "",
+        ocrJobId: job?.jobId,
+        ocrStatusOnly: job?.statusOnly,
+        duplicateConfirmationToken: job?.confirmationToken,
         onProgress: value => { if (mountedRef.current) setProgress(value?.message || "正在识别…"); },
       });
+      if (!mountedRef.current || result?.inbound?.id) return null;
+      const next = retryFor(result?.error);
+      setRetry(next);
+      setLocalError(result?.error?.message || "识别未生成草稿，已保留所选页面。");
+      setProgress("");
+      return next;
+    }
+
+    try {
+      // A confirmation belongs to this exact job and page selection. A cancelled
+      // prompt may be opened again, but no token is sent without a fresh choice.
+      const pending = retry?.confirmationToken ? retry : await submit(retry);
+      if (!pending?.confirmationToken || !mountedRef.current) return;
+      const accepted = await confirmInApp({
+        title: "核对疑似重复单",
+        message: pending.message + " 确认是另一张单后，将另存为待复核草稿。",
+        confirmLabel: "确认是另一张单",
+        cancelLabel: "返回核对",
+      });
+      if (!mountedRef.current) return;
+      if (!accepted) {
+        setLocalError(pending.message);
+        return;
+      }
+      setLocalError("");
+      await submit(pending);
     } catch (failure) {
       if (mountedRef.current) setLocalError(failure?.message || "识别失败，页面已保留，请重试。");
     } finally {
@@ -107,6 +157,7 @@ export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = 
 
   function removePage(index) {
     if (operationRef.current || locked) return;
+    setRetry(null);
     setPages(current => current.filter((_, pageIndex) => pageIndex !== index));
     setLocalError("");
   }
@@ -119,7 +170,7 @@ export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = 
       </header>
       <div className="raw-material-receive-body">
         <div aria-label="单据方向" className="raw-material-receive-direction" role="group">
-          <button aria-pressed={!isReturn} disabled={locked || pages.length > 0} onClick={() => setDirection("supplier_delivery")} type="button">送货单</button>
+          <button aria-pressed={!isReturn} disabled={locked || pages.length > 0} onClick={() => { setSupplier(""); setDirection("supplier_delivery"); }} type="button">送货单</button>
           <button aria-pressed={isReturn} disabled={locked || pages.length > 0} onClick={() => setDirection("supplier_return")} type="button">原料退货单</button>
         </div>
         {isReturn ? <label className="raw-material-receive-supplier"><span>退给哪家供应商</span><select aria-label="退货供应商" disabled={locked || pages.length > 0} onChange={event => setSupplier(event.target.value)} required value={supplier}><option value="">请选择供应商</option>{supplierOptions.map(name => <option key={name} value={name}>{name}</option>)}</select></label> : null}
@@ -133,10 +184,11 @@ export function RawMaterialReceiveDialog({ busy = false, error = "", inbounds = 
           <button aria-label={`查看第 ${index + 1} 页大图`} className="raw-material-receive-thumbnail" disabled={locked} onClick={() => setPreviewIndex(index)} type="button"><img alt={`单据第 ${index + 1} 页`} src={page.contentDataUrl} /><strong>第 {index + 1} 页</strong></button>
           <button aria-label={`删除第 ${index + 1} 页`} className="raw-material-receive-remove" disabled={locked} onClick={() => removePage(index)} type="button">删除</button>
         </li>)}</ol> : <div className="raw-material-receive-empty">拍摄或上传后，在这里核对页面</div>}
+        {pages.some(page => page.pdfPageNumber) ? <p className="raw-material-receive-progress">原 PDF 整份留档，只识别预览中保留的页面。</p> : null}
         {progress ? <p aria-live="polite" className="raw-material-receive-progress" role="status">{progress}</p> : null}
         {localError || error ? <p className="raw-material-receive-error" role="alert">{localError || error}</p> : null}
       </div>
-      <footer><span>{isReturn ? "原料退货不增加库存" : "识别后逐卷核对，未确认不入库"}</span><button disabled={locked} onClick={close} type="button">取消</button><button className="raw-material-receive-primary" disabled={locked || !pages.length || supplierRequired} onClick={() => void recognize()} type="button">{busy || submitting ? "正在识别…" : "开始识别"}</button></footer>
+      <footer><span>{isReturn ? "原料退货不增加库存" : "识别后逐卷核对，未确认不入库"}</span><button disabled={locked} onClick={close} type="button">取消</button><button className="raw-material-receive-primary" disabled={locked || !pages.length || supplierRequired} onClick={() => void recognize()} type="button">{actionLabel}</button></footer>
       {previewIndex !== null && pages[previewIndex] ? <div className="raw-material-receive-preview" role="dialog" aria-modal="true" aria-label={`单据第 ${previewIndex + 1} 页大图`}><header><strong>第 {previewIndex + 1} 页</strong><button onClick={() => setPreviewIndex(null)} type="button">关闭大图</button></header><img alt={`单据第 ${previewIndex + 1} 页原内容`} src={pages[previewIndex].contentDataUrl} /></div> : null}
     </section>
     {cameraOpen ? <DeliveryNoteCameraCapture completeLabel="拍好了，核对页面" maxPages={RAW_MATERIAL_DELIVERY_NOTE_MAX_PAGES - pages.length} onCapture={files => { setCameraOpen(false); void addFiles(files); }} onClose={() => setCameraOpen(false)} /> : null}

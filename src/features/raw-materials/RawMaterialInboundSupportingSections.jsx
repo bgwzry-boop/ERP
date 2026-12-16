@@ -2,10 +2,6 @@ import { lazy, Suspense } from "react";
 const RawMaterialRecordHistory = lazy(() => import("./RawMaterialRecordHistory.jsx").then(module => ({ default: module.RawMaterialRecordHistory })));
 import { InfoGrid, Timeline } from "../../shared/ui/operational.jsx";
 import {
-  SupplierStatementImportPreview,
-  SupplierStatementReviewList,
-} from "./RawMaterialSupplierStatementReview.jsx";
-import {
   buildRawMaterialInboundTimeline,
   buildRawMaterialLossCalibrationOptions,
   buildRawMaterialMarginReviewOptions,
@@ -114,24 +110,8 @@ export function RawMaterialInboundSupportingSections({
   firstReleaseMode,
   money,
   onAction,
-  onPayableDraftGenerate,
-  onPaymentConfirm,
-  onStatementConfirm,
-  onStatementImport,
-  onStatementReviewConfirm,
-  onStatementReviewDraftSave,
   selected,
-  statementImport,
-  statementImportLoading,
-  statementReviewMeta,
-  statementReviewSaving,
-  statementReviews,
 }) {
-  const {
-    payable: payableState,
-    payment: paymentState,
-  } = actionStates;
-
   return (
     <>
       <RawMaterialCostProcessingSections actionStates={actionStates} canViewCost={canViewCost} hidden={firstReleaseMode || detailTab !== "领料成本"} money={money} onAction={onAction} selected={selected} showRecords={false} />
@@ -155,45 +135,6 @@ export function RawMaterialInboundSupportingSections({
           ]}
         />
         {["领料成本", "扫码出库"].includes(detailTab) ? <Suspense fallback={<p role="status">正在展开操作记录…</p>}><RawMaterialRecordHistory selected={selected} canViewCost={canViewCost} money={money} /></Suspense> : null}
-      </section>
-      <section className="detail-section operational-detail-section-first" hidden={detailTab !== "供应商账"}>
-        <h3>供应商对账</h3>
-        <InfoGrid
-          rows={[
-            ["月结状态", selected.statementStatus || "待上传"],
-            ["匹配摘要", selected.statementSummary || "等待供应商月结 Excel"],
-            ["差异项", (selected.statementDifferences ?? []).join(" / ") || "暂无"],
-          ]}
-        />
-        <p>供应商月结对账只确认 ERP 入库记录和供应商 Excel 是否一致；确认对账不等于付款，付款仍走财务对账收款流程。</p>
-        <div className="raw-material-statement-import">
-          <div className="toolbar-line">
-            <label className="file-upload-button">
-              上传月结 Excel
-              <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={onStatementImport} />
-            </label>
-            <span>{statementImportLoading ? "正在识别供应商月结单..." : "支持白侯重1-重5、北陈批号明细和通用字段预检查。"}</span>
-          </div>
-          {statementImport ? (
-            <SupplierStatementImportPreview
-              result={statementImport}
-              onSaveDraft={onStatementReviewDraftSave}
-              saving={statementReviewSaving}
-            />
-          ) : null}
-          <SupplierStatementReviewList
-            reviews={statementReviews}
-            meta={statementReviewMeta}
-            onConfirm={onStatementReviewConfirm}
-            onStatementConfirm={onStatementConfirm}
-            onPayableDraftGenerate={onPayableDraftGenerate}
-            onPaymentConfirm={onPaymentConfirm}
-            payableState={payableState}
-            paymentState={paymentState}
-            money={money}
-            firstReleaseMode={firstReleaseMode}
-          />
-        </div>
       </section>
       <section className="detail-section operational-detail-section-first" hidden={detailTab !== "记录"}>
         <h3>流程记录</h3>

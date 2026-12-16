@@ -1,3 +1,4 @@
+import { getSupplierReturnAccess } from "../../shared/rawMaterialSupplierReturnStock.js";
 import { RAW_MATERIAL_FIRST_RELEASE_ENABLED } from "../config/rawMaterialFirstRelease.js";
 
 export const primaryNavigationItems = Object.freeze([
@@ -149,10 +150,16 @@ export const laterNavigationItems = Object.freeze([
   { label: "排产", icon: "appstore" },
 ]);
 
+const supplierReturnPage = Object.freeze({
+  key: "supplierReturn", label: "原料退厂", icon: "upload",
+  description: "按卷核对供应商退货，登记暂存和实际退厂。",
+});
+
 export const allNavigationItems = Object.freeze([
   ...primaryNavigationItems,
   ...secondaryNavigationItems,
   ...roleNavigationItems,
+  ...(RAW_MATERIAL_FIRST_RELEASE_ENABLED ? [supplierReturnPage] : []),
   desktopRequiredMobilePage,
   roleBoundaryPage,
 ]);
@@ -173,10 +180,13 @@ export function getVisibleSecondaryNavigationItems(permissionContext = {}) {
 }
 
 export function getVisibleRoleNavigationItems(permissionContext = {}) {
+  if (RAW_MATERIAL_FIRST_RELEASE_ENABLED) {
+    const access = getSupplierReturnAccess(permissionContext);
+    return access.canStage || access.canShip ? [supplierReturnPage] : [];
+  }
   const permissions = getPermissionSet(permissionContext);
   const roles = getRoleSet(permissionContext);
   return roleNavigationItems.filter((item) => (
-    (!RAW_MATERIAL_FIRST_RELEASE_ENABLED || item.key === "rawMaterialScanner") &&
     navigationItemMatchesRoles(item, roles) && navigationItemMatchesPermissions(item, permissions)
   ));
 }
@@ -216,10 +226,9 @@ export function getNavigationGroupForPage(pageKey, permissionContext = {}) {
 }
 
 export function getDefaultNavigationPage(permissionContext = {}) {
-  const roles = getRoleSet(permissionContext);
   const defaultRole = permissionContext.user?.defaultRole;
-  if (RAW_MATERIAL_FIRST_RELEASE_ENABLED && (roles.has("office") || roles.has("management") || roles.has("finance"))) {
-    return "rawMaterials";
+  if (RAW_MATERIAL_FIRST_RELEASE_ENABLED) {
+    return getVisibleNavigationItems(permissionContext)[0]?.key ?? roleBoundaryPage.key;
   }
   if (defaultRole === "office" || defaultRole === "management") return "todos";
   if (defaultRole === "finance") return "statements";
@@ -233,6 +242,7 @@ export function getDefaultNavigationPage(permissionContext = {}) {
 }
 
 export function getMobileRoleTitle(pageKey, currentUser = {}) {
+  if (pageKey === supplierReturnPage.key) return supplierReturnPage.label;
   if (pageKey === "attendanceMobile") return "我的考勤";
   if (pageKey === "officeMobile" || pageKey === "rawMaterials") return "办公室手机";
   if (pageKey === "driverMobile") return "司机任务";
@@ -265,11 +275,16 @@ export function isNavigationPageVisible(pageKey, permissionContext = {}) {
 }
 
 export function isDedicatedMobileRolePage(pageKey) {
-  return pageKey === "attendanceMobile" || pageKey === "officeMobile" || pageKey === "workshopMobile" || pageKey === "driverMobile" || pageKey === "rawMaterialScanner" || pageKey === "warehouseMobile" || pageKey === "decisionMobile" || pageKey === "maintenanceMobile" || pageKey === desktopRequiredMobilePage.key;
+  return pageKey === supplierReturnPage.key || pageKey === "attendanceMobile" || pageKey === "officeMobile" || pageKey === "workshopMobile" || pageKey === "driverMobile" || pageKey === "rawMaterialScanner" || pageKey === "warehouseMobile" || pageKey === "decisionMobile" || pageKey === "maintenanceMobile" || pageKey === desktopRequiredMobilePage.key;
 }
 
 export function getMobileViewportPage(activePage, permissionContext = {}) {
   const defaultRole = permissionContext.user?.defaultRole;
+  if (RAW_MATERIAL_FIRST_RELEASE_ENABLED) {
+    if (defaultRole === "office" && isNavigationPageVisible("rawMaterials", permissionContext)) return "rawMaterials";
+    if (isNavigationPageVisible(supplierReturnPage.key, permissionContext)) return supplierReturnPage.key;
+    return isNavigationPageVisible("rawMaterials", permissionContext) ? desktopRequiredMobilePage.key : roleBoundaryPage.key;
+  }
   if (activePage === "attendanceMobile" && isNavigationPageVisible("attendanceMobile", permissionContext)) return "attendanceMobile";
   if (defaultRole === "office") return "rawMaterials";
   if (defaultRole === "decision_maker") return "decisionMobile";

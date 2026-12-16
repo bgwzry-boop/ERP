@@ -1,3 +1,4 @@
+import { rawMaterialReceiptCountUnit } from "../../../../shared/rawMaterialReceiptStage.js";
 import {
   RAW_MATERIAL_HANDLE_WIDTH_CM,
   hasExplicitRawMaterialStripMarker,
@@ -37,8 +38,7 @@ export function formatReceiptArrivalTime(value) {
 
 export function buildReceiptRowPresentation(row = {}) {
   const countValue = Math.max(0, Math.trunc(Number(row.rollCount ?? row.rolls?.length ?? 0) || 0));
-  const materialIdentity = `${cleanText(row.materialType)} ${cleanText(row.materialCategory)}`;
-  const countUnit = row.documentDirection === "supplier_return" || (materialIdentity.includes("提手") && cleanText(row.unit) === "件") ? "件" : "卷";
+  const countUnit = rawMaterialReceiptCountUnit(row);
   const totalWeightKg = Number(row.totalWeightKg);
   const reviewStatus = cleanText(row.status) || "状态待确认";
   const duplicateText = cleanText(row.duplicateSummary || row.duplicate) || "未发现重复";

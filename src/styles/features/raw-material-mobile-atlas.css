@@ -1123,17 +1123,14 @@
     gap: 0 5px;
   }
 
-  .raw-material-mobile-printer-facts > div small {
-    color: var(--erp-mobile-field-muted);
-    font-size: 12px;
-  }
-
-  .raw-material-mobile-printer-facts > div strong {
-    overflow: hidden;
+  .raw-material-mobile-printer-facts select {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
     color: var(--erp-mobile-field-ink);
-    font-size: 15px;
+    font-size: 16px;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .raw-material-mobile-printer-facts > div span {

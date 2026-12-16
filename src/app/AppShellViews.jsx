@@ -6,6 +6,7 @@ import {
   SearchOutlined,
   UserOutlined,
 } from "@ant-design/icons";
+import { roleCatalog } from "../../shared/auth/roleCatalog.js";
 import bagwinLoginLogoUrl from "../assets/brand/BAGWIN_ERP_login_brand_624x204.svg";
 import { getRuntimePasswordChangePresentation } from "./runtimeAuthPresentation.js";
 
@@ -159,7 +160,7 @@ export function Topbar({ authSourceLabel, currentUserId, currentUser, firstRelea
             ))}
           </select>
         ) : (
-          <span>{currentUser.defaultRole || "正式账号"}</span>
+          <span>{roleCatalog[currentUser.defaultRole]?.displayName || currentRoleLabel}</span>
         )}
       </div>
     </header>

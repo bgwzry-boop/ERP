@@ -49,7 +49,9 @@ export async function prepareRawMaterialDeliveryNotePages(file, options = {}) {
     });
     pages.push({
       ...prepared,
-      documentSourceFile: sourcePageIndex === 0 ? file : null,
+      // Keep the same File reference on every page. Page 1 can be removed before upload.
+      documentSourceFile: file,
+      documentPageCount: renderedPages.length,
       documentSourceFileName: file.name || "送货单.pdf",
       documentSourceFileSize: sourceSize,
       documentSourceMimeType: sourceMimeType,

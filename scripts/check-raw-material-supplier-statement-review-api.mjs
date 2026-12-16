@@ -29,6 +29,7 @@ await checkRepository();
 await checkSupplierReturnReconciliation();
 await checkPostgresRepositoryBoundary();
 await checkApi();
+await checkApi(true);
 
 console.log("raw-material supplier statement review API check passed");
 
@@ -570,9 +571,10 @@ async function checkPostgresRepositoryBoundary() {
   );
 }
 
-async function checkApi() {
+async function checkApi(firstRelease = false) {
   const server = createApiServer(withLocalRepositoryFixture({ allowLocalFixture: true,
-    rawMaterialSupplierStatementReviewRepositoryOptions: { storageRoot: apiStorageRoot },
+    ...(firstRelease ? { firstReleaseScope: "raw_material", runtimeMode: "test", applyProductionEnvFile: false } : {}),
+    rawMaterialSupplierStatementReviewRepositoryOptions: { storageRoot: firstRelease ? join(checkStorageRoot, "first-release") : apiStorageRoot },
     rawMaterialSupplierStatementReviewSeeds: [],
   }));
   await listenTestServer(server);
@@ -613,6 +615,12 @@ async function checkApi() {
     const periodBody = { periodStart: "2026-07-01", periodEnd: "2026-07-15", expectedRevision: created.json.review.revision };
     const warehousePeriod = await postApiJson(baseUrl, setPeriodPath, { userId: "U-WAREHOUSE-A", body: periodBody });
     assert.equal(warehousePeriod.status, 403);
+    if (firstRelease) {
+      assert.equal(health.firstReleaseScope.scope, "raw_material_only");
+      const { checkSupplierSettlementWorkspace } = await import("./helpers/checkSupplierSettlementWorkspace.mjs");
+      await checkSupplierSettlementWorkspace(baseUrl, created.json.review);
+      return;
+    }
     const setPeriod = await postApiJson(baseUrl, setPeriodPath, { userId: "U-OFFICE-A", body: periodBody });
     assert.equal(setPeriod.status, 200);
     assert.equal(setPeriod.json.review.periodStart, periodBody.periodStart);

@@ -7,7 +7,7 @@
 // 丝印 task flow on to bag-making for the same order line without a second scan.
 
 import { calculateRawMaterialOrderRequirement } from "../../shared/rawMaterialInventorySupport.js";
-import { resolveRawMaterialWholeRollMachine } from "./rawMaterialWholeRollPolicy.js";
+import { rawMaterialRollWidthCm, resolveRawMaterialWholeRollMachine } from "./rawMaterialWholeRollPolicy.js";
 import { isPublishedRawMaterialIssueTask } from "../../shared/rawMaterialProductionTask.js";
 import { normalizeFactoryStandardColor } from "../../shared/factoryStandardColors.js";
 
@@ -94,7 +94,8 @@ export function buildRawMaterialPickList({ queueItems = [], inbounds = [], works
 // outbound and is shown to the 杂工 as a pop-up.
 export function checkRollAgainstPickTask(task = {}, roll = {}, inbound = {}) {
   const problems = [];
-  const rollWidth = Number(roll.widthCm) || Number(inbound.widthCm) || 0;
+  const rollWidth = rawMaterialRollWidthCm(roll, inbound);
+  if (task.requiredWidthCm && !rollWidth) problems.push("本卷宽幅待核对，不能按任务领料");
   if (task.requiredWidthCm && rollWidth && rollWidth !== task.requiredWidthCm) {
     problems.push(`宽幅不对：任务要 ${task.requiredWidthCm}cm，这卷是 ${rollWidth}cm`);
   }
