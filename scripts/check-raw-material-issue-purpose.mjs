@@ -82,13 +82,21 @@ console.log("raw-material issue/picking check passed: workshop task lists, print
   const { strict: policyAssert } = await import("node:assert");
   policyAssert.equal(resolveRawMaterialUntaskedIssueAllowed({ env: {}, runtimeConfig: { production: false } }), true, "trial/staging keeps the no-task outbound");
   policyAssert.equal(resolveRawMaterialUntaskedIssueAllowed({ env: {}, runtimeConfig: { production: true } }), false, "production requires a task by default");
-  policyAssert.equal(resolveRawMaterialUntaskedIssueAllowed({ env: { ERP_RAW_MATERIAL_UNTASKED_ISSUE: "allow" }, runtimeConfig: { production: true } }), true);
+  const trialSetting = { ERP_RAW_MATERIAL_UNTASKED_ISSUE: "allow" };
+  policyAssert.equal(resolveRawMaterialUntaskedIssueAllowed({ env: trialSetting, runtimeConfig: { production: true } }), false);
+  policyAssert.equal(resolveRawMaterialUntaskedIssueAllowed({ env: trialSetting, runtimeConfig: { firstReleaseScope: "raw_material_only" } }), false);
+  policyAssert.equal(resolveRawMaterialUntaskedIssueAllowed({ env: trialSetting, runtimeConfig: { production: false } }), true);
   policyAssert.equal(resolveRawMaterialUntaskedIssueAllowed({ env: { ERP_RAW_MATERIAL_UNTASKED_ISSUE: "block" }, runtimeConfig: { production: false } }), false);
   policyAssert.throws(() => resolveRawMaterialUntaskedIssueAllowed({ env: { ERP_RAW_MATERIAL_UNTASKED_ISSUE: "maybe" } }), /allow or block/);
+  for (const task of ["", "PT-1"]) {
+    policyAssert.throws(() => assertRawMaterialUntaskedIssueAllowed({
+      firstReleaseScope: "raw_material_only", rawMaterialUntaskedIssueAllowed: true,
+    }, task), (error) => error.code === "FIRST_RELEASE_SCOPE_BLOCKED" && error.statusCode === 403);
+  }
   policyAssert.doesNotThrow(() => assertRawMaterialUntaskedIssueAllowed({ rawMaterialUntaskedIssueAllowed: false }, "PT-1"));
   policyAssert.doesNotThrow(() => assertRawMaterialUntaskedIssueAllowed({ rawMaterialUntaskedIssueAllowed: true }, ""));
   policyAssert.throws(() => assertRawMaterialUntaskedIssueAllowed({ rawMaterialUntaskedIssueAllowed: false }, ""), (error) => error.code === "RAW_MATERIAL_ISSUE_TASK_REQUIRED" && error.statusCode === 409);
   const { readFileSync: readPolicySource } = await import("node:fs");
   policyAssert.match(readPolicySource(new URL("../server/rawMaterialTraceabilityActionService.mjs", import.meta.url), "utf8"), /assertRawMaterialUntaskedIssueAllowed\(workspace, productionTaskId\)/);
-  policyAssert.match(readPolicySource(new URL("../src/features/raw-materials/RawMaterialScannerPage.jsx", import.meta.url), "utf8"), /rawMaterialUntaskedIssue\?\.allowed === false/);
+  policyAssert.match(readPolicySource(new URL("../src/features/raw-materials/RawMaterialScannerPage.jsx", import.meta.url), "utf8"), /rawMaterialUntaskedIssue\?\.allowed === true/);
 }

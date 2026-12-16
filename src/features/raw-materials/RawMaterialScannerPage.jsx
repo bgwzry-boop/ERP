@@ -61,12 +61,12 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [freeMode, setFreeMode] = useState(false);
   // Trial-only: production servers report allowed=false once tasks are required.
-  const [untaskedIssueAllowed, setUntaskedIssueAllowed] = useState(true);
+  const [untaskedIssueAllowed, setUntaskedIssueAllowed] = useState(false);
   useEffect(() => {
     let active = true;
     fetch(`${getAuthApiBaseUrl()}/health`)
       .then((response) => (response.ok ? response.json() : null))
-      .then((health) => { if (active && health?.rawMaterialUntaskedIssue?.allowed === false) setUntaskedIssueAllowed(false); })
+      .then((health) => { if (active) setUntaskedIssueAllowed(health?.rawMaterialUntaskedIssue?.allowed === true); })
       .catch(() => {});
     return () => { active = false; };
   }, []);
@@ -250,7 +250,7 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
           )) : <p className="raw-material-scan-feedback">{workshop} 暂时没有要领料的任务。</p>) : null}
           {untaskedIssueAllowed ? <>
             <button className="raw-material-free-mode" onClick={() => { setSelectedTaskId(""); setFreeMode(true); resetScan(); }} type="button">试用期：没有任务，直接出库</button>
-            <small className="raw-material-free-mode-note">第一批只上原材料，暂时还没有生产任务时用这个入口；暂不关联订单。正式上线后关闭。</small>
+            <small className="raw-material-free-mode-note">仅限试用环境，暂不关联订单。正式领料必须选择生产任务。</small>
           </> : null}
         </section>
       ) : (

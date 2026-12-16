@@ -87,6 +87,7 @@ try {
   assert.equal(calls[0][2].rollId, "ROLL-SELECTED");
   assert.equal(calls[0][2].expectedRevision, 7);
   assert.equal(calls[0][2].productionTaskId, "PT-PICK");
+  assert.equal(calls[0][2].note, "按生产任务 PT-PICK 整卷领料。");
   assert.equal(calls[0][2].machineId, "2号丝印机");
   assert.match(calls[0][2].idempotencyKey, /^erp-stock-issue-/u);
   assert.equal(tree.root.findByProps({ "aria-label": "关闭卷料操作" }).props.disabled, true);
@@ -179,8 +180,9 @@ try {
   const reassignProps = makeProps(reassignSource);
   reassignProps.formal.data.productionTasks = [
     { productionTaskId: "PT-A", orderLineId: "OL-A", taskType: "制袋", taskStatus: "已作废" },
-    { productionTaskId: "PT-B", orderLineId: "OL-B", taskType: "制袋", taskStatus: "制袋中" },
-    { productionTaskId: "PT-W", orderLineId: "OL-W", taskType: "制袋", taskStatus: "制袋中" },
+    { productionTaskId: "PT-B", orderLineId: "OL-B", taskType: "制袋", taskStatus: "制袋中", publishedScheduleId: "SCH-B", machineId: "BAG-02" },
+    { productionTaskId: "PT-W", orderLineId: "OL-W", taskType: "制袋", taskStatus: "制袋中", publishedScheduleId: "SCH-W", machineId: "BAG-03" },
+    { productionTaskId: "PT-DRAFT", orderLineId: "OL-B", taskType: "制袋", taskStatus: "待排产", machineId: "BAG-04" },
   ];
   reassignProps.formal.data.orderLines = [
     { id: "OL-A", customerName: "客户甲", size: "30*37*10", bagColor: "红色", qty: 1000, lineStatus: "已作废" },
@@ -189,12 +191,22 @@ try {
   ];
   await render(reassignProps);
   const panel = () => tree.root.findByProps({ className: "raw-stock-reassign" });
-  assert.ok(text(panel()).includes("原来挂的订单已经作废"));
+  assert.ok(text(panel()).includes("原订单或任务已结束，请转挂后再确认消耗"));
   assert.deepEqual(panel().findAllByType("option").map((node) => node.props.value), ["", "PT-B"], "只列同颜色、还在做的订单");
   assert.equal(button("转挂到这个订单").props.disabled, true);
   await act(async () => panel().findByType("select").props.onChange({ target: { value: "PT-B" } }));
   assert.equal(button("转挂到这个订单").props.disabled, true, "没写原因不能转挂");
   await act(async () => panel().findByType("textarea").props.onChange({ target: { value: "订单作废，剩下的布做客户乙" } }));
+  const refreshed = reassignProps.formal.data.productionTasks.map((task) => task.productionTaskId === "PT-B"
+    ? { ...task, taskStatus: "已完成" } : task);
+  refreshed.push({ productionTaskId: "PT-C", orderLineId: "OL-B", taskType: "丝印", taskStatus: "丝印已排产", publishedScheduleId: "SCH-C" });
+  await update({ ...reassignProps, formal: { ...reassignProps.formal, data: { ...reassignProps.formal.data, productionTasks: refreshed } } });
+  assert.deepEqual(panel().findAllByType("option").map((node) => node.props.value), ["", "PT-C"]);
+  assert.equal(button("转挂到这个订单").props.disabled, true, "核对时原选择已完工，不得照旧转挂");
+  await act(async () => { void button("转挂到这个订单").props.onClick(); });
+  assert.equal(calls.length, 4, "已过期选择不能发起写入");
+  await update(reassignProps);
+  await act(async () => panel().findByType("select").props.onChange({ target: { value: "PT-B" } }));
   await act(async () => { void button("转挂到这个订单").props.onClick(); });
   assert.equal(calls.length, 5);
   assert.equal(calls[4][0], "转挂订单");

@@ -156,10 +156,28 @@ test("原材料 OCR 核对页首屏概览全部卷料并按行展开编辑", asy
   await expect(page.getByRole("heading", { name: "录原材料", exact: true })).toBeVisible();
   const receivingProgress = page.getByRole("list", { name: "原材料收货进度" });
   await expect(receivingProgress.locator("li").filter({ hasText: "核对" })).toHaveClass(/done/);
-  await expect(receivingProgress.locator("li").filter({ hasText: "打印" })).toHaveClass(/done/);
-  await expect(receivingProgress.locator("li").filter({ hasText: "贴标" })).toHaveClass(/active/);
+  const printStep = receivingProgress.locator("li").filter({ hasText: "打印" });
+  const attachStep = receivingProgress.locator("li").filter({ hasText: "贴标" });
   const labelDeferred = page.getByRole("region", { name: "卷标待补打" });
+  await expect(printStep).toHaveClass(/active/);
+  await expect(attachStep).toHaveClass(/pending/);
+  await expect(labelDeferred).toHaveCount(0);
+  const [deferResponse] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST"
+      && response.url().includes("/raw-material-inbounds/RMI-260704-001/defer-labels")),
+    page.getByRole("button", { name: "暂不打印，保存为待补标", exact: true }).click(),
+  ]);
+  expect(deferResponse.status()).toBe(200);
+  const { inbound: deferred } = await deferResponse.json();
+  expect(deferred.status).toBe("已入库待补打标签");
+  expect(deferred.rolls).toHaveLength(9);
+  for (const roll of deferred.rolls) {
+    expect(roll.labelStatus).toBe("标签待补打");
+    expect(roll.inventoryStatus).toBe("待补标");
+  }
   await expect(labelDeferred).toBeVisible();
+  await expect(printStep).toHaveClass(/active/);
+  await expect(attachStep).toHaveClass(/pending/);
   await expect(labelDeferred).toContainText("9 卷已保存，标签待补打");
   await expect(labelDeferred).toContainText("补打并贴标核对前不可领料");
   const labelDeferredBox = await labelDeferred.boundingBox();

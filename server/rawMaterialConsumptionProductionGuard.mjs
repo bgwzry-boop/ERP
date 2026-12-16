@@ -17,8 +17,10 @@ export function newConsumptionAssociations(previous = {}, current = {}) {
   const newLinks = issues.filter(record => !priorIssues.has(record.issueRecordId) && record.productionTaskId).map(record => ({
     taskId: record.productionTaskId,
     orderLineId: record.productionTaskOrderLineId || "",
-    ...(record.issueMode !== "转挂订单" ? { requirePublished: true,
-      expectedMachineId: record.productionTaskMachineId || "", issueMachineId: record.machineId || "" } : {}),
+    // Reassigning the unused balance adds a new issue for the destination task.
+    requirePublished: true,
+    expectedMachineId: record.productionTaskMachineId || "",
+    issueMachineId: record.machineId || "",
   }));
   return [...consumption, ...newLinks].filter(item => item.taskId || item.orderLineId);
 }

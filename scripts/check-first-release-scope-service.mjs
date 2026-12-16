@@ -194,6 +194,7 @@ async function checkApiBoundary() {
 
   try {
     const health = await requestJson(baseUrl, "/api/health", { expectedStatus: 200 });
+    assert.deepEqual(health.body.rawMaterialUntaskedIssue, { allowed: false });
     assert.deepEqual(health.body.firstReleaseScope, {
       enabled: true,
       scope: RAW_MATERIAL_FIRST_RELEASE_SCOPE,

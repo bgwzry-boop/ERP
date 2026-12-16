@@ -192,7 +192,9 @@ export function createApiServer(options = {}) {
   }));
   workspace.securityPolicy = securityPolicy;
   workspace.firstReleaseScope = firstReleaseScope;
-  workspace.rawMaterialUntaskedIssueAllowed = resolveRawMaterialUntaskedIssueAllowed({ runtimeConfig: { production: runtimeConfig.isProduction } });
+  workspace.rawMaterialUntaskedIssueAllowed = resolveRawMaterialUntaskedIssueAllowed({
+    runtimeConfig: { production: runtimeConfig.isProduction, firstReleaseScope },
+  });
   workspace.phoneVerificationSender = effectiveOptions.phoneVerificationSender;
   if (
     securityPolicy.phoneRegistrationEnabled === true &&

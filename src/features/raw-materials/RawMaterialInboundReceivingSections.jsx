@@ -413,6 +413,7 @@ function DesktopRawMaterialIssueForm({ authState, allInbounds, inbound, selectio
     setSubmitting(true);
     try {
       const result = await onAction?.("扫码出库", inbound.id, { ...selection, machineId, productionTaskId: task?.productionTaskId || "",
+        note: selection.note?.trim() || (task ? `按生产任务 ${task.productionTaskId} 整卷领料。` : "试用期无任务领料。"),
         ...(task ? { issuePurpose: task.workshop === PRINT_WORKSHOP ? "印刷（先印后制袋）" : "制袋" } : {}) });
       if (result) setSelection(null);
     } finally {

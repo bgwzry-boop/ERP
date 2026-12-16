@@ -4,7 +4,10 @@ import { startLivePostgres, stopLivePostgres } from "./postgres-live/runtime.mjs
 import { createPostgresPoolClient } from "../server/postgresPoolClient.mjs";
 import { createPostgresRawMaterialInboundRepository } from "../server/rawMaterialInboundRepository.mjs";
 import { createRawMaterialInboundOrchestrator } from "../server/services/rawMaterialInboundOrchestrator.mjs";
-import { buildRawMaterialPickList } from "../src/domain/rawMaterialTaskPicking.js";
+import { buildRawMaterialInboundDraftFromOcr } from "../server/services/rawMaterialOcrParserService.mjs";
+import { resolveRawMaterialUntaskedIssueAllowed } from "../server/services/rawMaterialUntaskedIssuePolicy.mjs";
+import { buildRawMaterialPickList, checkRollAgainstPickTask } from "../src/domain/rawMaterialTaskPicking.js";
+import { getRawMaterialScanOutboundBlocker, resolveRawMaterialRollScan } from "../src/domain/rawMaterialScanOutbound.js";
 
 const runtime = await startLivePostgres();
 let pool;
@@ -95,10 +98,113 @@ try {
     assert.equal(replay.operationLogId,result.operationLogId);
     assert.equal((await load(id)).revision,2);
   }
+  await checkReceiptToTaskIssue(postgres, query);
   console.log("PASS task raw material issue against isolated PostgreSQL: assigned screen machine, published common screen pool, unpublished denial, cancelled task transaction rollback and exact replay.");
 } finally {
   await pool?.end();
   await stopLivePostgres(runtime);
+}
+
+// Full production policy after scheduling is enabled. Synthetic OCR cells and
+// label events exercise persisted business states, not physical printer acceptance.
+async function checkReceiptToTaskIssue(postgres, query) {
+  const line = { id: "OL-PICK-FLOW", size: "30*37*10", bagColor: "红色", qty: 1000, lineStatus: "丝印已排产" };
+  const task = { id: "PT-PICK-FLOW", orderLineId: line.id, machineId: "PRINT-02", taskType: "丝印",
+    taskStatus: line.lineStatus, plannedQty: line.qty, publishedScheduleId: "SCH-PICK-FLOW" };
+  await query(`INSERT INTO order_lines (id,biz_no,order_id,customer_id,product_name,order_type,size,bag_color,handle_type,style,original_qty,fulfillment_method,line_status)
+    VALUES ($1,$1,'ORD-0629-003','C004','印刷袋','定制印刷',$2,$3,'普通提','空白袋',$4,'自提',$5)`,
+    [line.id, line.size, line.bagColor, line.qty, line.lineStatus]);
+  await query(`INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,published_schedule_id)
+    VALUES($1,$1,$2,$3,$4,$5,$6,$7)`,
+    [task.id, line.id, task.taskType, task.machineId, task.plannedQty, task.taskStatus, task.publishedScheduleId]);
+  await query(`INSERT INTO production_schedule_records(id,biz_no,production_task_id,order_line_id,published_schedule_id,machine_id,queue_seq)
+    VALUES($1,$1,$2,$3,$1,$4,1)`, [task.publishedScheduleId, task.id, line.id, task.machineId]);
+  const workspace = { rawMaterialInbounds: [], orderLines: [line], productionTasks: [task],
+    rawMaterialUntaskedIssueAllowed: resolveRawMaterialUntaskedIssueAllowed({ env: {}, runtimeConfig: { production: true } }) };
+  const repository = createPostgresRawMaterialInboundRepository({ postgresClient: postgres });
+  const commands = createRawMaterialInboundOrchestrator(repository);
+  const inboundId = "RMI-PICK-FLOW";
+  const load = async () => (await query("SELECT revision,payload_json FROM raw_material_inbounds WHERE id=$1", [inboundId]))[0];
+  const act = (actionSlug, body, idempotencyKey, operatorId = "U-OFFICE-A") => commands.recordInboundAction({
+    workspace, inboundId, actionSlug, operatorId, body: { ...body, idempotencyKey },
+  });
+  const rows = [["隔离原料厂"], ["品名", "颜色", "规格", "数量", "重量", "单价", "金额"],
+    ["无纺布", "红色", "78*090*1500", "1", "40", "11.8", "472"]];
+  const cells = rows.flatMap((row, y) => row.map((text, x) => ({
+    text, rowTl: y, rowBr: y, colTl: x, colBr: x, confidence: 96,
+  })));
+  const inbound = buildRawMaterialInboundDraftFromOcr({
+    inboundId, supplierNameHint: rows[0][0], knownSupplierNames: [rows[0][0]],
+    documentDirectionHint: "supplier_delivery", ocr: { tables: [{ cells }] },
+  });
+  await repository.createRawMaterialInboundDraft({ workspace, inbound, operatorId: "U-OFFICE-A", idempotencyKey: "raw-flow-create" });
+  const { payload_json: draft } = await load();
+  assert.equal(draft.status, "已识别待复核");
+  assert.equal(draft.ocrLines.length, 1);
+  const reviewed = await act("review", {
+    expectedRevision: 1, reviewFields: Object.fromEntries(draft.ocrReviewFields.map(field => [field.key, field.value])),
+    lineReviews: [{ lineId: draft.ocrLines[0].lineId, values: { factoryColor: "红色" } }],
+  }, "raw-flow-review");
+  assert.equal(reviewed.error, undefined, reviewed.message);
+  const { payload_json: checked } = await load();
+  assert.equal(checked.status, "已复核待打印标签");
+  assert.equal(checked.rolls.length, 1);
+  const [roll] = checked.rolls;
+  assert.equal(roll.id, "RM-PICK-FLOW-01");
+  assert.deepEqual([roll.widthCm, roll.weightKg, roll.inventoryStatus, roll.labelStatus], [90, 40, "不可用", "待打印标签"]);
+
+  const printed = await act("print_labels", { expectedRevision: 2 }, "raw-flow-print");
+  assert.equal(printed.error, undefined, printed.message);
+  const waiting = await load();
+  const [label] = waiting.payload_json.rolls;
+  assert.deepEqual([label.id, label.labelVersion, label.labelStatus, label.inventoryStatus], [roll.id, 1, "已打印待贴标", "不可用"]);
+  const scan = row => resolveRawMaterialRollScan([row.payload_json], `*${label.id}*`).match;
+  assert.ok(getRawMaterialScanOutboundBlocker(scan(waiting)));
+  const queueItems = [{ ...task, productionTaskId: task.id, size: line.size, bagColor: line.bagColor }];
+  const [pick] = buildRawMaterialPickList({ queueItems, workshop: "丝印车间" });
+  assert.deepEqual([pick.productionTaskId, pick.orderLineId, pick.target], [task.id, line.id, "2号丝印机"]);
+  const issue = (expectedRevision, rollId, productionTaskId, key) => act("issue_to_machine", {
+    expectedRevision, rollId, productionTaskId, machineId: pick.target, issuePurpose: "印刷（先印后制袋）",
+  }, key, "U-WORKSHOP-A");
+  const premature = await issue(3, label.id, pick.productionTaskId, "raw-flow-premature");
+  assert.equal(premature.code, "RAW_MATERIAL_ISSUE_REQUIRES_AVAILABLE_ROLL");
+  assert.deepEqual(await load(), waiting);
+
+  const attached = await act("attach_confirm", { expectedRevision: 3, rollId: label.id,
+    expectedLabelVersion: label.labelVersion, matchResult: "matched" }, "raw-flow-attach", "U-WAREHOUSE-A");
+  assert.equal(attached.error, undefined, attached.message);
+  const ready = await load();
+  const match = scan(ready);
+  assert.equal(getRawMaterialScanOutboundBlocker(match), "");
+  assert.deepEqual([ready.revision, match.roll.id, match.roll.inventoryStatus, match.roll.labelVerification.result],
+    [4, roll.id, "可用", "匹配"]);
+  assert.deepEqual(checkRollAgainstPickTask(pick, match.roll, match.inbound), { ok: true, problems: [] });
+  const empty = await issue(4, match.roll.id, "", "raw-flow-empty");
+  assert.deepEqual([empty.statusCode, empty.code], [409, "RAW_MATERIAL_ISSUE_TASK_REQUIRED"]);
+  assert.deepEqual(await load(), ready, "未选任务不得消耗本卷或修改版本");
+
+  const submit = () => issue(4, match.roll.id, pick.productionTaskId, "raw-flow-issued");
+  const issued = await submit();
+  assert.equal(issued.error, undefined, issued.message);
+  assert.ok(issued.operationLogId);
+  const saved = await load();
+  const { rawMaterialIssueRecords: records, rolls } = saved.payload_json;
+  assert.deepEqual([saved.revision, rolls.length, rolls[0].id, rolls[0].inventoryStatus, records.length], [5, 1, roll.id, "机边领用", 1]);
+  const [record] = records;
+  assert.ok(record.issueRecordId);
+  assert.equal(record.issueRecordId, rolls[0].issueRecordId);
+  assert.deepEqual([record.rollId, record.sourceWeightKg, record.issuedWeightKg, record.remainingWeightKg], [roll.id, 40, 40, 0]);
+  assert.deepEqual([record.productionTaskId, record.productionTaskOrderLineId, record.productionTaskMatchStatus,
+    record.machineId, record.issuedByUserId], [task.id, line.id, "已匹配", pick.target, "U-WORKSHOP-A"]);
+  assert.deepEqual(buildRawMaterialPickList({ queueItems, inbounds: [saved.payload_json], workshop: "丝印车间" }), []);
+  const replay = await submit();
+  assert.equal(replay.operationLogId, issued.operationLogId);
+  const repeated = await issue(5, match.roll.id, pick.productionTaskId, "raw-flow-rescan");
+  assert.equal(repeated.code, "RAW_MATERIAL_ISSUE_REQUIRES_AVAILABLE_ROLL");
+  assert.deepEqual(await load(), saved, "重试和再次扫码均不得重复扣减");
+  assert.deepEqual(await query("SELECT id FROM operation_logs WHERE target_id=$1 AND action='issue_to_machine'", [inboundId]),
+    [{ id: issued.operationLogId }]);
+  console.log("PASS isolated PostgreSQL same-roll flow: synthetic receipt, review, label state, attachment, empty-task denial, task scan, exact retry and duplicate scan.");
 }
 
 async function waitForOrderLineLock(query) {

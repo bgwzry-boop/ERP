@@ -934,8 +934,7 @@ function getStageLabel(stage) {
 
 function getStageStep(stage) {
   if (stage === "return-complete") return 3;
-  if (stage === "label-deferred") return 4;
-  if (stage === "print" || stage === "print-result") return 3;
+  if (stage === "label-deferred" || stage === "print" || stage === "print-result") return 3;
   if (stage === "print-success" || stage === "attach" || stage === "receive-partial" || stage === "receive-complete") return 4;
   return 1;
 }
