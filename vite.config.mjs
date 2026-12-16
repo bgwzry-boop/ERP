@@ -1,5 +1,8 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
+import { guardWorkbenchDocument } from "./scripts/guardWorkbenchPreview.mjs";
+import { reserveReviewPort } from "./scripts/reserveReviewPort.mjs";
+import { assertLocalReviewPair } from "./scripts/localReviewPair.mjs";
 
 // URL-imported module assets (notably PDF.js workers) must use a JavaScript
 // extension accepted by existing static servers with strict nosniff headers.
@@ -67,43 +70,25 @@ export function controlledReleaseHtmlPlugin(env = {}) {
   };
 }
 
-export function rejectCompleteReviewPortInRootAppPlugin() {
-  return {
-    name: "erp-reserve-complete-review-port",
-    configResolved(config) {
-      if (config.command !== "serve" || Number(config.server?.port) !== 4174) return;
-      const error = new Error(
-        "Port 4174 is reserved for docs/prototypes/raw-material-roll-inventory-review. Start the root ERP workbench on port 5173.",
-      );
-      error.code = "ERP_COMPLETE_REVIEW_PORT_RESERVED";
-      throw error;
-    },
-  };
-}
+export const rejectCompleteReviewPortInRootAppPlugin = reserveReviewPort;
 
 export function requireExplicitRootWorkbenchPreviewAccessPlugin() {
+  const install = (server) => {
+    server.middlewares.use(guardWorkbenchDocument(() => assertLocalReviewPair({ rootDir: server.config.root })));
+  };
   return {
     name: "erp-require-explicit-root-workbench-preview-access",
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const requestUrl = new URL(request.url || "/", "http://127.0.0.1");
-        const acceptsHtml = String(request.headers.accept || "").includes("text/html");
-        const isNavigation = acceptsHtml && requestUrl.pathname === "/";
-        const explicitInternalAccess = requestUrl.searchParams.get("internalWorkbench") === "1";
-        if (!isNavigation || explicitInternalAccess) return next();
-
-        response.statusCode = 307;
-        response.setHeader("cache-control", "no-store");
-        response.setHeader("location", "http://127.0.0.1:4174/?source=review-guard");
-        response.setHeader("x-erp-preview-guard", "ERP_INTERNAL_WORKBENCH_EXPLICIT_ACCESS_REQUIRED");
-        response.end();
-      });
-    },
+    configureServer: install,
+    configurePreviewServer: install,
   };
 }
 
 export default defineConfig(({ mode }) => {
   const buildEnv = { ...loadEnv(mode, process.cwd(), ""), ...process.env };
+  const target = String(buildEnv.VITE_ERP_RELEASE_TARGET ?? "").trim();
+  if (target && (target !== "tencent-production" || buildEnv.VITE_ERP_RUNTIME_MODE !== "production")) {
+    throw new Error("根工作台不能使用测试站或评审站的发布身份。请通过完整 ERP 入口构建。");
+  }
   assertRawMaterialFirstReleaseBuildEnv(buildEnv);
   assertControlledReleaseBuildEnv(buildEnv);
 
@@ -126,7 +111,10 @@ export default defineConfig(({ mode }) => {
     optimizeDeps: {
       include: ["react", "react-dom/client"],
     },
+    preview: { host: "127.0.0.1", port: 5173, strictPort: true },
     server: {
+      port: 5173,
+      strictPort: true,
       warmup: {
         clientFiles: ["./src/main.jsx"],
       },

@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 4174 --strictPort",
+    "dev": "npm --prefix ../../.. run review:dev",
     "build": "vite build && node scripts/prepare-sites-build.mjs",
-    "preview": "vite preview",
+    "preview": "npm --prefix ../../.. run review:dev",
     "test:navigation": "node --test tests/navigation-permissions.test.mjs",
     "test:mobile": "node --test tests/mobile-formal-flow.test.mjs",
     "test:formal-desktop": "node --test tests/formal-desktop-workspace.test.mjs tests/global-search.test.mjs tests/receipt-presentation.test.mjs tests/workspace-read-state.test.mjs",

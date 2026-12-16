@@ -3,6 +3,7 @@ import { defineConfig, devices } from "@playwright/test";
 const reviewBaseUrl = "http://127.0.0.1:4174";
 
 export default defineConfig({
+  globalSetup: "./scripts/verify-review-browser-setup.mjs",
   testDir: "./review-e2e",
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),

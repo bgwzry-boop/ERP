@@ -13,13 +13,16 @@ if (identityGuard) {
   const phoneViewportQuery = window.matchMedia("(max-width: 767px)");
   const handsetRuntime = detectCompleteReviewRuntimeFamily(window) === "mobile";
   const expectedViewportFamily = handsetRuntime && phoneViewportQuery.matches ? "mobile" : "desktop";
-  const currentUrl = new URL(window.location.href);
-  const declaredViewportFamily = currentUrl.searchParams.get("erpViewport");
-
-  if (declaredViewportFamily !== expectedViewportFamily) {
-    currentUrl.searchParams.set("erpViewport", expectedViewportFamily);
-    window.location.replace(currentUrl.toString());
-  } else {
+  const correctViewportMarker = () => {
+    const currentUrl = new URL(window.location.href);
+    const declaredViewportFamily = currentUrl.searchParams.get("erpViewport");
+    if (declaredViewportFamily !== expectedViewportFamily || currentUrl.searchParams.getAll("erpViewport").length !== 1) {
+      currentUrl.searchParams.set("erpViewport", expectedViewportFamily);
+      window.history.replaceState(window.history.state, "", currentUrl.toString());
+    }
+  };
+  correctViewportMarker();
+  function mountCompleteReview() {
     const root = createRoot(document.getElementById("root"));
     const previewKind = document.documentElement.dataset.erpPreviewKind;
     const previewCommit = document.documentElement.dataset.erpPreviewBaseCommit || "unknown";
@@ -60,10 +63,22 @@ if (identityGuard) {
       }, 120);
     };
     phoneViewportQuery.addEventListener("change", reloadForViewportFamily);
-    window.addEventListener("pagehide", () => {
+    const restoreViewportFamily = () => {
+      phoneViewportQuery.addEventListener("change", reloadForViewportFamily);
+      correctViewportMarker();
+      reloadForViewportFamily();
+    };
+    const hideViewportFamily = (event) => {
       window.clearTimeout(viewportFamilyReloadTimer);
       phoneViewportQuery.removeEventListener("change", reloadForViewportFamily);
-    }, { once: true });
+      if (event.persisted) return;
+      window.removeEventListener("pageshow", restoreViewportFamily);
+      window.removeEventListener("popstate", restoreViewportFamily);
+      window.removeEventListener("pagehide", hideViewportFamily);
+    };
+    window.addEventListener("pagehide", hideViewportFamily);
+    window.addEventListener("pageshow", restoreViewportFamily);
+    window.addEventListener("popstate", restoreViewportFamily);
     async function bootstrap() {
       document.documentElement.dataset.erpRuntimeFamily = expectedViewportFamily;
       if (expectedViewportFamily === "mobile") {
@@ -94,4 +109,5 @@ if (identityGuard) {
 
     void bootstrap();
   }
+  mountCompleteReview();
 }

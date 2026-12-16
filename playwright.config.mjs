@@ -43,7 +43,7 @@ export default defineConfig({
     },
     {
       command: `npx vite --host 127.0.0.1 --port ${appPort} --strictPort`,
-      url: appBaseUrl,
+      url: `${appBaseUrl}/?internalWorkbench=1`,
       timeout: 60_000,
       reuseExistingServer: false,
       env: {

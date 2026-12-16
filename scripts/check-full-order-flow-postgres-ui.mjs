@@ -1,6 +1,7 @@
 // Real complete-review UI + isolated PostgreSQL. No external origin is accepted.
 // Initial SQL is explicit synthetic fixture setup; all business transitions use UI.
 import assert from "node:assert/strict";
+import { assertLocalReviewPair } from "./localReviewPair.mjs";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -18,10 +19,7 @@ assert.ok(["all", "stock", "production"].includes(scenario));
 const origin = "http://127.0.0.1:4174";
 if (scenario === "all") {
   let ownedPreview;
-  const previewIdentity = async () => {
-    const response = await fetch(origin, { signal: AbortSignal.timeout(1000) });
-    assert.match(await response.text(), /bagwin-complete-review-4174/, "4174 must serve the complete review app");
-  };
+  const previewIdentity = () => assertLocalReviewPair({ frontendBaseUrl: origin });
   try {
     try { await previewIdentity(); }
     catch (error) {
@@ -56,7 +54,7 @@ if (scenario === "all") {
 }
 const output = `.erp-local-storage/e2e/full-order-flow-postgres/${scenario}`;
 await mkdir(output, { recursive: true });
-assert.match(await (await fetch(origin)).text(), /bagwin-complete-review-4174/);
+await assertLocalReviewPair({ frontendBaseUrl: origin });
 const runtime = await startLivePostgres();
 let pool, browser, page;
 let cleanupPromise;

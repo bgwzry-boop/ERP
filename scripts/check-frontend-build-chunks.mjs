@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
-const distRoot = resolve(process.cwd(), "dist");
+const distRoot = resolve(process.cwd(), process.argv[2] ?? "dist");
 const indexHtml = await readFile(resolve(distRoot, "index.html"), "utf8");
 const manifest = JSON.parse(await readFile(resolve(distRoot, ".vite/manifest.json"), "utf8"));
 const entry = Object.entries(manifest).find(([, asset]) => asset.isEntry);

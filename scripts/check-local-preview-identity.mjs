@@ -129,9 +129,14 @@ try {
   assert.equal(replacementUrls.length, 2, "a mismatched bootstrap must immediately request a fresh document");
   assert.equal(
     new URL(replacementUrls[1]).searchParams.get("erpRelease"),
-    "bagwin-complete-review-4174",
-    "the document-declared app identity must own the cache-busting reload",
+    oldCommit,
+    "a mismatched module must preserve the real document version, never put the app ID in the release field",
   );
+  const previousUrl = window.location.href;
+  window.location.href = replacementUrls[1];
+  assert.equal(establishLocalPreviewIdentity("bagwin-formal-workbench-root"), null);
+  assert.equal(replacementUrls.length, 2, "a persistent identity conflict must stop after one fresh-document attempt");
+  window.location.href = previousUrl;
 
   replacementUrls.length = 0;
   fetchCalls.length = 0;
