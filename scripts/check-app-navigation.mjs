@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   allNavigationItems,
+  canOpenMobileRawMaterialScanner,
   desktopRequiredMobilePage,
   getDefaultNavigationPage,
   getMobileRoleHomePage,
@@ -102,6 +103,19 @@ assert.equal(getMobileViewportPage("packing", contextFor("driver")), "driverMobi
 assert.equal(getMobileViewportPage("packing", contextFor("warehouse")), "warehouseMobile");
 assert.equal(getMobileViewportPage("packing", contextFor("workshop")), "workshopMobile");
 assert.equal(getMobileViewportPage("rawMaterialScanner", contextFor("packing")), "rawMaterialScanner");
+for (const role of ["workshop", "packing"]) {
+  const operator = contextFor(role);
+  assert.equal(canOpenMobileRawMaterialScanner(operator), true);
+  assert.equal(resolveOfficeWorkbenchNavigation({ activePage: "rawMaterialScanner", mobileViewport: true,
+    permissionContext: operator }).renderedPage, "rawMaterialScanner");
+  const removeIssue = keys => keys.filter(key => key !== "raw_material.issue.create");
+  assert.equal(canOpenMobileRawMaterialScanner({ ...operator, buttonPermissions: removeIssue(operator.buttonPermissions),
+    actionPermissions: removeIssue(operator.actionPermissions) }), false);
+}
+assert.equal(canOpenMobileRawMaterialScanner(contextFor("management")), false);
+const multiRole = { ...getRolePermissionSet(["management", "workshop"]), user: { defaultRole: "management" } };
+assert.equal(isNavigationPageVisible("rawMaterialScanner", multiRole), true);
+assert.equal(canOpenMobileRawMaterialScanner(multiRole), false);
 assert.equal(getMobileViewportPage("attendanceMobile", contextFor("packing")), "attendanceMobile");
 
 for (const role of ["management", "office", "finance"]) {

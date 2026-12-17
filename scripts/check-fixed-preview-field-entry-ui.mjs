@@ -104,6 +104,9 @@ try {
       await expect(page.getByRole("button", { name: "报工完成", exact: true })).toBeEnabled();
       await page.getByRole("button", { name: "全部功能", exact: true }).click();
       await expect(page.getByRole("button", { name: /打包任务/ })).toBeVisible();
+      // The preview account can test workshop tasks, but the mobile router
+      // would send it straight back to receiving if it tried to scan a roll.
+      await expect(page.getByRole("button", { name: /原料扫码/ })).toHaveCount(0);
       await page.getByRole("button", { name: /打包任务/ }).click();
       await expect(page.getByRole("heading", { name: "打包任务", exact: true }).first()).toBeVisible();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
