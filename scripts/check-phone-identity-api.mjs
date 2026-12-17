@@ -150,12 +150,26 @@ async function checkPhoneIdentityFlow() {
 
     const pendingList = await requestJson(
       baseUrl,
-      "/api/master-data/personnel/registration-reviews?status=pending_assignment",
+      "/api/master-data/personnel/registration-reviews?status=pending_assignment&includeAssignmentOptions=1",
       { headers: { "x-erp-user-id": "U-MANAGER-A" }, expectedStatus: 200 },
     );
     assert.equal(pendingList.body.total, 1);
     assert.equal(pendingList.body.items[0].userId, userId);
     assert.equal(pendingList.body.items[0].phoneE164, "+8613800000001");
+    const {employees, roles} = pendingList.body.assignmentOptions;
+    assert.deepEqual(roles.map(role => role.roleKey), ["office", "warehouse", "finance"]);
+    const expectedEmployeeUpdatedAt = employees.find(item => item.employeeId === "EMP-PHONE-API-1").updatedAt;
+    for (const [body, status, code] of [
+      [{ roleKey: "warehouse" }, 409, "PERSONNEL_EMPLOYEE_CHANGED"],
+      [{ roleKeys: ["driver"], expectedEmployeeUpdatedAt }, 403, "PERSONNEL_ROLE_OUT_OF_SCOPE"],
+      [{ roleKeys: ["warehouse", "packing"], expectedEmployeeUpdatedAt }, 403, "PERSONNEL_ROLE_OUT_OF_SCOPE"],
+    ]) {
+      const refused = await requestJson(baseUrl, `/api/master-data/personnel/registration-reviews/${encodeURIComponent(userId)}/assign`, {
+        method: "POST", headers: { ...jsonHeaders, "x-erp-user-id": "U-MANAGER-A" },
+        body: JSON.stringify({ confirmed:true, employeeId:"EMP-PHONE-API-1", ...body }), expectedStatus:status,
+      });
+      assert.equal(refused.body.code, code);
+    }
 
     const assignment = await requestJson(
       baseUrl,
@@ -166,6 +180,7 @@ async function checkPhoneIdentityFlow() {
         body: JSON.stringify({
           confirmed: true,
           employeeId: "EMP-PHONE-API-1",
+          expectedEmployeeUpdatedAt,
           roleKey: "office",
           roleKeys: ["office"],
           assignmentNote: "API 回归：人员管理员已核对手机号、员工档案和办公室岗位",

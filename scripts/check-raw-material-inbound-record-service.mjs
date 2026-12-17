@@ -18,7 +18,7 @@ assert.equal(match.status, "已匹配");
 assert.equal(match.goodsSpec, "无纺布袋 30*38 白色 800个");
 assert.throws(
   () => resolveRawMaterialProductionTaskMatch({ ...{ workspace }, inbound: { materialType: "无纺布", factoryColor: "黑色" }, productionTaskId: "TASK-1" }),
-  /does not match production task bag color/,
+  { code: "RAW_MATERIAL_PRODUCTION_TASK_COLOR_MISMATCH" },
 );
 assert.throws(
   () => resolveRawMaterialProductionTaskMatch({

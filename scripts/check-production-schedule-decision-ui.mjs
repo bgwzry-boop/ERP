@@ -34,4 +34,51 @@ await act(async()=>{props={...props,authState:{...props.authState,permissions:{a
 await act(async()=>tree.unmount());tree=null;
 const queue=await readFile('src/features/production/ProductionScheduleQueueSection.jsx','utf8');const detail=await readFile('src/features/production/ProductionPackingDetailSections.jsx','utf8');assert.doesNotMatch(queue,/DelegatedBusinessDecisionFields/);assert.equal((detail.match(/<DelegatedBusinessDecisionFields/g)||[]).length,1);
 console.log('Schedule decision parent: one editor location, synchronous evidence gate, frozen request, double-click exclusion, throw/incomplete retry, target reset, stale response isolation, 409 and successful reset.');
+
+// Exercise the actual desktop review controls as well as the legacy production pane.
+const desktop = await build({
+  entryPoints: ["docs/prototypes/raw-material-roll-inventory-review/src/ProductionScheduleControls.jsx"],
+  bundle: true, platform: "node", format: "cjs", jsx: "automatic", write: false, logLevel: "silent",
+  plugins: [{ name: "isolated-schedule", setup(b) {
+    b.onResolve({ filter: /^react(?:\/.*)?$/ }, args => ({ path: createRequire(import.meta.url).resolve(args.path), external: true }));
+    b.onLoad({ filter: /officeProductionPackingLazyApi\.js$/ }, () => ({ contents: `
+      export const listOfficeProductionMachineQueue = async () => ({ source: "api", machines: [] });
+      export const resequenceOfficeProductionMachineQueue = async () => { throw Error("unexpected queue write"); };
+      export const publishOfficeProductionSchedule = async input => {
+        globalThis.__scheduleRuntime.sent.push(input);
+        return { source: "api", operationLogId: "LOG-01" };
+      };` }));
+  } }],
+});
+const desktopFile = join(dir, "desktop.cjs");
+await writeFile(desktopFile, desktop.outputFiles[0].text);
+const { ProductionScheduleControls } = createRequire(import.meta.url)(desktopFile);
+const { createElement } = createRequire(import.meta.url)("react");
+globalThis.__scheduleRuntime.sent = [];
+for (const [orderType, rolls, allowed] of [["external_print", 10, true], ["external_print", 0, false], ["custom_print", 0, false]]) {
+  const line = { id: "L1", orderType, qtyBasis: orderType === "external_print" ? "incoming_rolls" : "pieces", incomingRollCount: rolls, qty: 0 };
+  const selected = { id: "PT-1", sourceOrderLine: line, sourceTask: { productionTask: {
+    productionTaskId: "PT-1", revision: 1, taskType: "丝印", taskStatus: "待排产", plannedQty: 0,
+  } } };
+  const formal = {
+    authState: { session: { accessToken: "test" } },
+    permissionContext: { user: { userId: "U1" }, actionPermissions: ["production.schedule.publish", "production.schedule.direct"] },
+    data: { machines: [{ machineId: "M1", machineType: "screen_printing", enabled: true, status: "active" }] },
+  };
+  await act(async () => { tree = create(createElement(ProductionScheduleControls, { selected, formal })); });
+  if (allowed) assert.match(JSON.stringify(tree.toJSON()), /按来料 10 卷印/);
+  assert.equal(tree.root.findAllByType("input").length, orderType === "external_print" ? 0 : 1);
+  await act(async () => {
+    tree.root.findAllByType("select")[0].props.onChange({ target: { value: "M1" } });
+    tree.root.findByType("textarea").props.onChange({ target: { value: "核对卷数" } });
+  });
+  const button = tree.root.findAllByType("button").find(item => item.children.join("") === "确认并发布排产");
+  assert.equal(button.props.disabled, !allowed);
+  await act(async () => { button.props.onClick(); });
+  await act(async () => { tree.unmount(); tree = null; });
+}
+assert.equal(globalThis.__scheduleRuntime.sent.length, 1);
+assert.equal(globalThis.__scheduleRuntime.sent[0].plannedQty, 0);
+assert.equal(globalThis.__scheduleRuntime.sent[0].machineId, "M1");
+console.log("Desktop schedule controls: 10 incoming rolls need no guessed piece count. Ordinary zero plans and missing roll counts stay blocked.");
 }finally{tree?.unmount();delete globalThis.__scheduleRuntime;delete globalThis.IS_REACT_ACT_ENVIRONMENT;await rm(dir,{recursive:true,force:true});}

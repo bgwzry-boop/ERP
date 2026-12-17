@@ -9,11 +9,12 @@ import { outboundPackageEvidence } from "./outboundPackageEvidence.mjs";
 import { confirmPackageGroupLoaded } from "./packageGroupLoadService.mjs";
 import { findDriverDeliveryExceptionReason } from "../../shared/driverDeliveryExceptionReasons.js";
 import { isDirectProductionOrderType } from "../../shared/orderRouting.js";
+import { availableFinishedGoodsQty, isEligibleFinishedGoods, matchesFinishedGoods, finishedHandleKey } from "../../shared/finishedGoodsAvailability.js";
 import { hasTrustedWarehousePaper } from "../../shared/warehousePaperTrust.js";
 import { normalizeCarrierHandoffTimestamp, carrierFinalDeliveryPayload } from "../../shared/fulfillmentHandoffTime.js";
 import { prepareDriverDeliveryExceptionResolution } from "./driverDeliveryExceptionResolutionPolicy.mjs";
 import { findDeliveryEvidenceRetakeTodo } from "./deliveryEvidenceRetakeTodo.mjs";
-import { matchesDeliveryEvidenceSnapshot } from "../../shared/deliveryEvidenceSnapshot.js";
+import { hasNewDeliveryPhoto, matchesDeliveryEvidenceSnapshot, needsDeliveryRetake } from "../../shared/deliveryEvidenceSnapshot.js";
 import { allocateFulfillmentAmount } from "../../shared/fulfillmentAmountAllocation.mjs";
 import { captureFulfillmentBillingSnapshot, selectFulfillmentPriceSnapshot } from "./fulfillmentBillingSnapshotService.mjs";
 import { resolveFulfillmentBillingQuantity } from "./fulfillmentBillingQuantityService.mjs";
@@ -550,7 +551,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
         ? "unable_to_outbound"
         : "";
     const todo = exceptionType
-      ? buildWarehouseExecutionTodo(workspace, before, executionResult, actualQty, operatorId)
+      ? buildWarehouseExecutionTodo(workspace, before, executionResult, actualQty, operatorId, expectedQty)
       : null;
     const fulfillmentException = exceptionType
       ? buildExceptionRecord(
@@ -810,19 +811,6 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
         "Delivery evidence review only applies to delivery fulfillments.",
       );
     }
-    const evidence = validateBusinessAttachment({
-      workspace,
-      attachmentId: before.watermarkedPhotoAttachmentId,
-      findAttachment: findAttachmentRecord,
-      expectedOwnerType: "fulfillment",
-      expectedOwnerId: fulfillmentId,
-      expectedPurpose: "delivery_watermark_photo",
-      requireUploader: true,
-      errorCodePrefix: "DELIVERY_EVIDENCE_ATTACHMENT",
-      label: "delivery review watermarked photo",
-    });
-    if (!evidence.ok) return businessError(evidence.statusCode, evidence.errorCode, evidence.message);
-
     const reviewStatus = normalizeDeliveryEvidenceReviewStatus(body.reviewStatus ?? body.decision ?? body.status);
     if (!reviewStatus) {
       return businessError(
@@ -840,6 +828,33 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     if (reviewStatus === "需重拍" && !reason) return businessError(422, "DELIVERY_EVIDENCE_RETAKE_REASON_REQUIRED", "请填写具体重拍原因，说明司机需要补拍什么。");
     if (!matchesDeliveryEvidenceSnapshot(body.expectedEvidence, before)) {
       return businessError(409, "DELIVERY_EVIDENCE_SNAPSHOT_CONFLICT", "送达证据或单据已更新，请重新读取详情并核对照片后再复核。");
+    }
+    if (!["已交付", "已完成"].includes(before.status)) {
+      return businessError(409, "DELIVERY_EVIDENCE_NOT_DELIVERED", "请等司机提交送达凭证后再复核。");
+    }
+    // A missing/voided image needs a retake. Never prevent the office from
+    // requesting one simply because the original can no longer be approved.
+    if (reviewStatus === "已复核") {
+      if (needsDeliveryRetake(before)) return businessError(409, "DELIVERY_EVIDENCE_RETAKE_PENDING", "请等司机补拍后再复核。");
+      const signed = before.signatureStatus === "signed";
+      if (signed ? (!before.signaturePhotoAttachmentId || before.unsignedReason)
+        : (before.signatureStatus !== "unsigned" || !cleanText(before.unsignedReason) || before.signaturePhotoAttachmentId)) {
+        return businessError(422, "DELIVERY_SIGNATURE_EVIDENCE_REQUIRED", "请退回司机补齐签字照片或未签原因。");
+      }
+      for (const [id, purpose] of [[before.watermarkedPhotoAttachmentId, "delivery_watermark_photo"],
+        ...(signed ? [[before.signaturePhotoAttachmentId, "signature_photo"]] : [])]) {
+        const evidence = validateBusinessAttachment({
+          workspace, attachmentId: id, findAttachment: findAttachmentRecord,
+          expectedOwnerType: "fulfillment", expectedOwnerId: fulfillmentId, expectedPurpose: purpose,
+          expectedUploaderId: before.watermarkOperatorId || before.loadedBy || before.driverId || undefined,
+          requireUploader: true, errorCodePrefix: "DELIVERY_EVIDENCE_ATTACHMENT",
+        });
+        if (!evidence.ok) return businessError(evidence.statusCode, evidence.errorCode,
+          (purpose === "signature_photo" ? "签字照片" : "送货水印照片") + "缺失或已失效，请退回司机补拍。");
+        if (purpose === "delivery_watermark_photo" && evidence.attachment.metadata?.watermarkImageStatus === "metadata_only") {
+          return businessError(422, "DELIVERY_WATERMARK_RENDER_FAILED", "送货照片未成功加上水印，请退回司机补拍。");
+        }
+      }
     }
     const issueReason = reviewStatus === "需重拍" ? reason : "";
     const after = {
@@ -1152,7 +1167,10 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
         "Driver delivery completion requires a persisted watermarked-photo attachment.",
       );
     }
-    const isDeliveryEvidenceRetake = before.status === "已交付" && before.deliveryEvidenceReviewStatus === "需重拍";
+    const isDeliveryEvidenceRetake = needsDeliveryRetake(before);
+    if (isDeliveryEvidenceRetake && !matchesDeliveryEvidenceSnapshot(body.expectedEvidence, before)) {
+      return businessError(409, "DELIVERY_EVIDENCE_SNAPSHOT_CONFLICT", "重拍要求或照片已更新，请刷新送货任务后核对。");
+    }
     if (before.status === "已交付" && !isDeliveryEvidenceRetake) {
       return businessError(
         409,
@@ -1173,7 +1191,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     if (!["signed", "unsigned"].includes(signatureStatus)) return businessError(422, "DELIVERY_SIGNATURE_STATUS_REQUIRED", "请如实选择客户已签字或未签字。");
     if (signatureStatus === "signed" && !String(body.signaturePhotoAttachmentId ?? "").trim()) return businessError(422, "DELIVERY_SIGNATURE_PHOTO_REQUIRED", "客户已签字，必须上传签字照片。");
     if (signatureStatus === "unsigned" && !unsignedReason) return businessError(422, "DELIVERY_UNSIGNED_REASON_REQUIRED", "客户未签字，必须填写原因。");
-    if (signatureStatus === "unsigned" && String(body.signaturePhotoAttachmentId ?? "").trim()) return businessError(422, "DELIVERY_SIGNATURE_STATE_CONFLICT", "未签字记录不能附带签字证明，请核对签署状态。");
+    if (signatureStatus === "unsigned" && (body.signaturePhotoAttached === true || cleanText(body.signaturePhotoAttachmentId) || cleanText(body.signaturePhotoId))) return businessError(422, "DELIVERY_SIGNATURE_STATE_CONFLICT", "未签字记录不能附带签字证明，请核对签署状态。");
     if (!["已交回", "客户留存", "未带回"].includes(String(body.paperNoteStatus ?? ""))) return businessError(422, "DELIVERY_PAPER_NOTE_STATUS_REQUIRED", "请按实际选择纸质联状态。");
 
     const evidenceValidation = validateDriverDeliveryEvidenceAttachments({
@@ -1184,12 +1202,24 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       watermarkedPhotoAttachmentId,
     });
     if (evidenceValidation.errorResult) return evidenceValidation.errorResult;
+    const signaturePhotoAttachmentId = evidenceValidation.signatureAttachment?.attachmentId ?? "";
+    if (isDeliveryEvidenceRetake) {
+      const reviewedAt = Date.parse(before.deliveryEvidenceReviewedAt);
+      const stale = [evidenceValidation.watermarkAttachment, evidenceValidation.signatureAttachment].some(photo =>
+        photo && ![before.watermarkedPhotoAttachmentId, before.signaturePhotoAttachmentId].includes(photo.attachmentId)
+        && Number.isFinite(reviewedAt) && !(Date.parse(photo.uploadedAt) >= reviewedAt));
+      if (stale || !hasNewDeliveryPhoto(before, { watermarkedPhotoAttachmentId, signatureStatus, signaturePhotoAttachmentId })) {
+        return businessError(422, "DELIVERY_RETAKE_NEW_PHOTO_REQUIRED", "请按退回原因补拍水印照片或签字照片，不能直接重交原图。");
+      }
+    }
 
     const fulfillments = isDeliveryEvidenceRetake
       ? workspace.fulfillments
       : updateFulfillmentsForAction(workspace.fulfillments, fulfillmentId, "完成送货");
     const baseAfter = fulfillments.find((item) => item.id === fulfillmentId) ?? before;
-    const completedAt = isDeliveryEvidenceRetake ? (before.deliveredAt ?? before.finalDeliveryAt ?? before.completedAt) : normalizeTimestamp(body.completedAt, nowIso(now));
+    // This is a live confirmation, not a backdated carrier handoff. Phone
+    // clocks and image capture times must not select the accounting period.
+    const completedAt = isDeliveryEvidenceRetake ? (before.deliveredAt || before.finalDeliveryAt || before.completedAt) : nowIso(now);
     const evidenceRecordedAt=isDeliveryEvidenceRetake ? nowIso(now) : completedAt;
     const authoritativeQty=Number(before.actualQty ?? before.qty ?? before.expectedQty ?? 0);
     const suppliedQty=body.actualQty;
@@ -1237,7 +1267,10 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       watermarkOperatorId: operatorId,
       watermarkOperatorName: String(body.watermarkOperatorName ?? "").trim(),
       signaturePhotoAttached: Boolean(evidenceValidation.signatureAttachment),
-      signaturePhotoAttachmentId: evidenceValidation.signatureAttachment?.attachmentId ?? "",
+      ...(isDeliveryEvidenceRetake && watermarkedPhotoAttachmentId === before.watermarkedPhotoAttachmentId
+        ? Object.fromEntries(["watermarkId", "watermarkText", "watermarkCapturedAt", "watermarkLocationLabel",
+          "watermarkGeoPoint", "watermarkAddress", "watermarkOperatorId", "watermarkOperatorName"].map(key => [key, before[key]])) : {}),
+      signaturePhotoAttachmentId,
       deliveryEvidenceReviewStatus: "待复核",
       deliveryEvidenceReviewedAt: "",
       deliveryEvidenceReviewedBy: "",
@@ -1312,6 +1345,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       inventoryAdjustments: inventoryMovements.inventoryAdjustments,
       statementCandidate,
       todo: resolvedRetakeTodo,
+      ...(isDeliveryEvidenceRetake ? { deliveryEvidenceSnapshot: body.expectedEvidence } : {}),
       operationLog,
     });
     const savedFulfillment = findFulfillment(workspace, fulfillmentId) ?? after;
@@ -1350,6 +1384,9 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       label: "watermarked delivery photo",
     });
     if (watermarkResult.errorResult) return watermarkResult;
+    if (watermarkResult.attachment.metadata?.watermarkImageStatus === "metadata_only") {
+      return { errorResult: businessError(422, "DELIVERY_WATERMARK_RENDER_FAILED", "送货照片未成功加上水印，请重新拍摄。") };
+    }
 
     const signaturePhotoAttachmentId = String(
       body.signaturePhotoAttachmentId ?? body.signaturePhotoId ?? "",
@@ -1622,8 +1659,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     return new Date(source).toISOString();
   }
 
-  function buildWarehouseExecutionTodo(workspace, fulfillment, result, actualQty, operatorId) {
-    const expectedQty = Number(fulfillment.qty ?? fulfillment.expectedQty ?? 0);
+  function buildWarehouseExecutionTodo(workspace, fulfillment, result, actualQty, operatorId, expectedQty) {
     const isUnable = result === "无法出库";
     return buildTodo(workspace, {
       type: isUnable ? "无法出库待处理" : "数量差异待处理",
@@ -1729,6 +1765,10 @@ function cleanText(value) {
       if (!deliveredQty) continue;
 
       const inventoryItem = findInventoryItem(workspace, reservation.inventoryItemId);
+      const handleKey = finishedHandleKey(findOrderLine(workspace, orderLineId));
+      if (handleKey === null || inventoryItem?.handleColorReviewRequired || finishedHandleKey(inventoryItem) !== handleKey) {
+        return inventoryMovementError("ERP_FULFILLMENT_INVENTORY_CONSERVATION_CONFLICT", "订单提手颜色与占用库存不一致或有待核实的旧库存，请先核对实物。");
+      }
       const projectedBefore = projectedOnHandByItem.has(reservation.inventoryItemId)
         ? projectedOnHandByItem.get(reservation.inventoryItemId)
         : Number(inventoryItem?.inStock ?? inventoryItem?.onHand ?? 0);
@@ -1806,32 +1846,23 @@ function cleanText(value) {
     if (!inventoryItem) {
       return inventoryMovementError(
         "LEGACY_FULFILLMENT_INVENTORY_NOT_MATCHED",
-        "Cannot deduct unreserved legacy fulfillment because no unique inventory item matched the order line.",
+        "没有匹配到唯一且已核实的成品库存，请先核对库存和商品规格。",
       );
     }
 
-    const onHandBefore = Math.max(0, Number(inventoryItem.inStock ?? inventoryItem.onHand ?? 0));
-    const reservedBefore = Math.max(0, Number(inventoryItem.reserved ?? 0));
-    const lockedBefore = Math.max(0, Number(inventoryItem.locked ?? inventoryItem.waitingPickupLocked ?? 0));
-    const shouldReleaseReserved = shouldReleaseLegacyReservedInventory(orderLine, fulfillment);
-    const reservedQtyChange = shouldReleaseReserved ? -Math.min(actualQty, reservedBefore) : 0;
-    const availableForUnreserved = Math.max(0, onHandBefore - reservedBefore - lockedBefore);
-    if (!shouldReleaseReserved && availableForUnreserved < actualQty) {
+    const onHandBefore = Math.max(0, Number(inventoryItem.inStock ?? inventoryItem.onHandQty ?? inventoryItem.onHand ?? 0));
+    // 备货只证明经手人清点过实物。没有本单占用明细，不能释放库存汇总中的任何占用。
+    const availableForUnreserved = availableFinishedGoodsQty(inventoryItem);
+    if (!Number.isSafeInteger(availableForUnreserved) || availableForUnreserved < actualQty) {
       return inventoryMovementError(
         "LEGACY_FULFILLMENT_AVAILABLE_INVENTORY_INSUFFICIENT",
-        "Cannot deduct unreserved legacy fulfillment because available inventory is insufficient.",
-      );
-    }
-    if (shouldReleaseReserved && onHandBefore < actualQty) {
-      return inventoryMovementError(
-        "LEGACY_FULFILLMENT_ON_HAND_INVENTORY_INSUFFICIENT",
-        "Cannot deduct unreserved legacy fulfillment because on-hand inventory is insufficient.",
+        "本单没有占用记录，可用库存不足。请先核对库存，不能使用其他订单的货。",
       );
     }
 
     return {
       inventoryReservations: [],
-      inventoryAdjustments: [{ inventoryItemId: inventoryItem.id, onHandQtyChange: -actualQty, reservedQtyChange }],
+      inventoryAdjustments: [{ inventoryItemId: inventoryItem.id, onHandQtyChange: -actualQty, reservedQtyChange: 0 }],
       inventoryLedgerEntries: [
         {
           ledgerId: nextPlainId("LEDGER", `${fulfillmentId}-LEGACY-OUT`),
@@ -1851,10 +1882,10 @@ function cleanText(value) {
           operatorId: input.operatorId ?? "U-OFFICE-A",
           confirmedBy: input.operatorId ?? "U-OFFICE-A",
           reason: input.notePrint === true ? "打印送货单 / 自提单扣减库存（订单没有占用，按同款库存扣）" : "旧单无 reservation，经库存匹配后完成出库扣减",
-          remark: shouldReleaseReserved ? `同步释放旧汇总占用 ${Math.abs(reservedQtyChange)}` : "未发现旧汇总占用，仅扣在库",
+          remark: "本单没有占用明细，仅扣可用库存",
         },
       ],
-      inventoryDeductionMode: shouldReleaseReserved ? "legacy_reserved_stock_match" : "legacy_available_stock_match",
+      inventoryDeductionMode: "legacy_available_stock_match",
     };
   }
 
@@ -2015,12 +2046,8 @@ function cleanText(value) {
   function findUniqueMatchingInventory(workspace, line) {
     const matches = (workspace.inventories ?? []).filter(
       (item) =>
-        item.size === line.size &&
-        item.color === (line.color ?? line.bagColor) &&
-        item.handle === (line.handle ?? line.handleType) &&
-        item.style === line.style &&
-        !String(item.state ?? "").includes("待处理") &&
-        !String(item.state ?? "").includes("报废"),
+        matchesFinishedGoods(item, line) &&
+        isEligibleFinishedGoods(item),
     );
     return matches.length === 1 ? matches[0] : null;
   }
@@ -2145,20 +2172,6 @@ function isLegacyStockDeductionEligible(orderLine) {
   if (orderType.includes("现货") || orderType.includes("通货")) return true;
   const printFlag = String(orderLine.print ?? orderLine.printFlag ?? "").trim();
   return printFlag === "否" || printFlag === "false" || printFlag === "";
-}
-
-function shouldReleaseLegacyReservedInventory(orderLine, fulfillment) {
-  const values = [
-    orderLine.inventory,
-    orderLine.inventoryStatus,
-    orderLine.status,
-    orderLine.lineStatus,
-    fulfillment.source,
-    fulfillment.status,
-  ]
-    .map((value) => String(value ?? ""))
-    .join(" ");
-  return /已占用|待提货锁定|已备货|reserved|locked/i.test(values);
 }
 
 function isCancelableFulfillment(fulfillment) {

@@ -22,11 +22,15 @@ const MAX_COLORS = MAX_PRINT_COLORS;
 export const MANUAL_PRINT_UNIT_PRICES = Object.freeze({ single: 0.09, double: 0.13 });
 export const MANUAL_PRINT_DEFAULT_BELOW_QTY = 1_000;
 
-export function resolvePrintMethod(row = {}, orderedQty = row.qty) {
+export function explicitPrintMethod(row = {}) {
   const explicit = String(row.printMethod ?? "").trim();
   if (["manual", "手工", "手工丝印"].includes(explicit)) return "manual";
   if (["machine", "大机器", "机器"].includes(explicit)) return "machine";
-  return Number(orderedQty) < MANUAL_PRINT_DEFAULT_BELOW_QTY ? "manual" : "machine";
+  return null;
+}
+
+export function resolvePrintMethod(row = {}, orderedQty = row.qty) {
+  return explicitPrintMethod(row) ?? (Number(orderedQty) < MANUAL_PRINT_DEFAULT_BELOW_QTY ? "manual" : "machine");
 }
 
 function colorsOf(colorCount) {

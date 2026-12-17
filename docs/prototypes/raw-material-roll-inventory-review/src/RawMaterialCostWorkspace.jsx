@@ -28,6 +28,7 @@ export function RawMaterialCostWorkspace({ formal }) {
   const [selectedId, setSelectedId] = useState("");
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [marginConflict, setMarginConflict] = useState(null);
   const pending = useRef(false);
   const permissionContext = formal.permissionContext || {};
   const canViewCost = hasEffectivePermission(permissionContext, "raw_material.cost.view");
@@ -48,16 +49,29 @@ export function RawMaterialCostWorkspace({ formal }) {
     pending.current = true;
     setSaving(true);
     setSaveError("");
+    const revision = inbounds.find(item => item.id === inboundId).revision;
+    function failed(error) {
+      // This page does not load the order book. Only a server rejection of
+      // this specific review can reopen generation for an unchanged receipt.
+      if (action === "复核毛利快照" && error?.code === "RAW_MATERIAL_MARGIN_SOURCE_CONFLICT") {
+        setMarginConflict({ inboundId, revision });
+      } else if (action === "生成毛利快照" && error?.code === "RAW_MATERIAL_MARGIN_SNAPSHOT_ALREADY_GENERATED") {
+        setMarginConflict(null);
+        setSaveError("现有快照仍有效，请重新核对后复核。");
+        return null;
+      }
+      setSaveError(error?.message || "服务器未确认保存，请刷新核对后重试。");
+      return null;
+    }
     try {
       const result = await formal.actions.updateRawMaterialInbound(action, inboundId, options);
       if (result?.source !== "api" || result.inbound?.id !== inboundId) {
-        setSaveError(result?.error?.message || "服务器未确认保存，请刷新核对后重试。");
-        return null;
+        return failed(result?.error);
       }
+      if (marginConflict?.inboundId === inboundId) setMarginConflict(null);
       return result.inbound;
     } catch (error) {
-      setSaveError(error?.message || "保存失败，请核对网络后重试。");
-      return null;
+      return failed(error);
     } finally {
       pending.current = false;
       setSaving(false);
@@ -105,6 +119,8 @@ export function RawMaterialCostWorkspace({ formal }) {
           {saveError ? <p className="raw-material-cost-error" role="alert">{saveError}</p> : null}
           {saving ? <p className="raw-material-cost-saving" role="status">正在保存…</p> : null}
           <RawMaterialCostProcessingSections
+            inbounds={inbounds}
+            marginSourceChanged={marginConflict?.inboundId === selected.id && marginConflict.revision === selected.revision}
             actionStates={{ costDraft: blocked(state.costDraftState), costConfirm: blocked(state.costConfirmState), lossCalibration: blocked(state.lossCalibrationState), marginSnapshot: blocked(state.marginSnapshotState), marginReview: blocked(state.marginReviewState) }}
             canViewCost={state.canViewCost}
             money={money}

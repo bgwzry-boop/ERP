@@ -23,6 +23,7 @@ const baseReview = {
 const pay = (review, body, now) =>
   applySupplierPaymentConfirmation({
     workspace: { rawMaterialSupplierStatementReviews: [review] },
+    expectedRevision: review.revision,
     reviewId: review.reviewId,
     ...body,
     operatorId: "U-FINANCE-A",

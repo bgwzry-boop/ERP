@@ -333,6 +333,7 @@ export function createOfficeRawMaterialActions({
       operatorId: currentUserId,
       reviewId,
       idempotencyKey: options.idempotencyKey,
+      expectedRevision: options.expectedRevision,
       ...action.buildInput(options),
     });
     if (!isCurrent()) return null;

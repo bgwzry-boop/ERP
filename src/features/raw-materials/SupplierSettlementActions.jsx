@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { confirmInApp } from "../../shared/ui/confirmDialog.js";
 import { createOfficeIdempotencyKey } from "../../services/officeApiClientCore.js";
-import { supplierAmountCents } from "../../../shared/supplierSettlementMoney.js";
+import { supplierAmountCents, supplierPayableHold } from "../../../shared/supplierSettlementMoney.js";
 import { supplierStatementPeriod } from "../../../shared/supplierStatementPeriod.js";
+import { isMixedTubeDeduction, needsTubeConfirmation, supplierReturnOptions } from "../../../shared/supplierStatementVerification.js";
 import {
   nextSupplierSettlementAction,
   supplierPaymentRecords,
@@ -141,16 +142,16 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
 
   async function run(command) {
     if (submitting.current) return;
-    const request = pending || { ...command, idempotencyKey: createOfficeIdempotencyKey() };
+    const request = pending || { ...command, expectedRevision: record.revision, idempotencyKey: createOfficeIdempotencyKey() };
     if (request.id !== record.reviewId) return;
-    const { id, idempotencyKey, args = {} } = request;
+    const { id, idempotencyKey, expectedRevision, args = {} } = request;
     const actions = formal.actions;
     const write = {
-      review: () => actions.confirmSupplierStatementReview(id, args.decision, { adjustments: args.adjustments, idempotencyKey }),
+      review: () => actions.confirmSupplierStatementReview(id, args.decision, { adjustments: args.adjustments, idempotencyKey, expectedRevision }),
       period: () => actions.setSupplierStatementPeriod(id, { ...args, idempotencyKey }),
-      statement: () => actions.confirmSupplierStatement(id, idempotencyKey),
-      payable: () => actions.generateSupplierPayable(id, idempotencyKey),
-      payment: () => actions.confirmSupplierPayment(id, { ...args, idempotencyKey }),
+      statement: () => actions.confirmSupplierStatement(id, idempotencyKey, expectedRevision),
+      payable: () => actions.generateSupplierPayable(id, idempotencyKey, expectedRevision),
+      payment: () => actions.confirmSupplierPayment(id, { ...args, idempotencyKey, expectedRevision }),
     }[request.kind];
     if (!write) return;
     submitting.current = true;
@@ -173,7 +174,7 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
       savePendingSettlement(storageKey, null);
       onNotice?.(request.kind === "payment"
         ? (result.review.paymentStatus === "已确认付款" ? "已付清。" : `已登记，剩余 ${yuan(result.review.supplierPayableRemaining)}。`)
-        : request.success);
+        : supplierPayableHold(result.review) || request.success);
     } catch {
       setError(`${request.label}结果未确认。请按原操作再核对一次。`);
     } finally {
@@ -185,9 +186,18 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
   const id = record?.reviewId;
   const check = validateSupplierPaymentForm(record, form);
   const unresolvedRows = (record.rows ?? []).filter((row) => row.matchingStatus !== "matched" && !row.sourceReturnInboundId);
-  const unresolvedAdjustments = (record.adjustments ?? []).filter((item) => item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
-    && (supplierAmountCents(item.amount) === null || ["different", "missing_amount", "return_unconfirmed"].includes(item.calculationStatus) || (item.adjustmentType === "return_adjustment" && !item.sourceReturnInboundId && item.calculationStatus !== "manual_confirmed")));
-  const adjustmentResolved = (item) => supplierAmountCents(adjustmentInputs[item.id]?.amount) !== null && adjustmentInputs[item.id]?.note?.trim();
+  const returns = supplierReturnOptions(record.rows ?? [], record.adjustments ?? []);
+  const unresolvedAdjustments = (record.adjustments ?? []).filter((item) => needsTubeConfirmation(item)
+    || (item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
+      && (supplierAmountCents(item.amount) === null || ["different", "missing_amount", "return_unconfirmed"].includes(item.calculationStatus) || (item.adjustmentType === "return_adjustment" && !item.sourceReturnInboundId && item.calculationStatus !== "manual_confirmed"))));
+  const adjustmentResolved = (item) => {
+    const input = adjustmentInputs[item.id];
+    return supplierAmountCents(input?.amount) !== null && input?.note?.trim()
+      && (!isMixedTubeDeduction(item) || (item.supplierReportedAmount != null && (returns.length ? input.includedReturnKeys?.length : input.noReturnIncluded)));
+  };
+  function updateAdjustment(id, values) {
+    setAdjustmentInputs(current => ({ ...current, [id]: { ...current[id], ...values } }));
+  }
   const blockedReview = unresolvedRows.length > 0 || unresolvedAdjustments.some((item) => !adjustmentResolved(item))
     || record.summary?.status === "blocked" || (record.issues ?? []).some((item) => item.severity === "error");
   const needsPeriod = !supplierStatementPeriod(record.periodStart, record.periodEnd) &&
@@ -225,8 +235,19 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
         {unresolvedAdjustments.map((item) => <fieldset key={item.id}>
           <legend>{item.label || item.typeLabel}待核对</legend>
           {item.adjustmentType === "return_adjustment" ? <p>请核实退货单及抵扣依据。输入正数或负数均按扣款处理，仅扣一次。</p> : null}
-          <label>核实后金额（元）<input inputMode="decimal" step="0.01" type="number" value={adjustmentInputs[item.id]?.amount ?? ""} onChange={(event) => setAdjustmentInputs((current) => ({ ...current, [item.id]: { ...current[item.id], amount: event.target.value } }))} /></label>
-          <label>核对依据<input value={adjustmentInputs[item.id]?.note ?? ""} onChange={(event) => setAdjustmentInputs((current) => ({ ...current, [item.id]: { ...current[item.id], note: event.target.value } }))} /></label>
+          {isMixedTubeDeduction(item) ? <>
+            <p>勾选合计里已包含的退货，下方只填纸管扣款。{item.supplierReportedAmount == null ? "票面合计缺失，请补全月结单后重新上传。" : `票面合计 ${yuan(item.supplierReportedAmount)}。`}</p>
+            {returns.length ? returns.map(option => {
+              const keys = adjustmentInputs[item.id]?.includedReturnKeys ?? [];
+              return <label key={option.key}><input type="checkbox" checked={keys.includes(option.key)}
+                onChange={event => updateAdjustment(item.id, { includedReturnKeys: event.target.checked
+                  ? [...keys, option.key] : keys.filter(key => key !== option.key) })} />
+                {option.label} · {option.amount == null ? "待核对" : yuan(option.amount)}</label>;
+            }) : <label><input type="checkbox" checked={Boolean(adjustmentInputs[item.id]?.noReturnIncluded)}
+              onChange={event => updateAdjustment(item.id, { noReturnIncluded: event.target.checked })} />已核实本项没有退货，全部是纸管扣款</label>}
+          </> : null}
+          <label>{item.adjustmentType === "statement_control" ? "纸管明细合计（元，仅核对）" : item.adjustmentType === "paper_tube_deduction" ? "纸管扣款（元，按扣减处理）" : "核实后金额（元）"}<input inputMode="decimal" step="0.01" type="number" value={adjustmentInputs[item.id]?.amount ?? ""} onChange={event => updateAdjustment(item.id, { amount: event.target.value })} /></label>
+          <label>核对依据<input value={adjustmentInputs[item.id]?.note ?? ""} onChange={event => updateAdjustment(item.id, { note: event.target.value })} /></label>
         </fieldset>)}
         <div className="supplier-action-row">
         <button className="primary" disabled={busy || blockedReview || needsPeriod} onClick={async () => {
@@ -279,12 +300,14 @@ function SupplierReviewFacts({ record }) {
     <summary>明细和扣项</summary>
     <ul>{(record.rows ?? []).map((row) => <li key={row.id}>
       <strong>{row.documentNo || row.batchNo || row.productName || row.id}</strong>
+      {row.sourceRemark ? ` 原表备注：${row.sourceRemark}` : ""}
       {` ${row.documentDate || "日期待核对"} · ${row.color || ""} ${row.spec || ""} ${row.rollLabel || ""} · ${yuan(row.amount)}`}
       {row.matchingStatus !== "matched" && !row.sourceReturnInboundId && row.matchReasons?.length ? ` ${row.matchReasons.join("、")}` : ""}
       {` ${row.sourceReturnInboundId ? `关联退货单 ${row.sourceReturnInboundId}` : row.matchingStatus === "matched" ? `已匹配${row.matchedInboundId ? ` ${row.matchedInboundId}` : ""}` : "待匹配 / 核对"}`}
     </li>)}</ul>
     <ul>{(record.adjustments ?? []).map((item) => <li key={item.id}>
       <strong>{item.label || "扣项"}</strong> {formatSupplierStatementAdjustment(item)}
+      {item.sourceRemark ? ` 原表备注：${item.sourceRemark}` : ""}
       {item.calculationStatus === "different" ? ` 票面 ${yuan(item.supplierReportedAmount)}，计算 ${yuan(item.calculatedAmount)}` : ""}
       {item.adjustmentType === "statement_control" ? " 合计核对，不计入应付" : ""}
     </li>)}</ul>

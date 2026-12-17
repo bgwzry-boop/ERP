@@ -622,6 +622,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
       const result = await workspace.rawMaterialSupplierStatementReviewRepository.confirmReview({
         workspace,
         reviewId,
+        expectedRevision: body.expectedRevision,
         decision: body.decision,
         adjustments: body.adjustments,
         idempotencyKey: body.idempotencyKey,
@@ -652,6 +653,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
       const result = await workspace.rawMaterialSupplierStatementReviewRepository.confirmStatement({
         workspace,
         reviewId,
+        expectedRevision: body.expectedRevision,
         idempotencyKey: body.idempotencyKey,
         note: body.note,
         now: body.now,
@@ -669,6 +671,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
       const result = await workspace.rawMaterialSupplierStatementReviewRepository.generatePayableDraft({
         workspace,
         reviewId,
+        expectedRevision: body.expectedRevision,
         idempotencyKey: body.idempotencyKey,
         note: body.note,
         now: body.now,
@@ -687,6 +690,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
       const result = await workspace.rawMaterialSupplierStatementReviewRepository.confirmPayment({
         workspace,
         reviewId,
+        expectedRevision: body.expectedRevision,
         idempotencyKey: body.idempotencyKey,
         paidAmount: body.paidAmount ?? body.amount,
         roundingAmount: body.roundingAmount,

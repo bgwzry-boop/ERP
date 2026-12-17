@@ -5,6 +5,10 @@ import { applyRawMaterialTraceabilityAction } from "../server/rawMaterialTraceab
 import { createRawMaterialCostMarginBuilder } from "../server/rawMaterialCostMarginBuilderService.mjs";
 import { assertConsumptionProductionCurrent, newConsumptionAssociations } from "../server/rawMaterialConsumptionProductionGuard.mjs";
 import { toRawMaterialInboundActionSlug } from "../shared/rawMaterialInboundActionSlugs.js";
+import { buildRawMaterialPickList } from "../src/domain/rawMaterialTaskPicking.js";
+import { createLocalRawMaterialInboundRepository } from "../server/rawMaterialInboundRepository.mjs";
+import { handleProductionReadRoutes } from "../server/routes/productionReadRoutes.mjs";
+import { listOfficeProductionMachineQueue } from "../src/services/officeProductionPackingApiClient.js";
 
 const workspace = {
   productionTasks: [
@@ -72,6 +76,17 @@ const destination = (change) => ({ ...workspace,
   productionTasks: workspace.productionTasks.map((task) => task.id === "PT-B" ? { ...task, ...change } : task),
 });
 const transfer = { rollId: "ROLL-1", productionTaskId: "PT-B", reason: "B 单接着做" };
+const provisional = structuredClone(usedForA);
+Object.assign(provisional.rolls[0], {
+  ocrLineId: "L2", factoryColor: "", supplierColor: "宝蓝", factoryColorMappingStatus: "supplier_provisional",
+});
+const beforeMismatch = structuredClone(provisional);
+assert.throws(() => reassign(provisional, transfer), { code: "RAW_MATERIAL_PRODUCTION_TASK_COLOR_MISMATCH" });
+assert.deepEqual(provisional, beforeMismatch);
+provisional.rolls[0].supplierColor = "大红";
+assert.equal(reassign(provisional, transfer).rolls[0].factoryColor, "");
+provisional.rolls[0].supplierColor = "";
+assert.throws(() => reassign(provisional, transfer), { code: "RAW_MATERIAL_PRODUCTION_TASK_COLOR_REQUIRED" });
 for (const change of [{ publishedScheduleId: "" }, { taskStatus: "已完成" }, { taskStatus: "已关闭" }, { machineId: "" }]) {
   const invalid = destination(change);
   assert.throws(() => reassign(usedForA, transfer, invalid), { code: "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT" });
@@ -141,3 +156,46 @@ const candidateTasks = [
 const eligible = buildReassignCandidates({ roll: issued.rolls[0], productionTasks: candidateTasks, orderLines: workspace.orderLines });
 assert.deepEqual(eligible.map((item) => item.productionTaskId).sort(), ["MACHINE-2", "SILK-POOL"]);
 console.log("reassign candidates ok: 只列同颜色、还在做的订单");
+
+// The scanner reloads from a live-stock list that excludes fully consumed rolls.
+// Its task totals must still include the work that was actually done.
+const queueItems = workspace.productionTasks.slice(0, 2).map(task => ({ ...task, size: "30*37*10", bagColor: "大红" }));
+const stockPermissions = ["production.read", "raw_material.stock.read", "raw_material.issue.create"];
+async function readPickQueue(receipt, permissions = stockPermissions, firstReleaseScope = null) {
+  const repository = createLocalRawMaterialInboundRepository({ store: {} });
+  const additionalReceipt = { rawMaterialIssueRecords: [{ productionTaskId: "OTHER-MACHINE", rollId: "PRIVATE", issuedWeightKg: 99 }] };
+  return listOfficeProductionMachineQueue({ query: { includeMaterialPicks: 1 } }, { fetchImpl: async input => {
+    let result;
+    await handleProductionReadRoutes({
+      url: new URL(input), permissionContext: { user: { defaultMachineId: "BAG-01" }, actionPermissions: permissions },
+      workspace: { rawMaterialInboundRepository: repository, rawMaterialInbounds: [receipt, additionalReceipt], firstReleaseScope },
+      buildProductionMachineQueueResponse: ({ query }) => {
+        assert.equal(query.get("machineId"), "BAG-01");
+        return { items: queueItems, total: queueItems.length };
+      },
+      sendJson: (_, status, body) => {
+        assert.doesNotMatch(JSON.stringify(body), /OTHER-MACHINE|PRIVATE|unitPrice|supplierName|issueRecordId/);
+        result = Response.json(body, { status });
+      },
+    });
+    return result;
+  } });
+}
+for (const receipt of [moved, usedForB]) {
+  const result = await readPickQueue(receipt);
+  assert.equal(result.source, "api", result.error?.message);
+  assert.deepEqual(result.items.map(item => item.materialPick), [{ rollCount: 1, weightKg: 20 }, { rollCount: 1, weightKg: 80 }]);
+  const picks = buildRawMaterialPickList({ queueItems: result.items, inbounds: [] });
+  assert.deepEqual(picks.map(task => [task.productionTaskId, task.remainingWeightKg]), [["PT-A", 9.484]]);
+  assert.deepEqual(buildRawMaterialPickList({ queueItems, inbounds: [receipt] }), picks);
+}
+const afterFullTransfer = await readPickQueue(allB);
+assert.deepEqual(afterFullTransfer.items[0].materialPick, { rollCount: 0, weightKg: 0 });
+assert.deepEqual(afterFullTransfer.items[1].materialPick, { rollCount: 1, weightKg: 100 });
+assert.equal((await readPickQueue(moved, stockPermissions.slice(0, 2))).error.code, "RAW_MATERIAL_PICK_ACCESS_DENIED");
+assert.equal((await readPickQueue(moved, stockPermissions, "raw_material_only")).error.code, "RAW_MATERIAL_PICK_ACCESS_DENIED");
+const incomplete = await listOfficeProductionMachineQueue({ query: { includeMaterialPicks: 1 } }, {
+  fetchImpl: async () => Response.json({ items: queueItems }),
+});
+assert.notEqual(incomplete.source, "api", "没有汇总不能把已领量算为零");
+console.log("PASS 机台范围内按净领用显示，整卷用完后仍准确，首批与非领料岗位均不可读。");

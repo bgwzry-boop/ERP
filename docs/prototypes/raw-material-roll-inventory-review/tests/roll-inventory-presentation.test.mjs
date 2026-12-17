@@ -5,6 +5,7 @@ import {
   compactRollCode,
   compactSupplierName,
   resolveInventoryRollStatus,
+  resolveInventoryRollWeight,
   resolveRollSpecification,
   resolveRollWidth,
   sortInventoryRollsByWidth,
@@ -84,5 +85,18 @@ test("unreviewed OCR drafts never masquerade as leftover inventory", () => {
   ), "余料待复核");
   assert.equal(resolveInventoryRollStatus({}, { inventoryStatus: "可用", weightKg: 12.5 }), "可用");
   assert.equal(resolveInventoryRollStatus({}, { inventoryStatus: "可用", weightKg: 0 }), "", "legacy zero-weight rows must not enter available inventory");
-  assert.equal(resolveInventoryRollStatus({}, { inventoryStatus: "不可用", machineId: "PRINT-01" }), "机边领用");
+  assert.equal(resolveInventoryRollStatus({}, { inventoryStatus: "不可用", machineId: "PRINT-01" }), "", "a machine ID alone is not evidence of machine-side inventory");
+  assert.equal(resolveInventoryRollStatus({}, { inventoryStatus: "机边领用", machineId: "PRINT-01", weightKg: 80 }), "机边领用");
+});
+
+test("stock keeps each OCR line's dimensions and excludes consumed rolls", () => {
+  const inbound = { widthCm: 80, gramWeightGsm: 78, ocrLines: [{}, {}] };
+  const second = { ocrLineId: "L2", spec: "90克*88cm" };
+  const spec = resolveRollSpecification(inbound, second);
+  assert.equal(spec.widthCm, 88);
+  assert.equal(spec.gramWeightGsm, 90);
+  assert.equal(spec.fullLabel, "90克 × 88cm");
+  assert.equal(resolveRollWidth(inbound, { ...second, spec: "90g*1600m" }).widthCm, 0);
+  assert.equal(resolveInventoryRollStatus(inbound, { inventoryStatus: "已消耗", machineId: "BAG-01", weightKg: 100 }), "");
+  assert.equal(resolveInventoryRollWeight({ inventoryStatus: "机边领用", weightKg: 20, leftoverReviewedWeightKg: 100 }), 20);
 });

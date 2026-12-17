@@ -1,4 +1,5 @@
 import { payrollAttendanceBasis, payrollAttendanceChanged } from "./payrollAttendanceBasis.mjs";
+import { payrollDisbursement } from "../../shared/payrollDisbursement.js";
 import { payrollPositionOn } from "./employeePayrollPosition.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { validateBusinessAttachment } from "./businessAttachmentValidationService.mjs";
@@ -1075,9 +1076,9 @@ export function createAttendancePayrollService(dependencies = {}) {
       ["positionAllowance", "岗位补贴"], ["seniorityAward", "工龄奖"],
       ["performanceAward", "绩效/奖励"], ["overtimeWage", "加班工资"],
       ["leaveDeduction", "请假/缺勤扣款"], ["otherDeduction", "其他扣款"],
-      ["grossWage", "应发工资"], ["netWage", "实发工资"],
+      ["grossWage", "扣款前工资"], ["netWage", "扣暂存前净额"],
       ["insuranceDepositWithheld", "保险押金（年底结算）"], ["heldWage", "压月工资（年底结算）"],
-      ["payableNow", "本次发放"], ["acknowledgedAt", "工资确认（员工手机）"],
+      ["payableNow", "本次应发"], ["paymentStatus", "发放状态"], ["acknowledgedAt", "工资确认（员工手机）"],
     ].map(([key, label]) => ({ key, label }));
     const rows = (workspace.payrollLines ?? [])
       .filter((line) => line.payrollRunId === payrollRunId)
@@ -1100,11 +1101,12 @@ export function createAttendancePayrollService(dependencies = {}) {
           netWage: nonNegativeNumber(line.netWage),
           insuranceDepositWithheld: nonNegativeNumber(line.calculation?.withholding?.insuranceDepositWithheld),
           heldWage: nonNegativeNumber(line.calculation?.withholding?.heldWage),
-          acknowledgedAt: cleanText((workspace.payslipAcknowledgements ?? [])
-            .find((item) => item.payrollLineId === line.id)?.acknowledgedAt).slice(0, 10),
           payableNow: line.calculation?.withholding
             ? nonNegativeNumber(line.calculation.withholding.payableNow)
             : nonNegativeNumber(line.netWage),
+          paymentStatus: payrollDisbursement(line, payrollRun).paymentStatus,
+          acknowledgedAt: cleanText((workspace.payslipAcknowledgements ?? [])
+            .find((item) => item.payrollLineId === line.id)?.acknowledgedAt).slice(0, 10),
         };
       });
     const digest = sha256(JSON.stringify({ payrollRun, columns, rows }));
@@ -1841,7 +1843,7 @@ function projectPayslip({ line, run }, workspace) {
     payrollMonth: run.payrollMonth,
     revision: Number(run.revision) || 1,
     status: run.status,
-    statusLabel: run.status === "paid" ? "已发放" : "已复核，待发放",
+    statusLabel: payrollDisbursement(line, run).paymentStatus,
     paidAt: run.status === "paid" ? cleanText(run.paidAt) : "",
     calculationMode: cleanText(line.calculation?.calculationMode),
     attendanceHours: round((Number(line.attendanceWorkMinutes) || 0) / 60, 2),

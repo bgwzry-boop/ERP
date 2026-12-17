@@ -340,7 +340,8 @@ export async function checkApiWithPostgresRepositories(runtime) {
 
   const executedF002BeforeLegacy=queryJson("SELECT to_jsonb(f) AS result FROM fulfillment_records f WHERE id='F002'");
   runPsql(
-    `INSERT INTO order_lines(id,biz_no,order_id,customer_id,product_name,order_type,size,bag_color,handle_type,style,original_qty,fulfillment_method,line_status,created_by)
+    `UPDATE inventory_items SET on_hand_qty=2400, reserved_qty=1200 WHERE id='25*32*10-白色-加长提-空白袋-B区-服装';
+      INSERT INTO order_lines(id,biz_no,order_id,customer_id,product_name,order_type,size,bag_color,handle_type,style,original_qty,fulfillment_method,line_status,created_by)
       SELECT 'OL-LIVE-LEGACY-001','OL-LIVE-LEGACY-001',order_id,customer_id,product_name,order_type,size,bag_color,handle_type,style,1200,'送货','已备货','U-OFFICE-A' FROM order_lines WHERE id='ORD-0629-002-01';
       INSERT INTO fulfillment_records(id,biz_no,order_line_id,customer_id,customer_snapshot,method,expected_qty,actual_qty,status,created_by)
       SELECT 'F-LIVE-LEGACY-001','F-LIVE-LEGACY-001','OL-LIVE-LEGACY-001',customer_id,customer_snapshot,'送货',1200,1200,'已备货','U-OFFICE-A' FROM fulfillment_records WHERE id='F002';

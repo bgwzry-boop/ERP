@@ -9,6 +9,7 @@ import {
 import { useMemo, useState } from "react";
 import { MobileRoleBottomNavigation } from "../../shared/ui/MobileRoleBottomNavigation.jsx";
 import { isWarehouseTaskVisible } from "../../../shared/warehousePaperTrust.js";
+import { warehousePaperQuantity } from "./warehousePaperQuantity.js";
 import { RawMaterialSupplierReturnEntry } from "../raw-materials/RawMaterialSupplierReturnEntry.jsx";
 
 const MOBILE_VIEWS = [
@@ -33,11 +34,17 @@ export function WarehouseMobilePage({
   );
   const pendingTasks = visibleTasks.filter((item) => !item.physicalOutboundAt && item.status !== "已交付");
   const selected = visibleTasks.find((item) => item.id === selectedId) ?? pendingTasks[0] ?? visibleTasks[0] ?? null;
-  const line = selected ? helpers.findOrderLine?.(orderLines, selected.lineId ?? selected.orderLineId) : null;
+  function taskDetails(task) {
+    const id = task.lineId ?? task.orderLineId;
+    const line = helpers.findOrderLine?.(orderLines, id) ?? orderLines.find(row => (row.id ?? row.orderLineId) === id);
+    const { qty, reason } = warehousePaperQuantity(task, line);
+    const goods = line && qty
+      ? helpers.getFulfillmentGoodsDisplay?.(task, { ...line, qty })
+      : null;
+    return { qty, reason, goods: goods || (qty ? task.goods : line?.product) || task.goods || "货品待确认" };
+  }
+  const { qty, reason, goods } = selected ? taskDetails(selected) : {};
   const customer = selected ? helpers.findCustomer?.(selected.customerId) : null;
-  const goods = selected
-    ? helpers.getFulfillmentGoodsDisplay?.(selected, line) || selected.goods || line?.product || "货品待确认"
-    : "";
   const paperReady = selected?.paperOutboundStatus === "已交库房";
   const currentStep = getWarehouseStep(selected);
 
@@ -83,7 +90,7 @@ export function WarehouseMobilePage({
               <div className="warehouse-mobile-quantity">
                 <div><span>货品</span><strong>{goods}</strong></div>
                 <dl>
-                  <div><dt>应出数量</dt><dd>{selected.qty ?? 0}<small> 个</small></dd></div>
+                  <div><dt>应出数量</dt><dd>{qty ? <>{qty}<small> 个</small></> : "待核实"}</dd></div>
                   <div><dt>包裹</dt><dd>{selected.packages || "待确认"}</dd></div>
                 </dl>
               </div>
@@ -93,23 +100,29 @@ export function WarehouseMobilePage({
                 <div><dt>纸质出库单</dt><dd>{formatPaperState(selected)}</dd></div>
                 <div><dt>库位来源</dt><dd>{selected.zone || selected.source || "待确认"}</dd></div>
               </dl>
-              <section className={`warehouse-mobile-next-step${paperReady ? " ready" : ""}`}>
-                <strong>{paperReady ? "下一步：核对纸单与实物" : selected.status === "已备货" ? "下一步：等待当前纸单核对" : "下一步：先找货并备货"}</strong>
-                <p>{paperReady
-                  ? "核对版本、规格和数量一致后提交。"
-                  : "可先登记备货；纸单到达并核对后再登记实物出库。"}</p>
-              </section>
-              {paperReady && selected.outboundPackageReadiness?.ready === false ? (
-                <p className="warehouse-mobile-alert" role="status">{selected.outboundPackageReadiness.reason}</p>
-              ) : null}
-              {paperReady ? (
-                <button className="warehouse-mobile-primary" onClick={() => onAction?.("回录库房结果", selected.id)} type="button">
-                  <FileTextOutlined /> 核对纸单并回录结果
-                </button>
+              {reason ? (
+                <p className="warehouse-mobile-alert" role="alert">{reason}</p>
               ) : (
-                <button className="warehouse-mobile-primary" disabled={selected.status === "已备货" || Boolean(selected.physicalOutboundAt)} onClick={() => onAction?.("登记库房备货", selected.id)} type="button">
-                  <FileTextOutlined /> {selected.status === "已备货" ? "已登记备货，等待当前纸质出库单" : "登记已备货"}
-                </button>
+                <>
+                  <section className={`warehouse-mobile-next-step${paperReady ? " ready" : ""}`}>
+                    <strong>{paperReady ? "下一步：核对纸单与实物" : selected.status === "已备货" ? "下一步：等待当前纸单核对" : "下一步：先找货并备货"}</strong>
+                    <p>{paperReady
+                      ? "核对版本、规格和数量一致后提交。"
+                      : "可先登记备货；纸单到达并核对后再登记实物出库。"}</p>
+                  </section>
+                  {paperReady && selected.outboundPackageReadiness?.ready === false ? (
+                    <p className="warehouse-mobile-alert" role="status">{selected.outboundPackageReadiness.reason}</p>
+                  ) : null}
+                  {paperReady ? (
+                    <button className="warehouse-mobile-primary" onClick={() => onAction?.("回录库房结果", selected.id)} type="button">
+                      <FileTextOutlined /> 核对纸单并回录结果
+                    </button>
+                  ) : (
+                    <button className="warehouse-mobile-primary" disabled={selected.status === "已备货" || Boolean(selected.physicalOutboundAt)} onClick={() => onAction?.("登记库房备货", selected.id)} type="button">
+                      <FileTextOutlined /> {selected.status === "已备货" ? "已登记备货，等待当前纸质出库单" : "登记已备货"}
+                    </button>
+                  )}
+                </>
               )}
               {(selected.status?.includes("数量") || selected.status?.includes("无法")) ? (
                 <p className="warehouse-mobile-alert" role="alert"><WarningOutlined /> 当前任务存在异常，等待办公室处理后再继续。</p>
@@ -124,13 +137,16 @@ export function WarehouseMobilePage({
       {view === "pending" ? (
         <section className="warehouse-mobile-queue" aria-label="库房待处理任务">
           <header><div><h2>待处理任务</h2></div><strong>{pendingTasks.length}</strong></header>
-          {pendingTasks.length ? pendingTasks.map((task) => (
-            <button key={task.id} onClick={() => openTask(task.id)} type="button">
-              <span>{helpers.findCustomer?.(task.customerId)?.name || task.id}</span>
-              <strong>{helpers.getFulfillmentGoodsDisplay?.(task, helpers.findOrderLine?.(orderLines, task.lineId ?? task.orderLineId)) || task.goods}</strong>
-              <small>{task.qty ?? 0} 个 · {task.method || "方式待确认"} · {formatPaperState(task)}</small>
-            </button>
-          )) : <p>当前没有待处理任务。</p>}
+          {pendingTasks.length ? pendingTasks.map((task) => {
+            const detail = taskDetails(task);
+            return (
+              <button key={task.id} onClick={() => openTask(task.id)} type="button">
+                <span>{helpers.findCustomer?.(task.customerId)?.name || task.id}</span>
+                <strong>{detail.goods}</strong>
+                <small>{detail.qty ? `${detail.qty} 个` : "数量待核实"} · {task.method || "方式待确认"} · {formatPaperState(task)}</small>
+              </button>
+            );
+          }) : <p>当前没有待处理任务。</p>}
         </section>
       ) : null}
 

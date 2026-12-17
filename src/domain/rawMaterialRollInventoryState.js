@@ -127,7 +127,7 @@ function buildRollRecord(inbound = {}, roll = {}) {
     supplierRollNo: cleanText(roll.supplierRollNo),
     receivedAt: cleanText(roll.labelVerifiedAt || inbound.reviewedAt || inbound.receivedAt),
     receivedDate: formatDate(roll.labelVerifiedAt || inbound.reviewedAt || inbound.receivedAt),
-    color: cleanText(roll.factoryColor || roll.supplierColor || inbound.factoryColor || inbound.supplierColor) || "颜色待补",
+    color: cleanText(roll.factoryColor || roll.supplierColor || header.factoryColor || header.supplierColor) || "颜色待补",
     specRaw,
     specDisplay: formatRawMaterialMobileSpec(specRaw) || "规格待补",
     widthCm,

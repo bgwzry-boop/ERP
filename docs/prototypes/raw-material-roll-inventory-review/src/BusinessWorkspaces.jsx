@@ -1,4 +1,5 @@
 import { CustomerAddressPanel } from "./CustomerAddressPanel.jsx";
+import { incomingRollCountOf, isIncomingRollsLine } from "../../../../shared/externalPrintQuantity.js";
 import { getAuthWorkspaceIdentity } from "../../../../src/app/useSignedPreviewSessionRenewal.js";
 import { isVoidedStatement } from "../../../../shared/statementPaymentPolicy.js";
 import { CustomerProfilePanel } from "./CustomerProfilePanel.jsx";
@@ -63,6 +64,7 @@ import { completedBusinessWorkspaceIds } from "./workspaceCoverage.js";
 import { optionalFinancialAmount } from "../../../../src/services/officeStatementSelectors.js";
 import { getOrderProgress } from "./orderProgress.js";
 import { SupplierSettlementActionPanel, SupplierStatementUpload } from "./SupplierSettlementActions.jsx";
+import { supplierSettlementState } from "../../../../shared/reviewListSemantics.js";
 import { supplierPaymentTotals } from "./supplier-settlement-model.js";
 
 const OrderPrintGroupCorrectionDialog = lazy(() => import("./OrderPrintGroupCorrectionDialog.jsx").then(module => ({default:module.OrderPrintGroupCorrectionDialog})));
@@ -186,6 +188,9 @@ function buildProductionRows(tasks = [], orderLines = [], customerNames = new Ma
       machineId: taskFacts.machineId,
       color: taskLine.bagColor || taskLine.color,
     };
+    const quantityLabel = isIncomingRollsLine(line)
+      ? incomingRollCountOf(line) ? `来料 ${incomingRollCountOf(line)} 卷` : "卷数待核对"
+      : `${formatNumber(line.qty)}个`;
     return {
       id: task.productionTaskId,
       sourceTask: task,
@@ -196,7 +201,7 @@ function buildProductionRows(tasks = [], orderLines = [], customerNames = new Ma
     customerName(line, customerNames),
     line.product,
     `${line.size} · ${getLineColorSpecLabel(line) || line.color}`,
-    `${formatNumber(line.qty)}个`,
+    quantityLabel,
     // P2-02: a silk-screen printer's own claim shows who took it.
     `${productionMachineLabel(line, machineLabels)}${taskFacts.claimedByName ? ` · ${taskFacts.claimedByName}领` : ""}`,
     line.status,
@@ -210,7 +215,7 @@ function buildProductionRows(tasks = [], orderLines = [], customerNames = new Ma
     ["货品", line.product],
     ["规格", line.size],
     ["颜色", getLineColorSpecLabel(line) || line.color],
-    ["计划数量", `${formatNumber(line.qty)}个`],
+    ["计划数量", quantityLabel],
     ["执行机台", productionMachineLabel(line, machineLabels)],
     ...(taskFacts.claimedByName ? [["领取人", `${taskFacts.claimedByName}（丝印工自己领）`]] : []),
     ["内部工序", line.status],
@@ -372,6 +377,9 @@ function buildFulfillmentRows(items = [], orderLines = []) {
       zone: item.zone || "待确认",
       status,
       orderedQty,
+      orderedText: progress?.qtyBasis === "incoming_rolls"
+        ? progress.incomingRollCount ? `${progress.incomingRollCount}卷` : "卷数待核对"
+        : quantityText(orderedQty),
       shippedBeforeQty,
       currentQty,
       remainingQty,
@@ -755,7 +763,7 @@ function FulfillmentWorkspace({ formal, onNavigate, focus = null }) {
     <aside className="business-detail-panel fulfillment-detail">
       <header><span>{selected ? `${selected.customer} · ${selected.orderLineId || selected.id}` : "当前选中 · 出库交付"}</span><h2>{selected?.productTitle || "暂无交付任务"}</h2>{selected && selected.goods !== selected.productTitle ? <p className="business-detail-subtitle">{selected.goods}</p> : null}{selected ? <StateText>{selected.status}</StateText> : null}</header>
       <div className="business-detail-scroll">{selected ? <>
-        <section className="fulfillment-summary-qty" aria-label="交付数量"><dl className="fulfillment-progress-facts"><div><dt>订货数量</dt><dd>{quantityText(selected.orderedQty)}</dd></div><div><dt>累计实出</dt><dd>{quantityText(selected.shippedBeforeQty)}</dd></div><div className="current"><dt>{selected.currentQtyLabel}</dt><dd>{quantityText(selected.currentQty)}</dd></div><div><dt>剩余未实出</dt><dd>{quantityText(selected.remainingQty)}</dd></div></dl>{selected.batchProgress ? <p className="fulfillment-batch-progress">{selected.batchProgress}</p> : null}</section>
+        <section className="fulfillment-summary-qty" aria-label="交付数量"><dl className="fulfillment-progress-facts"><div><dt>订货数量</dt><dd>{selected.orderedText}</dd></div><div><dt>累计实出</dt><dd>{quantityText(selected.shippedBeforeQty)}</dd></div><div className="current"><dt>{selected.currentQtyLabel}</dt><dd>{quantityText(selected.currentQty)}</dd></div><div><dt>剩余未实出</dt><dd>{quantityText(selected.remainingQty)}</dd></div></dl>{selected.batchProgress ? <p className="fulfillment-batch-progress">{selected.batchProgress}</p> : null}</section>
         <div className="fulfillment-primary-actions">{canOpenStatement ? <button className="primary" type="button" onClick={() => onNavigate?.("customer-statements")}>打开对账收款</button> : <p>请由财务或办公室核对正式账单。</p>}</div>
         {selected.status === "送货异常" ? <DriverExceptionResolutionPanel authState={{...formal.authState,permissions:formal.permissionContext}} fulfillmentId={selected.id} onResolved={()=>void formal.actions.refreshAll()} /> : null}
         <DesktopFulfillmentOperations fulfillment={formal.data.fulfillments.find(item => (item.id || item.fulfillmentId) === selected.id)} formal={formal} />
@@ -777,18 +785,6 @@ function supplierSettlementPeriod(record = {}) {
   if (explicit) return explicit;
   const match = String(record.fileName || "").match(/(20\d{2})[年._/-]?(1[0-2]|0?[1-9])(?!\d)/u);
   return match ? `文件标记 ${match[1]}年${String(match[2]).padStart(2, "0")}月` : "账期待确认";
-}
-
-function supplierSettlementState(record = {}) {
-  const statementConfirmed = Boolean(record.statementConfirmationId) || record.reviewStatus === "statement_confirmed";
-  const payableReady = Boolean(record.supplierPayableId || record.supplierPayableDraft);
-  const paymentRegistered = Boolean(record.supplierPaymentRecord);
-  // A partial installment has a confirmation id but is not settled yet.
-  const paymentConfirmed = record.paymentStatus === "已确认付款" || (Boolean(record.supplierPaymentConfirmationId) && !record.paymentStatus);
-  const partiallyPaid = record.paymentStatus === "部分付款";
-  const completedCount = paymentConfirmed ? 4 : paymentRegistered ? 3 : payableReady ? 2 : statementConfirmed ? 1 : 0;
-  const label = paymentConfirmed ? "已付款" : partiallyPaid ? "部分付款" : paymentRegistered ? "付款待确认" : payableReady ? "待付款登记" : statementConfirmed ? "待生成应付" : "待对账确认";
-  return { completedCount, label };
 }
 
 function SettlementFlow({ completedCount }) {
@@ -841,8 +837,10 @@ function SupplierSettlementWorkspace({ formal }) {
     <aside className="business-detail-panel supplier-settlement-detail">
       <header><span>{selected?.id || "当前选中 · 供应商月结"}</span><h2>{selected?.supplierName || "暂无月结复核"}</h2>{selected ? <StateText>{selected.settlementState.label}</StateText> : null}</header>
       <div className="business-detail-scroll">{selected ? <>
-        <section className="business-detail-section"><h3>结算进度</h3><SettlementFlow completedCount={selected.settlementState.completedCount} /></section>
-        <section className="business-detail-section"><h3>对账事实</h3><dl className="business-facts"><div><dt>对账期间</dt><dd>{selected.period}</dd></div><div><dt>对账文件</dt><dd>{selected.fileName || "待确认"}</dd></div><div><dt>匹配结果</dt><dd>{selected.summaryText || `匹配 ${selected.summary?.matchedRowCount || 0}，差异 ${(selected.summary?.unmatchedRowCount || 0) + (selected.summary?.candidateRowCount || 0)}`}</dd></div><div><dt>当前状态</dt><dd>{selected.status || selected.reviewStatus || "待复核"}</dd></div></dl></section>
+        <section className="business-detail-section"><h3>结算进度</h3>{selected.settlementState.paymentOnHold
+          ? <p>{selected.settlementState.label}</p>
+          : <SettlementFlow completedCount={selected.settlementState.completedCount} />}</section>
+        <section className="business-detail-section"><h3>对账事实</h3><dl className="business-facts"><div><dt>对账期间</dt><dd>{selected.period}</dd></div><div><dt>对账文件</dt><dd>{selected.fileName || "待确认"}</dd></div><div><dt>匹配结果</dt><dd>{selected.summaryText || `匹配 ${selected.summary?.matchedRowCount || 0}，差异 ${(selected.summary?.unmatchedRowCount || 0) + (selected.summary?.candidateRowCount || 0)}`}</dd></div><div><dt>当前状态</dt><dd>{selected.settlementState.paymentOnHold ? selected.settlementState.label : selected.status || selected.reviewStatus || "待复核"}</dd></div></dl></section>
         <section className="business-detail-section"><h3>应付与付款</h3><dl className="business-facts"><div><dt>应付草稿</dt><dd>{selected.supplierPayableId || "尚未生成"}</dd></div><div><dt>应付金额</dt><dd>{moneyText(selected.payableAmount)}</dd></div><div><dt>已付合计</dt><dd>{moneyText(selected.paidAmount)}</dd></div><div><dt>付款凭证</dt><dd>{selected.supplierPaymentRecord?.paymentReferenceNo || selected.supplierPaymentRecord?.paymentVoucherNo || "尚未登记"}</dd></div></dl><div className="business-boundary"><InfoCircleOutlined /><div><strong>{selected.demoReadOnly ? "本地评审只读样例" : "一张月结单对应一个结算对象"}</strong><p>{selected.demoReadOnly ? "用于核对完整结算链路的显示效果；不会执行对账、应付或付款写入。" : "对账确认、生成应付、付款登记和付款确认是四个独立阶段；本页只展示服务器已有证据，不代替财务操作。"}</p></div></div></section>
         {formal.actions.confirmSupplierPayment ? <SupplierSettlementActionPanel key={`${formal.operatorId}:${selected.id}`} formal={formal} onNotice={setNotice} record={selected} /> : null}
         {notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}
@@ -943,13 +941,13 @@ function FinishedGoodsInventoryWorkspace({ category, formal, onNavigate, title }
       <div className="finished-goods-table-scroll">
       <div className="finished-goods-table" role="table" aria-label="成品库存列表">
         <div className="finished-inventory-row head" role="row"><span>通货类型</span><span>规格（cm）</span><span>颜色 / 图案</span><span>库位</span><span>在库</span><span>库存结构</span></div>
-        <div className="business-table-body">{rows.length ? rows.map((row) => <button aria-pressed={selected?.id === row.id} className={`finished-inventory-row${selected?.id === row.id ? " selected" : ""}`} key={row.id} onClick={() => { setSelectedId(row.id); setNotice(""); }} role="row" type="button"><span><SemanticOrderTag kind="business" value={row.goodsType} /></span><span className="finished-inventory-spec"><strong>{row.size}</strong></span><span className="finished-inventory-attributes"><FactoryColorLabel color={row.color} /><span>· {row.handle}{row.pattern !== "—" ? ` · ${row.pattern}` : ""}</span></span><span className="finished-inventory-location">{row.zone}</span><strong className="finished-inventory-total">{formatNumber(row.inStock)}</strong><InventoryAllocation stock={row} /></button>) : <div className="business-empty"><SearchOutlined /><strong>{categoryRecords.length ? "没有匹配的成品库存" : `还没有${title.replace("库存", "")}库存记录`}</strong><span>{categoryRecords.length ? "切换通货类型或调整搜索条件后重试。" : "收货或生产入库后，成品会出现在这里。"}</span></div>}</div>
+        <div className="business-table-body">{rows.length ? rows.map((row) => <button aria-pressed={selected?.id === row.id} className={`finished-inventory-row${selected?.id === row.id ? " selected" : ""}`} key={row.id} onClick={() => { setSelectedId(row.id); setNotice(""); }} role="row" type="button"><span><SemanticOrderTag kind="business" value={row.goodsType} /></span><span className="finished-inventory-spec"><strong>{row.size}</strong></span><span className="finished-inventory-attributes"><FactoryColorLabel color={row.color} /><span title={[row.handle, row.handleColor, row.pattern !== "—" && row.pattern].filter(Boolean).join(" · ")}>· {row.handleColorReviewRequired ? "提手待核实" : row.handleColor ? `${row.handleColor}提${row.handle === "普通提" ? "" : " · " + row.handle}` : row.handle}{row.pattern !== "—" ? ` · ${row.pattern}` : ""}</span></span><span className="finished-inventory-location">{row.zone}</span><strong className="finished-inventory-total">{formatNumber(row.inStock)}</strong><InventoryAllocation stock={row} /></button>) : <div className="business-empty"><SearchOutlined /><strong>{categoryRecords.length ? "没有匹配的成品库存" : `还没有${title.replace("库存", "")}库存记录`}</strong><span>{categoryRecords.length ? "切换通货类型或调整搜索条件后重试。" : "收货或生产入库后，成品会出现在这里。"}</span></div>}</div>
       </div>
       </div>
     </section>
     <aside className="business-detail-panel finished-goods-detail finished-inventory-detail">
       <header>{selected ? <div className="finished-inventory-detail-meta"><SemanticOrderTag kind="business" value={selected.goodsType} /><span className="finished-inventory-trust"><CheckCircleOutlined />{selected.trust}</span></div> : null}<h2 className="finished-inventory-detail-title">{selected ? <><strong>{selected.size}</strong><span>·</span><FactoryColorLabel color={selected.color} /></> : "暂无库存项"}</h2>{selectedException ? <StateText>{selectedException}</StateText> : null}</header>
-      <div className="business-detail-scroll">{selected ? <><dl className="business-facts finished-inventory-context-facts"><div><dt>实际库位</dt><dd>{selected.zone}</dd></div><div><dt>提手</dt><dd>{selected.handle}</dd></div>{selected.pattern !== "—" ? <div><dt>现货图案</dt><dd>{selected.pattern}</dd></div> : null}</dl><section className="finished-inventory-stock-section"><h3>库存结构</h3><InventoryAllocation stock={selected} variant="detail" /></section>{holdsOpen && authoritativeItem ? <InventoryHoldsWorkbench item={authoritativeItem} formal={formal} onNavigate={onNavigate}/> : null}{operationsOpen && authoritativeItem ? <>
+      <div className="business-detail-scroll">{selected ? <><dl className="business-facts finished-inventory-context-facts"><div><dt>实际库位</dt><dd>{selected.zone}</dd></div><div><dt>提手</dt><dd>{selected.handle}{selected.handleColorReviewRequired ? " · 颜色待核实" : selected.handleColor ? ` · ${selected.handleColor}提` : ""}</dd></div>{selected.pattern !== "—" ? <div><dt>现货图案</dt><dd>{selected.pattern}</dd></div> : null}</dl><section className="finished-inventory-stock-section"><h3>库存结构</h3><InventoryAllocation stock={selected} variant="detail" /></section>{holdsOpen && authoritativeItem ? <InventoryHoldsWorkbench item={authoritativeItem} formal={formal} onNavigate={onNavigate}/> : null}{operationsOpen && authoritativeItem ? <>
         <FinishedInventoryLedger key={`${selected.id}:${formal.meta.lastSyncedAt}`} authState={formal.authState} inventoryItemId={selected.id} />
         <FinishedInventoryCorrectionCreate item={authoritativeItem} authState={formal.authState} onConfirmed={formal.actions.refreshAll} />
       </> : null}</> : <div className="business-empty"><FileTextOutlined /><strong>暂无成品库存</strong></div>}{notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}</div>

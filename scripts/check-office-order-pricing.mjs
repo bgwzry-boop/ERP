@@ -10,6 +10,7 @@ import {
   specialBagPricingRules,
 } from "../shared/pricing/specialBagPricing.js";
 import { mapDraftRowsToApiLines } from "../src/services/officeOrderApiClient.js";
+import { isCompleteOfficePriceQuoteReceipt } from "../src/services/officeOrderPricingApiClient.js";
 import { createLockedSpecialPriceDraftFixture } from "./helpers/lockedSpecialPriceFixture.mjs";
 import { resolvedOrderPricingMaterialSnapshot } from "../server/orderPricingMaterialSource.mjs";
 
@@ -115,6 +116,49 @@ export async function checkOfficePricing() {
   const c = await confirmQuote(common, q.response.quote);
   assert.ok(c.response, JSON.stringify(c));
   assert.equal(common.priceSnapshots[0].finalAmount, 4500);
+  for (const [customerId, fulfillment, orderType] of [
+    ["C-PRICE", "补库入库", "stock"],
+    ["C-INTERNAL-STOCK", "自提", "stock"],
+    ["C-INTERNAL-STOCK", "补库入库", "custom_print"],
+  ]) {
+    const invalid = officePricingWorkspace();
+    invalid.customers.push({ id: "C-INTERNAL-STOCK", name: "本厂补库" });
+    Object.assign(invalid.orderDrafts[0].lines[0], { customerId, fulfillment, fulfillmentMethod: fulfillment, orderType });
+    const rejected = await makeQuote(invalid);
+    assert.equal(rejected.code, "ORDER_REPLENISHMENT_IDENTITY_REQUIRED", JSON.stringify(rejected));
+    assert.equal(invalid.orderLines.length, 0);
+  }
+  const rolls = officePricingWorkspace({ print: true });
+  Object.assign(rolls.orderDrafts[0].lines[0], { orderType: "external_print", qty: 0, qtyBasis: "incoming_rolls",
+    incomingRollCount: 10, printMethod: "machine", printColorCount: 2, printColor: "红/蓝" });
+  const byRoll = await makeQuote(rolls);
+  assert.ok(byRoll.response, JSON.stringify(byRoll));
+  assert.equal(byRoll.response.quote.lines[0].pricedOnActualPrints, true);
+  const rollInput = { draftId: "D-PRICE", clientRevision: 1, rows: rolls.orderDrafts[0].lines };
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byRoll.response, rollInput), true);
+  for (const changed of [{ pricedOnActualPrints: false }, { incomingRollCount: 9 }, { printPrice: 0.1 }]) {
+    const damaged = structuredClone(byRoll.response);
+    Object.assign(damaged.quote.lines[0], changed);
+    assert.equal(isCompleteOfficePriceQuoteReceipt(damaged, rollInput), false);
+  }
+  const pieces = officePricingWorkspace({ print: true, qty: 800 });
+  Object.assign(pieces.orderDrafts[0].lines[0], { orderType: "external_print", printMethod: "machine" });
+  const byPiece = await makeQuote(pieces);
+  assert.ok(byPiece.response, JSON.stringify(byPiece));
+  const piecesInput = { ...rollInput, rows: pieces.orderDrafts[0].lines };
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byPiece.response, piecesInput), true);
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byRoll.response, piecesInput), false);
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byPiece.response, rollInput), false);
+  for (const [key, changed] of [["printMethod", "manual"], ["incomingRollCount", 11], ["printColorCount", 1]]) {
+    const changedLine = { ...rolls.orderDrafts[0].lines[0], [key]: changed };
+    const invalid = await confirmQuote(rolls, byRoll.response.quote, { lines: [changedLine] }, "stale-" + key);
+    assert.ok(invalid.error && !invalid.response, key + " must not change after quotation");
+    assert.equal(rolls.orderLines.length, 0);
+  }
+  const rollOrder = await confirmQuote(rolls, byRoll.response.quote);
+  assert.ok(rollOrder.response, JSON.stringify(rollOrder));
+  assert.equal(rolls.priceSnapshots[0].sourceEvidence.base.printMethod, "machine");
+  assert.equal(rolls.priceSnapshots[0].sourceEvidence.base.colorCount, 2);
   const manual = officePricingWorkspace({ special: true });
   const no = await makeQuote(manual);
   assert.equal(no.code, "ORDER_SPECIAL_MATERIAL_PRICE_REQUIRED");

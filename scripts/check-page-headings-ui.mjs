@@ -1,6 +1,7 @@
 // 每个桌面页面应当恰好一个 h1（页面标题）。工资核算标题已在负责人批准后改为 h1。
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { expect } from "@playwright/test";
 
 const pages = [
   "shared-todos", "order-entry", "order-pool", "material-receiving", "roll-inventory",
@@ -9,7 +10,7 @@ const pages = [
   "raw-material-cost", "payroll-attendance", "customer-records", "general-prices",
   "people-machines", "today", "sales-prices",
 ];
-const knownExceptions = new Set();
+const headingNames = { "packing-labels": "打包任务", "inventory-query": "无纺布袋库存", "laminated-inventory": "覆膜袋库存" };
 
 const origin = process.env.ERP_RECEIVING_CLEANUP_UI_BASE_URL || "http://127.0.0.1:4174/";
 const browser = await chromium.launch();
@@ -30,7 +31,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${origin}?erpViewport=desktop&headings=${Date.now()}`, { waitUntil: "load" });
   await page.getByText("管理A", { exact: true }).first().waitFor({ timeout: 45000 });
-  await page.waitForTimeout(1200);
+  await page.locator(".pc-nav-group-button").first().waitFor({ state: "visible" });
   const headers = page.locator(".pc-nav-group-button");
   for (let i = 0; i < await headers.count(); i += 1) {
     const header = headers.nth(i);
@@ -38,19 +39,18 @@ try {
   }
   for (const id of pages) {
     const nav = page.locator(`[data-nav-id="${id}"]`);
-    if (!(await nav.count())) continue;
+    await nav.first().waitFor({ state: "visible" });
+    const title = headingNames[id] ?? (await nav.first().locator("span").first().innerText()).trim();
     await nav.first().click();
-    await page.waitForTimeout(600);
-    const count = await page.locator("main h1").count();
-    if (knownExceptions.has(id)) {
-      assert.equal(count <= 1, true, `${id} 的 h1 不应超过一个（当前 ${count}）`);
-      continue;
-    }
-    assert.equal(count, 1, `${id} 应恰好一个 h1，实际 ${count}`);
+    await page.locator(`[data-nav-id="${id}"][aria-current="page"]`).waitFor({ state: "visible" });
+    // Lazy routes can leave the previous page mounted while the next chunk loads.
+    await expect(page.locator("main h1"), `${id} 应恰好一个与入口对应的 h1`)
+      .toContainText([title], { timeout: 12000 });
+    await expect(page.locator("main h1")).toHaveCount(1);
   }
   assert.deepEqual(blocked, [], `不得业务写入: ${JSON.stringify(blocked)}`);
   assert.deepEqual(errors, [], `不得页面错误: ${JSON.stringify(errors)}`);
-  console.log(`Page heading checks passed: ${pages.length - knownExceptions.size}/${pages.length} 页恰好一个 h1。`);
+  console.log(`Page heading checks passed: ${pages.length}/${pages.length} 页恰好一个 h1。`);
 } finally {
   await browser.close();
 }

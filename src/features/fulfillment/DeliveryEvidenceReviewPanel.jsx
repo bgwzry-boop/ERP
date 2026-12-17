@@ -46,7 +46,7 @@ function ReviewForm({ authState, fulfillmentId, onReviewed, reason, setReason })
     finally { busy.current = false; if (alive.current) setPending(false); }
   }
   async function review(reviewStatus) {
-    if (busy.current || !allowed || !record?.watermarkedPhotoAttachmentId || (reviewStatus === "需重拍" && !reason.trim())) return;
+    if (busy.current || !allowed || !record || (reviewStatus === "需重拍" ? !reason.trim() : !record.watermarkedPhotoAttachmentId)) return;
     busy.current = true; setPending(true); setError("");
     try {
       const result = await reviewOfficeDeliveryEvidence({ authState, fulfillment: record, reviewStatus, reason: reason.trim() }, { serverRequired: true });
@@ -63,6 +63,8 @@ function ReviewForm({ authState, fulfillmentId, onReviewed, reason, setReason })
     {detail.error ? <p role="alert">{detail.error}</p> : null}
     {record ? <>
       <p>复核状态：{record.deliveryEvidenceReviewStatus || "未复核"}</p>
+      <p>{record.signatureStatus === "signed" ? "客户已签字，请核对签字照片" : record.signatureStatus === "unsigned"
+        ? "客户未签字 · " + (record.unsignedReason || "缺少原因") : "签字情况待核对"} · {record.paperNoteStatus || "纸质联状态待核对"}</p>
       <div className="delivery-review-actions">{[[record.watermarkedPhotoAttachmentId, "水印照片"], [record.signaturePhotoAttachmentId, "签收照片"]].map(([id, title]) => <button type="button" key={title} disabled={!id || pending} onClick={() => view(id, title)}>{id ? `查看${title}` : `${title}未提交`}</button>)}</div>
       {previewMatchesRecord ? <figure><img src={preview.url} alt={preview.title} /><figcaption>{preview.title}</figcaption></figure> : null}
       <p>定位：{record.watermarkLocationLabel || "未记录"}；提交时间：{record.completedAt || "未记录"}</p>
@@ -71,8 +73,8 @@ function ReviewForm({ authState, fulfillmentId, onReviewed, reason, setReason })
       {!record.watermarkedPhotoAttachmentId ? <p>司机提交水印照片后才能复核。</p> : null}
       <label>退回重拍原因<textarea rows={3} maxLength={500} value={reason} disabled={pending} onChange={event => setReason(event.target.value)} placeholder="说明照片哪里不清楚、需要补拍什么" /></label>
       <div className="delivery-review-actions">
-        <button type="button" disabled={pending || !allowed || !record.watermarkedPhotoAttachmentId || record.deliveryEvidenceReviewStatus === "已复核"} onClick={() => review("已复核")}>证据复核通过</button>
-        <button type="button" disabled={pending || !allowed || !record.watermarkedPhotoAttachmentId || !reason.trim()} onClick={() => review("需重拍")}>退回重拍</button>
+        <button type="button" disabled={pending || !allowed || !record.watermarkedPhotoAttachmentId || ["需重拍", "已复核"].includes(record.deliveryEvidenceReviewStatus)} onClick={() => review("已复核")}>证据复核通过</button>
+        <button type="button" disabled={pending || !allowed || !reason.trim()} onClick={() => review("需重拍")}>退回重拍</button>
       </div>
     </> : null}
     {pending ? <p role="status">正在处理，请稍候…</p> : null}

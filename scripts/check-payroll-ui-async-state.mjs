@@ -61,8 +61,18 @@ try {
   const aliceHistory = take("getOfficePayrollHistory", x => x.employeeId === "E1");
   await clickEmployee("Bob");
   await settle(take("getOfficeEmployeeAttendance", x => x.employeeId === "E2"), { days: [{ workDate: "2026-08-20", punchTimes: ["BOB-PUNCH"], workMinutes: 120, status: "approved" }] });
-  await settle(take("getOfficePayrollRun"), detail("2026-08"));
-  await settle(take("getOfficePayrollHistory", x => x.employeeId === "E2"), { items: [], total: 0 });
+  const bobRun = detail("2026-08");
+  Object.assign(bobRun.payrollLines[1], { netWage: 5000, calculation: { withholding: { heldWage: 5000, payableNow: 0 } } });
+  await settle(take("getOfficePayrollRun"), bobRun);
+  await settle(take("getOfficePayrollHistory", x => x.employeeId === "E2"), { items: [{
+    payrollRun: { payrollMonth: "2026-07", revision: 1, status: "paid" },
+    payrollLine: { id: "PAID-B", netWage: 2300, calculation: { withholding: { insuranceDepositWithheld: 952, payableNow: 1348 } } },
+  }], total: 1 });
+  const breakdown = nodeText(host(n => n.props.className === "payroll-line-breakdown")[0]);
+  assert.match(breakdown, /扣暂存前净额¥5,000\.00.*压月工资.*本次应发¥0\.00.*草稿，未发放/);
+  const history = nodeText(host(n => n.props.className === "payroll-history-list")[0]);
+  assert.match(history, /本次应发 ¥1,348\.00.*扣暂存前净额 ¥2,300\.00.*已发放/);
+  assert.doesNotMatch(text(), /实发工资/);
   await settle(aliceAttendance, { days: [{ workDate: "2026-08-01", punchTimes: ["STALE-ALICE"], workMinutes: 60 }] });
   await settle(aliceRun, detail("2026-08"));
   await settle(aliceHistory, { items: [], total: 0 });

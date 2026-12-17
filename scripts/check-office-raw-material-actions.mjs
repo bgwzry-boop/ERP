@@ -292,6 +292,7 @@ const supplierActionCases = [
 ];
 
 const payableReview = {
+  revision: 4,
   reviewId: "RMSR-1", supplierName: "测试供应商", status: "已生成应付/待付款确认", reviewStatus: "statement_confirmed",
   statementConfirmationId: "ST-1", supplierPayableId: "RMP-1", supplierPayableDraft: { supplierPayableId: "RMP-1", payableAmount: 100 },
 };
@@ -346,6 +347,7 @@ for (const [actionName, apiName, guardAction] of supplierActionCases) {
     },
   } });
   const send = (options) => harness.actions.confirmRawMaterialSupplierPayment("RMSR-1", {
+    expectedRevision: stored.revision,
     paymentMethod: "银行转账", returnReceipt: true, ...options,
   });
   const first = await send({ paidAmount: 99.5, paymentReferenceNo: "BANK-1", idempotencyKey: "payment-1" });

@@ -1,4 +1,5 @@
 import { isActivePackage, packageAnchorId, packageLabelRows } from "../../shared/packageContents.js";
+import { isIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
 import { outboundPackageEvidence } from "./outboundPackageEvidence.mjs";
 import { fulfillmentNoteReadiness, indexStockPreparationLogs, isDirectStockShipment, latestStockPreparation } from "../../shared/fulfillmentNoteReadiness.js";
 import { captureWarehouseInstruction } from "./warehouseInstructionQuantityService.mjs";
@@ -117,7 +118,8 @@ function projectFulfillment(workspace, value, preparationLogs, corrections = ind
   );
   const paperOutboundStatus = resolvePaperOutboundStatus(workspace, item, paperOutboundDocument);
   const stockPreparationRequired = isDirectStockShipment(workspace, item, orderLine);
-  const stockPreparationQty = stockPreparationRequired ? captureWarehouseInstruction(workspace, item).instructionQty : null;
+  const byRolls = isIncomingRollsLine(orderLine);
+  const stockPreparationQty = stockPreparationRequired || byRolls ? captureWarehouseInstruction(workspace, item).instructionQty : null;
   const stockPreparation = stockPreparationRequired ? latestStockPreparation(workspace, item, stockPreparationQty, preparationLogs) : null;
   let noteReadiness = fulfillmentNoteReadiness(workspace, item, orderLine, {
     requiredStockQty: stockPreparationQty, stockPreparation, operationalNetDeduction: operationalPaperNetDeduction(workspace, item),
@@ -130,13 +132,14 @@ function projectFulfillment(workspace, value, preparationLogs, corrections = ind
       noteReadiness = error ? { ready: false, reason: error.message } : { ready: true, reason: "" };
     }
   }
-  const goodsSpec = buildDriverGoodsSummary({ fulfillment: item, orderLine, qty: expectedQty });
+  const shipmentProgress = buildFulfillmentShipmentProgress(workspace, item, orderLine);
+  const goodsSpec = buildDriverGoodsSummary({ fulfillment: item, orderLine, qty: byRolls ? shipmentProgress.currentQty : expectedQty });
   const status = cleanText(item.status) || "待处理";
   return {
     fulfillmentId,
     loadedAt:cleanText(item.loadedAt ?? item.loaded_at),
     deliveryExceptions:list(workspace.fulfillmentExceptions).filter(exception=>cleanText(exception.fulfillmentId)===fulfillmentId && exception.exceptionType === "delivery_exception").map(exception=>({exceptionId:cleanText(exception.exceptionId ?? exception.id),status:cleanText(exception.status),reasonCode:cleanText(exception.reasonCode),reason:cleanText(exception.reason),expectedQty:exception.expectedQty ?? null,actualQty:exception.actualQty ?? null,occurredAt:cleanText(exception.occurredAt),reportedBy:cleanText(exception.reportedBy)})),
-    shipmentProgress: buildFulfillmentShipmentProgress(workspace, item, orderLine),
+    shipmentProgress,
     noteReadiness,
     outboundPackageReadiness: outboundPackageEvidence(workspace, { ...item, method }, paperOutboundDocument?.instructionQty ?? actualQty ?? expectedQty),
     stockPreparationRequired,

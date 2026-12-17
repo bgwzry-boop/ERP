@@ -1,7 +1,7 @@
 import { enrichDraftRow } from "./orderDraftProjection.js";
 export { enrichDraftRow, estimateAmount } from "./orderDraftProjection.js";
 import { detectMessageCustomer, isActiveMessageCustomer } from "../../shared/orderMessageCustomer.js";
-import { looksLikePrintOrderLine, parsePrintOrderLine } from "../../shared/printOrderLineParser.js";
+import { looksLikePrintOrderLine, parsePrintOrderLine, readMarkedInks } from "../../shared/printOrderLineParser.js";
 
 const colorWords = ["米白", "浅蓝", "牛仔蓝", "大红", "红", "黑", "白", "蓝", "绿", "黄", "粉"];
 const colorPattern = colorWords.join("|");
@@ -61,7 +61,7 @@ export function parseOrderText(text, { customers = [], inventories = [], now = n
     if (customer) lastCustomer = customer;
 
     const size = detectSize(chunk);
-    const colorText = withoutCustomerColors(chunk, customer, customers);
+    const { bagText: colorText, printColor: namedInks } = readMarkedInks(withoutCustomerColors(chunk, customer, customers));
     const quantities = detectQuantities(colorText);
     const product = detectProduct(chunk);
     const fulfillment = detectFulfillment(chunk);
@@ -77,7 +77,7 @@ export function parseOrderText(text, { customers = [], inventories = [], now = n
       ? `加长提${handleLength ? `${handleLength[1] ?? handleLength[2]}cm` : ""}`
       : "普通提";
     const latest = detectLatest(chunk);
-    const printColor = prints ? detectPrintColor(printText) : "非印刷";
+    const printColor = prints ? namedInks || detectPrintColor(printText) : "非印刷";
     const printSide = prints ? detectPrintSide(printText) : "非印刷";
     const artworkStatus = print === "是" ? "待上传" : "非印刷";
     const handleColor = detectHandleColor(chunk);

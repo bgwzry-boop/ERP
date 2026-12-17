@@ -4,6 +4,7 @@ export function getRuntimeAuthBoundaryView({ authState, runtimeServerRequired } 
   if (!runtimeServerRequired) return "none";
   if (!authState?.authenticated) return "login";
   if (requiresRuntimePasswordChange(authState)) return "password_change";
+  if (authState?.permissions?.user?.registrationStatus === "pending_assignment") return "pending_assignment";
   return "none";
 }
 

@@ -1,4 +1,5 @@
 import { isStockOrderType, REPLENISHMENT_FULFILLMENT } from "../../shared/orderRouting.js";
+import { isEligibleFinishedGoods, availableFinishedGoodsQty } from "../../shared/finishedGoodsAvailability.js";
 import { makeFulfillment, makeOrderLine } from "./officeRecordFactories.js";
 import { enrichDraftRow } from "../lib/orderDraftProjection.js";
 import {
@@ -42,15 +43,19 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
     return checked;
   });
   if (!inventoryChecks) {
+    const unverified = checkedRows.find(row => row.inventory === "需复核");
+    if (unverified) return { blocked: true, checkedRows, selectedDraftId: unverified.id, draftStatus: "库存需复核",
+      toast: "只有估算或待复核库存。请先核实库存，再确认下单。" };
+    const eligible = inventoryRecords.filter(isEligibleFinishedGoods);
     const demandByStock = new Map();
     for (const row of checkedRows.filter(item => isStockOrderType(item.orderType) && item.inventory === "可用")) {
-      const stock = findStockForDraft(row, inventoryRecords);
+      const stock = findStockForDraft(row, eligible);
       if (!stock) continue;
       const group = demandByStock.get(stock) ?? { rows: [], qty: 0 };
       group.rows.push(row); group.qty += Number(row.qty); demandByStock.set(stock, group);
     }
     for (const [stock, { rows, qty }] of demandByStock) {
-      const available = stock.inStock - stock.reserved - stock.locked - stock.pending;
+      const available = availableFinishedGoodsQty(stock);
       if (!Number.isSafeInteger(qty) || qty > available) for (const row of rows) row.inventory = `缺货：同规格合计 ${qty} 个，可用 ${Math.max(0, available)} 个，转生产排产`;
     }
   }
@@ -87,6 +92,8 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
       inventory: row.inventory,
       printSide: row.printSide === "非印刷" ? "" : row.printSide,
       printColor: row.printColor === "非印刷" ? "" : row.printColor,
+      printMethod: row.printMethod,
+      printColorCount: row.printColorCount,
       artworkStatus: row.artworkStatus,
       artworkAttachment: row.artworkAttachment,
       // Goods labels and public documents use this field. Keep private text out.
@@ -132,10 +139,11 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
 }
 
 export function applyDraftInventoryReservations(inventoryRecords, checkedRows) {
+  const eligible = inventoryRecords.filter(isEligibleFinishedGoods);
   return inventoryRecords.map((stock) => {
     const reservedQty = checkedRows
       .filter((row) => row.inventory === "可用")
-      .filter((row) => findStockForDraft(row, inventoryRecords)?.id === stock.id)
+      .filter((row) => findStockForDraft(row, eligible)?.id === stock.id)
       .reduce((sum, row) => sum + row.qty, 0);
     return reservedQty ? { ...stock, reserved: stock.reserved + reservedQty } : stock;
   });

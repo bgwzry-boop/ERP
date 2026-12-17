@@ -386,6 +386,7 @@ export function applyRawMaterialInboundLocalAction(items, input = {}) {
     }
     const costMarginItem = applyRawMaterialCostMarginLocalAction(item, {
       action,
+      inbounds: items,
       customers,
       options,
       now,

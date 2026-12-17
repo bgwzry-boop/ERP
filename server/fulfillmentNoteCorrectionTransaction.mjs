@@ -1,6 +1,7 @@
 // 负责人 2026-11-12「作废重打」：一张已经打出来的送货单 / 自提单有错（数量、单价、地址提货人等文字，或者整张不要了），
 // 一次事务里：作废这张单、改这次交付的数量 / 状态 / 地址、按差额退回或补扣库存、改对账单这一行和合计、
 // 必要时补一个订单价格快照，记操作日志。改完再按正常流程重打（重打不再扣库存）。
+import { finishedHandleKey } from "../shared/finishedGoodsAvailability.js";
 import { cancellationReservations } from "./services/fulfillmentReservationRelease.mjs";
 import { releasableInventoryReservationStatuses } from "./services/inventoryReservationPolicyService.mjs";
 import { closedStatementPaymentStatuses } from "../shared/statementPaymentPolicy.js";
@@ -51,6 +52,9 @@ export function createLocalNoteCorrectionMethods() {
         const item = (workspace.inventories ?? []).find((row) => row.id === adjustment.inventoryItemId);
         if (!item || Number(item.inStock ?? item.onHandQty ?? 0) !== adjustment.expectedOnHand) throw conflict("库存刚有变化，请刷新后再改。");
         if (adjustment.releaseQty && Number(item.reserved ?? item.reservedQty) !== adjustment.expectedReserved) throw conflict();
+        const originalLine = (workspace.orderLines ?? []).find(row => (row.id ?? row.orderLineId) === plan.orderLineId);
+        if (adjustment.onHandQtyChange < 0 && (item.handleColorReviewRequired || finishedHandleKey(originalLine) === null
+            || finishedHandleKey(originalLine) !== finishedHandleKey(item))) throw conflict("补扣前请核实本批提手颜色与库存。");
         if (adjustment.onHandQtyChange < 0 && noteCorrectionAvailableStock(item) < -adjustment.onHandQtyChange) {
           throw conflict("可用库存刚有变化，请刷新后再改。");
         }
@@ -215,6 +219,7 @@ locked_holds AS MATERIALIZED (
 ),
 locked_items AS MATERIALIZED (
   SELECT item.id, item.on_hand_qty, item.reserved_qty, item.waiting_pickup_locked_qty, item.pending_handling_qty,
+    item.handle_color, item.handle_color_review_required,
     x.change, x.expected, x.expected_net, x.expected_reserved, x.release_qty
   FROM inventory_items item JOIN jsonb_to_recordset(${inventory}) AS x(id text, change integer, expected integer,
     expected_net integer, expected_reserved integer, release_qty integer) ON x.id = item.id
@@ -252,7 +257,8 @@ guard AS MATERIALIZED (
     AND NOT EXISTS (SELECT 1 FROM locked_holds h LEFT JOIN locked_items i ON i.id = h.inventory_item_id
       GROUP BY h.inventory_item_id, i.release_qty HAVING i.release_qty IS DISTINCT FROM SUM(h.reserved_qty))
     AND NOT EXISTS (
-      SELECT 1 FROM locked_items WHERE change < 0 AND on_hand_qty - reserved_qty - waiting_pickup_locked_qty - pending_handling_qty < -change
+      SELECT 1 FROM locked_items WHERE change < 0 AND (on_hand_qty - reserved_qty - waiting_pickup_locked_qty - pending_handling_qty < -change
+        OR handle_color_review_required OR handle_color IS DISTINCT FROM (SELECT erp_goods_handle_key(bag_color,handle_color) FROM order_lines WHERE id = ${orderLineId}))
     )
     AND NOT EXISTS (SELECT 1 FROM locked_items WHERE on_hand_qty <> expected OR on_hand_qty + change < 0)
     AND NOT EXISTS (SELECT 1 FROM locked_items JOIN item_net_deducted net ON net.id = locked_items.id

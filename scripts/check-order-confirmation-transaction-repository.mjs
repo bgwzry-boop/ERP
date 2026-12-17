@@ -23,7 +23,7 @@ async function checkLocalOrderConfirmationTransactionRepository() {
     originalOrders: [],
     orderLines: [],
     fulfillments: [],
-    inventories: [{ id: "INV-RED-3038", reserved: 1320 }],
+    inventories: [{ id: "INV-RED-3038", inStock: 1820, reserved: 1320 }],
     operationLogs: [],
   };
   const order = buildOrder();
@@ -37,6 +37,17 @@ async function checkLocalOrderConfirmationTransactionRepository() {
   const todos = buildTodos();
   const operationLog = buildOperationLog();
   const commandResponse = { splitConfirmed: true, orderIds: [order.orderId] };
+
+  for (const trustLevel of ["估算", "pending_review"]) {
+    const pending = structuredClone(workspace);
+    pending.inventories[0].trustLevel = trustLevel;
+    const before = structuredClone(pending);
+    assert.throws(() => repository.confirmOrder({
+      workspace: pending, orderDraft, expectedDraftRevision: 1, order, orderLines, productionTasks, priceSnapshots,
+      fulfillmentRecords, inventoryReservations, inventoryLedgerEntries, todos, operationLog, commandResponse,
+    }), error => error.code === "ERP_INVENTORY_CONCURRENCY_CONFLICT");
+    assert.deepEqual(pending, before);
+  }
 
   const transaction = await repository.confirmOrder({
     idempotencyKey: "idem-order-confirm-001",
@@ -217,7 +228,7 @@ async function checkLocalTemporaryHoldConversion() {
     productionTasks: [],
     priceSnapshots: [],
     fulfillments: [],
-    inventories: [{ id: "INV-RED-3038", reserved: 1320 }],
+    inventories: [{ id: "INV-RED-3038", inStock: 1320, reserved: 1320 }],
     inventoryIntents: [intent],
     inventoryReservations: [activeHold],
     inventoryLedgers: [],
@@ -233,6 +244,15 @@ async function checkLocalTemporaryHoldConversion() {
     convertFromTemporaryHold: true,
     metadata: { convertedFromTemporaryHold: true },
   };
+  const pending = structuredClone(workspace);
+  pending.inventories[0].trustLevel = "待复核";
+  assert.throws(() => repository.confirmOrder({
+    workspace: pending, idempotencyKey: "trust-hold-convert", orderDraft: buildOrderDraft({ status: "已生成正式订单" }), expectedDraftRevision: 1,
+    order: buildOrder(), orderLines: buildOrderLines(), priceSnapshots: buildPriceSnapshots(),
+    inventoryReservations: [convertedReservation],
+  }), error => error.code === "ERP_INVENTORY_CONCURRENCY_CONFLICT");
+  assert.equal(pending.inventoryIntents[0].intentStatus, "临时留货-生效");
+  assert.equal(pending.inventories[0].reserved, 1320);
   const transaction = await repository.confirmOrder({
     workspace,
     orderDraft: buildOrderDraft({ status: "已生成正式订单" }),
@@ -429,7 +449,7 @@ async function checkLocalShortageCancellationApplication() {
     productionTasks: [],
     priceSnapshots: [],
     fulfillments: [],
-    inventories: [{ id: "INV-RED-3038", reserved: 1320 }],
+    inventories: [{ id: "INV-RED-3038", inStock: 1820, reserved: 1320 }],
     inventoryIntents: [currentIntent],
     inventoryReservations: [],
     inventoryLedgers: [],

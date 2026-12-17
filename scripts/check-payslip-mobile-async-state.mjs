@@ -49,7 +49,12 @@ try {
 
   await chooseMonth("2026-09");
   await settle(take("getMyOfficeAttendance", (input) => input.month === "2026-09"), attendance(600));
-  await settle(take("getMyOfficePayslip", (input) => input.month === "2026-09"), slip("2026-09", 3000));
+  const paid = slip("2026-09", 3000);
+  Object.assign(paid.payslip, { insuranceDepositWithheld: 952, payableNow: 2048 });
+  await settle(take("getMyOfficePayslip", (input) => input.month === "2026-09"), paid);
+  const payslipText = () => nodeText(host(n => n.props["aria-label"] === "本人工资条")[0]);
+  assert.match(payslipText(), /已发放.*扣暂存前净额¥3,000\.00.*保险押金.*本次应发¥2,048\.00/);
+  assert.doesNotMatch(payslipText(), /实发工资/);
   assert.match(text(), /10\.00小时/);
   const confirmButton = host((node) => node.type === "button" && nodeText(node).includes("核对无误，确认工资条"))[0];
   assert.ok(confirmButton, "September confirm button");
@@ -59,7 +64,11 @@ try {
 
   await chooseMonth("2026-10");
   await settle(take("getMyOfficeAttendance", (input) => input.month === "2026-10"), attendance(1200));
-  await settle(take("getMyOfficePayslip", (input) => input.month === "2026-10"), slip("2026-10", 4000));
+  const held = slip("2026-10", 4000);
+  Object.assign(held.payslip, { status: "reviewed", statusLabel: "本次无需发放", heldWage: 4000, payableNow: 0 });
+  await settle(take("getMyOfficePayslip", (input) => input.month === "2026-10"), held);
+  assert.match(payslipText(), /本次无需发放.*扣暂存前净额¥4,000\.00.*压月工资.*本次应发¥0\.00/);
+  assert.doesNotMatch(payslipText(), /实发工资|已发放/);
   assert.match(text(), /20\.00小时/);
 
   // The September reply arrives late, after October is on screen.

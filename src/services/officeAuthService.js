@@ -249,6 +249,52 @@ export async function loginRuntimeUser({ loginName, userId, password } = {}, opt
   }
 }
 
+export async function isRuntimePhoneIdentityAvailable(options = {}) {
+  try {
+    const response = await requestAuthApi("/health", { ...options, cache: "no-store" });
+    const result = await readJson(response);
+    return response.ok && result?.status === "ok" && result.service === "erp-p0-api" && result.phoneIdentityAvailable === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestRuntimePhoneCode({ phone, register } = {}, options = {}) {
+  try {
+    const response = await requestAuthApi(register ? "/auth/phone-registration/request-code" : "/auth/phone-login/request-code", {
+      ...options, method: "POST", body: { phone },
+    });
+    const result = await readJson(response);
+    if (response.ok && result?.accepted === true) return { accepted: true, retryAfterSeconds: result.retryAfterSeconds };
+    return { accepted: false, retryAfterSeconds: result?.retryAfterSeconds, message: result?.message || "验证码申请失败，请稍后重试。" };
+  } catch {
+    return { accepted: false, message: "未收到发送结果，请先查看短信。" };
+  }
+}
+
+export async function loginRuntimePhoneUser({ phone, code, register, displayName }, options = {}) {
+  try {
+    const response = await requestAuthApi(register ? "/auth/phone-registration/complete" : "/auth/phone-login", {
+      ...options, method: "POST", body: register ? { phone, code, displayName } : { phone, code },
+    });
+    const json = await readJson(response);
+    if (!response.ok) return createServerRequiredAuthState("phone_login_failed", {
+      code: json?.code, message: json?.message || "手机号验证失败，请稍后重试。",
+    });
+    const status = json?.permissions?.user?.registrationStatus;
+    if (!isValidRuntimeAuthResponse(json) || status !== json.registrationStatus ||
+      !["active", "pending_assignment"].includes(status) ||
+      (register && (json.registered !== true || status !== "pending_assignment")) ||
+      (status === "pending_assignment" && (json.permissions.roles.length || json.permissions.actionPermissions.length || json.permissions.buttonPermissions.length))) {
+      return createServerRequiredAuthState("phone_login_invalid", { message: "无法核实账号状态，请重新登录。" });
+    }
+    return createApiSeedAuthState(json, "login_runtime_phone");
+  } catch {
+    return createServerRequiredAuthState("api_unavailable", { message: register
+      ? "未收到注册结果，请先尝试验证码登录。" : "未收到登录结果，请稍后重试。" });
+  }
+}
+
 export async function revalidateRuntimeUserSession(options = {}) {
   const storage = options.storage ?? getBrowserStorage();
   const authState = options.authState ?? null;
@@ -547,6 +593,7 @@ async function requestAuthApi(path, options = {}) {
   try {
     const response = await fetchImpl(`${getAuthApiBaseUrl(options)}${path}`, {
       method: options.method ?? "GET",
+      ...(options.cache ? { cache: options.cache } : {}),
       headers,
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: requestAbort.signal,

@@ -9,6 +9,7 @@ import { createPostgresPoolClient } from "../server/postgresPoolClient.mjs";
 import { createPostgresCoreWorkspaceReadRepository } from "../server/coreWorkspaceReadRepository.mjs";
 import { createLocalProductionPackingTransactionRepository, createPostgresProductionPackingTransactionRepository } from "../server/productionPackingTransactionRepository.mjs";
 import { createApiSharedServiceRegistry } from "../server/apiSharedServiceRegistry.mjs";
+import { checkProductionAssignmentPostgres } from "./helpers/checkProductionAssignmentPostgres.mjs";
 
 const container = `erp-first-stock-${process.pid}-${Date.now()}`;
 const docker = args => {
@@ -40,14 +41,15 @@ try {
   const service = createApiSharedServiceRegistry().productionReportingCommandService;
   const prepare = async () => ({ ...await readRepository.loadState(), productionPackingTransactionRepository: repository });
   await pool.query("INSERT INTO machines(id,biz_no,name,machine_type,workshop,status,enabled) VALUES('PRINT-FIRST','PRINT-FIRST','隔离丝印机','screen_printing','隔离车间','active',true)");
-  const addTask = async (id, { size = "30*37*10", qty = 500, orderType = "stock", method = "送货", taskType = "制袋", color = "红色", style = "空白袋", handle = "普通提" } = {}) => {
+  await checkProductionAssignmentPostgres({ pool, client, prepare });
+  const addTask = async (id, { size = "30*37*10", qty = 500, orderType = "stock", method = "送货", taskType = "制袋", color = "红色", style = "空白袋", handle = "普通提", handleColor = "" } = {}) => {
     const lineId = `OL-FIRST-${id}`;
     const taskId = `PT-FIRST-${id}`;
-    await pool.query(`INSERT INTO order_lines(id,biz_no,order_id,customer_id,product_name,order_type,size,bag_color,handle_type,style,original_qty,fulfillment_method,line_status,created_by)
-      VALUES($1,$1,'ORD-0629-001','C001','隔离测试通货',$2,$3,$4,$9,$5,$6,$7,$8,'U-OFFICE-A')`,
-    [lineId, orderType, size, color, style, qty, method, taskType === "丝印" ? "丝印中" : "制袋中", handle]);
-    await pool.query(`INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by)
-      VALUES($1,$1,$2,$3,$6,$4,$5,'U-WORKSHOP-A')`, [taskId, lineId, taskType, qty, taskType === "丝印" ? "丝印中" : "制袋中", taskType === "丝印" ? "PRINT-FIRST" : "BAG-03"]);
+    await pool.query(`INSERT INTO order_lines(id,biz_no,order_id,customer_id,product_name,order_type,size,bag_color,handle_type,handle_color,style,original_qty,fulfillment_method,line_status,created_by)
+      VALUES($1,$1,'ORD-0629-001','C001','隔离测试通货',$2,$3,$4,$9,$10,$5,$6,$7,$8,'U-OFFICE-A')`,
+    [lineId, orderType, size, color, style, qty, method, taskType === "丝印" ? "丝印中" : "制袋中", handle, handleColor]);
+    await pool.query(`INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by,published_schedule_id)
+      VALUES($1,$1,$2,$3,$6,$4,$5,'U-WORKSHOP-A','SCH-' || $1)`, [taskId, lineId, taskType, qty, taskType === "丝印" ? "丝印中" : "制袋中", taskType === "丝印" ? "PRINT-FIRST" : "BAG-03"]);
     return { taskId, lineId, qty, size };
   };
   const complete = async (task, key, extra = {}, workspace) => service.completeProductionReport({
@@ -58,7 +60,7 @@ try {
     assert.ok(result.response?.reportId, `${label}: ${result.code || result.error?.code || JSON.stringify(result)}`);
     return result.response;
   };
-  const stocks = async () => (await pool.query("SELECT id,inventory_key,size,standard_color_id,handle_type,style,zone,inventory_state,on_hand_qty,reserved_qty,waiting_pickup_locked_qty,pending_handling_qty,trust_level,revision FROM inventory_items ORDER BY id")).rows;
+  const stocks = async () => (await pool.query("SELECT id,inventory_key,size,standard_color_id,handle_type,handle_color,style,zone,inventory_state,on_hand_qty,reserved_qty,waiting_pickup_locked_qty,pending_handling_qty,trust_level,revision FROM inventory_items ORDER BY id")).rows;
   const colors = async () => (await pool.query("SELECT id,color_key,name,enabled FROM standard_colors ORDER BY id")).rows;
   const stockFor = async size => (await stocks()).filter(row => row.size === size && row.standard_color_id === "SC-RED" && row.handle_type === "普通提" && row.style === "空白袋");
   const buckets = row => [row.on_hand_qty, row.reserved_qty, row.waiting_pickup_locked_qty, row.pending_handling_qty];
@@ -207,6 +209,23 @@ try {
   assert.ok(silkReceipt.downstreamProductionTaskId);
   assert.deepEqual(await stocks(), beforeSpecial, "intermediate silk completion creates no finished goods");
   assert.deepEqual(await effects(silk), { reports: 1, reservations: 0, packing: 0, logs: 1 });
+
+  const black = await addTask("BLACK-HANDLE", { color: "大红", handleColor: "黑", qty: 21, method: "补库入库" });
+  await rejectWithoutEffects(black, () => complete(black, "wrong-handle-explicit", { inventoryItemId: firstStock.id }),
+    "异色提不得进入原同色库位", "PRODUCTION_INVENTORY_BINDING_MISMATCH");
+  const beforeVariant = (await stockFor(first.size)).find(row => row.id === firstStock.id);
+  const blackReceipt = success(await complete(black, "black-handle-first"), "异色提首批单独建库");
+  assert.notEqual(blackReceipt.inventoryItemId, firstStock.id);
+  const reloaded = (await prepare()).inventories.find(item => item.id === blackReceipt.inventoryItemId);
+  assert.equal(reloaded.handleColor, "黑色");
+  assert.equal(reloaded.inStock, 21);
+  assert.equal(reloaded.reserved, 0);
+  const again = await addTask("BLACK-HANDLE-AGAIN", { handleColor: "黑色", qty: 9 });
+  const againReceipt = success(await complete(again, "black-handle-again"), "别名与标准色共用同一异色提库位");
+  assert.equal(againReceipt.inventoryItemId, blackReceipt.inventoryItemId);
+  const afterVariant = await stockFor(first.size);
+  assert.deepEqual(afterVariant.find(row => row.id === firstStock.id), beforeVariant);
+  assert.deepEqual(buckets(afterVariant.find(row => row.id === againReceipt.inventoryItemId)), [30, 9, 0, 0]);
 
   const mismatched = await addTask("MISMATCH", { size: "35*27*10", qty: 8 });
   await rejectWithoutEffects(mismatched, () => complete(mismatched, "first-stock-wrong-explicit", { inventoryItemId: firstStock.id }), "explicit inventory belongs to another SKU", "PRODUCTION_INVENTORY_BINDING_MISMATCH");

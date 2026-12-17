@@ -135,6 +135,7 @@ export async function confirmOfficeRawMaterialSupplierStatementReview(input = {}
         idempotencyKey: input.idempotencyKey,
         body: {
           operatorId,
+          expectedRevision: input.expectedRevision,
           decision,
           adjustments,
           note,
@@ -204,6 +205,7 @@ export async function confirmOfficeRawMaterialSupplierStatement(input = {}, opti
         idempotencyKey: input.idempotencyKey,
         body: {
           operatorId,
+          expectedRevision: input.expectedRevision,
           note,
         },
       },
@@ -257,6 +259,7 @@ export async function generateOfficeRawMaterialSupplierPayableDraft(input = {}, 
         idempotencyKey: input.idempotencyKey,
         body: {
           operatorId,
+          expectedRevision: input.expectedRevision,
           note,
         },
       },
@@ -311,6 +314,7 @@ export async function confirmOfficeRawMaterialSupplierPayment(input = {}, option
         idempotencyKey: input.idempotencyKey,
         body: {
           operatorId,
+          expectedRevision: input.expectedRevision,
           paidAmount,
           roundingAmount,
           paymentMethod,

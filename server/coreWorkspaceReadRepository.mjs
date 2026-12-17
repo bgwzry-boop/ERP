@@ -1,4 +1,5 @@
 import { resolveStoreMode } from "./storeMode.mjs";
+import { usableFinishedGoodsQty } from "../shared/finishedGoodsAvailability.js";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 
 export const coreWorkspaceCollectionKeys = Object.freeze([
@@ -126,6 +127,18 @@ export function createPostgresCoreWorkspaceReadRepository(options = {}) {
   const queryJson = options.queryJson ?? ((text, values) => postgresClient.queryJson(text, values));
   return {
     kind: "postgres",
+    // Approval must not reuse a roster from server startup. Keep PostgreSQL's
+    // exact timestamp (including microseconds), without loading payroll data.
+    async listPhoneRegistrationEmployees(employeeId = null) {
+      const result = await queryJson(`SELECT json_build_object('items', COALESCE(json_agg(json_build_object(
+        'id', e.id, 'name', e.name, 'userId', e.user_id, 'roleName', e.role_name,
+        'defaultWorkshop', e.default_workshop, 'defaultMachineId', e.default_machine_id,
+        'accountEnabled', e.account_enabled, 'profileStatus', e.profile_status,
+        'departedAt', e.departed_at, 'updatedAt', e.updated_at
+      ) ORDER BY e.id), '[]'::json)) FROM employees e WHERE $1::text IS NULL OR e.id = $1::text`, [employeeId]);
+      if (!Array.isArray(result?.items)) throw new Error("Employee registration roster is unavailable.");
+      return result.items;
+    },
     async listCustomerRecords({ page, pageSize }) {
       return queryJson(`SELECT json_build_object(
         'items', COALESCE((SELECT json_agg(page_rows ORDER BY page_rows."customerId") FROM (
@@ -640,6 +653,8 @@ function toInventory(row, colorRow) {
     size: clean(row.size),
     standardColorId: clean(row.standard_color_id),
     color: clean(colorRow?.name) || clean(row.standard_color_id),
+    handleColor: clean(row.handle_color),
+    handleColorReviewRequired: row.handle_color_review_required === true,
     handle: clean(row.handle_type),
     handleType: clean(row.handle_type),
     style: clean(row.style),
@@ -654,7 +669,7 @@ function toInventory(row, colorRow) {
     waitingPickupLockedQty: locked,
     pending,
     pendingHandlingQty: pending,
-    available: Math.max(0, inStock - reserved - locked - pending),
+    available: usableFinishedGoodsQty({ inStock, reserved, locked, pending, state: row.inventory_state, trustLevel: row.trust_level, handleColorReviewRequired: row.handle_color_review_required }),
     trustLevel: clean(row.trust_level),
     revision: integer(row.revision, 1),
     createdAt: timestamp(row.created_at),

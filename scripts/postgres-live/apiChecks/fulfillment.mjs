@@ -190,13 +190,13 @@ export async function checkLegacyFulfillmentApi(runtime, { baseUrl, headers, get
     { headers },
   );
   assert.equal(legacyWarehouseExecution.status, "待司机装车");
-  assert.equal(legacyWarehouseExecution.inventoryDeductionMode, "legacy_reserved_stock_match");
+  assert.equal(legacyWarehouseExecution.inventoryDeductionMode, "legacy_available_stock_match");
   assertPostgresOperationLogOperator(queryJson, legacyWarehouseExecution.operationLogId);
   const legacyInventoryAfterFulfillment = queryJson(
     "SELECT json_build_object('onHand', on_hand_qty, 'reserved', reserved_qty) AS result FROM inventory_items WHERE id = '25*32*10-白色-加长提-空白袋-B区-服装';",
   );
-  assert.equal(Number(legacyInventoryAfterFulfillment.onHand), 900);
-  assert.equal(Number(legacyInventoryAfterFulfillment.reserved), 0);
+  assert.equal(Number(legacyInventoryAfterFulfillment.onHand), 1200);
+  assert.equal(Number(legacyInventoryAfterFulfillment.reserved), 1200, "历史单没有自己的占用，不能动别人的库存");
   assert.equal(
     Number(
       runPsql(

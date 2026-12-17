@@ -1,4 +1,5 @@
 import { normalizeInventoryHoldTimestamp } from "../../shared/inventoryHoldTime.js";
+import { isEligibleFinishedGoods, matchesFinishedColors, finishedHandleKey } from "../../shared/finishedGoodsAvailability.js";
 import { createHash } from "node:crypto";
 
 export function createInventoryIntentCommandService(options = {}) {
@@ -70,6 +71,9 @@ export function createInventoryIntentCommandService(options = {}) {
     const timestamp = new Date(now()).toISOString();
     const reservationId = buildStableId("HOLD", intent.id);
     const inventoryItem = inventoryResult.inventoryItem;
+    if (!isEligibleFinishedGoods(inventoryItem)) {
+      return businessError(409, "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED", "该库位库存尚不可用，请先核对库存或选择已清点的库位再留货。");
+    }
     const reservedBefore = number(inventoryItem.reserved ?? inventoryItem.reservedQty);
     const reservation = {
       reservationId,
@@ -295,20 +299,21 @@ function resolveHoldCandidate(intent, body) {
 }
 
 function resolveInventoryItem(workspace, candidate, requestedId) {
+  if (finishedHandleKey(candidate) === null) return { error: businessError(422, "TEMPORARY_HOLD_HANDLE_COLOR_REQUIRED", "请先核实留货提手颜色。") };
   if (cleanText(requestedId)) {
     const item = findInventoryItem(workspace, requestedId);
     if (!item) return { error: notFound("INVENTORY_ITEM_NOT_FOUND") };
     if (!sameText(item.size, candidate.size)
-      || !sameText(item.color, candidate.color ?? candidate.bagColor)
+      || !matchesFinishedColors(item, candidate)
       || !optionalSame(item.handle ?? item.handleType, candidate.handle ?? candidate.handleType)
       || !optionalSame(item.style, candidate.style)) {
-      return { error: businessError(409, "TEMPORARY_HOLD_SPEC_MISMATCH", "The selected inventory item does not match the hold candidate.") };
+      return { error: businessError(409, "TEMPORARY_HOLD_SPEC_MISMATCH", "所选库存与留货规格、袋色或提手颜色不一致，请核实后再留货。") };
     }
     return { inventoryItem: item };
   }
   const matches = (workspace.inventories ?? []).filter((item) =>
     sameText(item.size, candidate.size)
-    && sameText(item.color, candidate.color ?? candidate.bagColor)
+    && matchesFinishedColors(item, candidate)
     && optionalSame(item.handle ?? item.handleType, candidate.handle ?? candidate.handleType)
     && optionalSame(item.style, candidate.style),
   );

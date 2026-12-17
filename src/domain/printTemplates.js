@@ -1,3 +1,4 @@
+import { finishedColorLabel } from "../../shared/finishedGoodsAvailability.js";
 import { getFulfillmentGoodsDisplay } from "./officeRules.js";
 import { allocateFulfillmentAmount } from "../../shared/fulfillmentAmountAllocation.mjs";
 import { fulfillmentDocumentTypeFor } from "../../shared/fulfillmentDocumentType.js";
@@ -156,7 +157,8 @@ function buildFulfillmentDocumentFields({
     orderLineNo,
     productName: orderLine?.product ?? fulfillment?.goods ?? "",
     size: orderLine?.size ?? "",
-    color: orderLine?.color ?? orderLine?.bagColor ?? "",
+    color: finishedColorLabel(orderLine),
+    handleColor: orderLine?.handleColor ?? "",
     handle: orderLine?.handle ?? "",
     style: orderLine?.style ?? "",
     goodsSummary,

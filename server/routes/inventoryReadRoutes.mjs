@@ -15,7 +15,7 @@ export async function handleInventoryReadRoutes({
 }) {
   if (url.pathname === "/api/inventory/items") {
     let items = workspace.inventories;
-    items = filterByKeyword(items, url.searchParams.get("keyword"), ["id", "size", "color", "handle", "style", "zone", "state"]);
+    items = filterByKeyword(items, url.searchParams.get("keyword"), ["id", "size", "color", "handle", "handleColor", "style", "zone", "state"]);
     items = filterByValue(items, url.searchParams.get("size"), "size");
     items = filterByValue(items, url.searchParams.get("color"), "color");
     items = filterByValue(items, url.searchParams.get("handleType"), "handle");

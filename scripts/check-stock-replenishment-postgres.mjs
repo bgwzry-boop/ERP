@@ -51,12 +51,18 @@ try {
 
   // 1) 确认补库单：金额 0，只排生产，不建发货、不占现货
   const service = createApiSharedServiceRegistry().orderDraftCommandService;
-  const confirmed = await service.confirmOrderDraft({ workspace, draftId: "D-PRICE", operatorId: "U-PRICE", body: { expectedRevision: saved.draft.revision, idempotencyKey: "rp-confirm", lines: saved.draft.lines } });
+  const priced = await service.quoteOrderDraftPrice({ workspace, draftId: "D-PRICE", operatorId: "U-PRICE", body: { expectedRevision: saved.draft.revision, idempotencyKey: "rp-quote", lines: saved.draft.lines } });
+  assert.ok(priced.response, JSON.stringify(priced));
+  const { quote } = priced.response;
+  assert.equal(quote.lines[0].internalReplenishment, true);
+  assert.equal(quote.lines[0].amount, 0);
+  const confirmed = await service.confirmOrderDraft({ workspace, draftId: "D-PRICE", operatorId: "U-PRICE", body: { pricingQuoteId: quote.quoteId, expectedRevision: quote.clientRevision, idempotencyKey: "rp-confirm", lines: saved.draft.lines } });
   assert.ok(confirmed.response, JSON.stringify(confirmed));
   const lineId = confirmed.response.orderLines[0].id;
   const price = (await pool.query("SELECT final_amount, source_evidence_json FROM price_snapshots WHERE order_line_id = $1", [lineId])).rows[0];
   assert.equal(Number(price.final_amount), 0, "补库单不计钱");
-  assert.equal(price.source_evidence_json.kind, "internal_replenishment");
+  assert.equal(price.source_evidence_json.kind, "office_price_quote");
+  assert.equal(price.source_evidence_json.base.kind, "internal_replenishment");
   const line = (await pool.query("SELECT customer_id, fulfillment_method FROM order_lines WHERE id = $1", [lineId])).rows[0];
   assert.deepEqual(line, { customer_id: REPLENISHMENT_CUSTOMER_ID, fulfillment_method: REPLENISHMENT_FULFILLMENT });
   assert.equal((await pool.query("SELECT count(*)::int n FROM fulfillment_records WHERE order_line_id = $1", [lineId])).rows[0].n, 0, "补库单没有发货任务");
@@ -67,8 +73,8 @@ try {
   // 2) 制袋做好：加到本厂库存，不锁给客户、不建打包任务，订单「已入库」
   const task = workspace.productionTasks.find((row) => row.orderLineId === lineId);
   assert.ok(task, "工作区里有生产任务");
-  await pool.query("UPDATE production_tasks SET task_status = '制袋中', task_type = '制袋', machine_id = 'RP-BAG' WHERE id = $1", [task.productionTaskId ?? task.id]);
-  Object.assign(task, { machineId: "RP-BAG", taskStatus: "制袋中", status: "制袋中", taskType: "制袋" });
+  await pool.query("UPDATE production_tasks SET task_status = '制袋中', task_type = '制袋', machine_id = 'RP-BAG', published_schedule_id = 'SCH-RP-BAG' WHERE id = $1", [task.productionTaskId ?? task.id]);
+  Object.assign(task, { machineId: "RP-BAG", publishedScheduleId: "SCH-RP-BAG", taskStatus: "制袋中", status: "制袋中", taskType: "制袋" });
   workspace.productionPackingTransactionRepository = createPostgresProductionPackingTransactionRepository({ databaseUrl });
   const production = createApiSharedServiceRegistry().productionReportingCommandService;
   const done = await production.completeProductionReport({ workspace, productionTaskId: task.productionTaskId ?? task.id, operatorId: "U-PRICE", body: { qualifiedQty: 100, idempotencyKey: "rp-complete" } });

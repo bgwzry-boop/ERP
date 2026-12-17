@@ -123,6 +123,21 @@ assert.equal(resolveNewHireWithholding({ employee: { hireDate: "2026-11-16" }, m
   assert.equal(november.payslip.netWage, 5000, "the newer draft revision stays hidden");
   assert.equal(november.payslip.heldWage, 5000);
   assert.equal(november.payslip.payableNow, 0);
+  assert.equal(november.payslip.statusLabel, "本次无需发放");
+  for (const [run, expected, hold, status] of [
+    ["R10", 1348, 952, "已发放"], ["R11", 0, 5000, "本次无需发放"],
+    ["R10L", 9999, 0, "已锁定，待发放"], ["R11D", 9999, 0, "草稿，未发放"],
+  ]) {
+    const report = service.buildPayrollExport({ workspace, payrollRunId: run });
+    const headings = Object.fromEntries(report.columns.map(({ key, label }) => [key, label]));
+    assert.equal(headings.netWage, "扣暂存前净额");
+    assert.equal(headings.payableNow, "本次应发");
+    assert.equal(headings.paymentStatus, "发放状态");
+    const row = report.rows[0];
+    assert.equal(row.netWage, expected + hold);
+    assert.equal(row.payableNow, expected);
+    assert.equal(row.paymentStatus, status);
+  }
   assert.deepEqual(november.yearEndSettlement, { year: "2026", insuranceDeposit: 952, heldWage: 5000, total: 5952, settledAt: "" });
   assert.deepEqual(november.availableMonths, ["2026-11", "2026-10"]);
 

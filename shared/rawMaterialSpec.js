@@ -37,11 +37,17 @@ export function resolveRawMaterialUsage(input = {}) {
 // OCR headers describe the first line only. Legacy receipts may instead
 // have one shared specification and no individual line evidence.
 export function rawMaterialRollSpecHeader(roll = {}, inbound = {}) {
-  return roll.ocrLineId || inbound.ocrLines?.length ? {} : inbound;
+  return roll.ocrLineId || inbound.ocrLines?.length || inbound.hasIndividualRollSpecs ? {} : inbound;
 }
 
 export function rawMaterialRollWidthCm(roll = {}, inbound = {}) {
   const header = rawMaterialRollSpecHeader(roll, inbound);
+  // A bare "条" is a default, not a measurement. A verified legacy shared
+  // width wins over this hint, but must never be borrowed by another OCR row.
+  if (!(Number(roll.widthCm) > 0) && !roll.width && Number(header.widthCm) > 0
+    && Number.isFinite(Number(header.widthCm)) && !/\d/u.test(roll.spec || roll.specRaw || roll.specDisplay || "")) {
+    return Number(header.widthCm);
+  }
   const width = materialWidthCm(roll) || materialWidthCm(header);
   if (width) return width;
   const isStrip = [roll, header].some(item =>

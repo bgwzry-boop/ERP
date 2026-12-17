@@ -69,7 +69,22 @@ export async function handleProductionReadRoutes({
   }
 
   if (url.pathname === "/api/production-schedules/machine-queue") {
-    sendJson(response, 200, await buildProductionMachineQueueResponse({ workspace, query }));
+    const includePicks = query.get("includeMaterialPicks") === "1";
+    if (includePicks && (workspace.firstReleaseScope === "raw_material_only"
+      || !["raw_material.stock.read", "raw_material.issue.create"].every(key => permissionContext?.actionPermissions?.includes(key)))) {
+      sendJson(response, 403, { code: "RAW_MATERIAL_PICK_ACCESS_DENIED", message: "当前账号或启用范围不允许查看生产领料。" });
+      return true;
+    }
+    const queue = await buildProductionMachineQueueResponse({ workspace, query });
+    if (includePicks && queue.items.length) {
+      // Only the already permission-scoped queue determines the visible tasks.
+      const taskIds = queue.items.map(item => item.productionTaskId);
+      const totals = await workspace.rawMaterialInboundRepository.readTaskPickTotals({ workspace, taskIds });
+      const items = queue.items.map(item => ({
+        ...item, materialPick: totals.get(item.productionTaskId) ?? { rollCount: 0, weightKg: 0 },
+      }));
+      sendJson(response, 200, { ...queue, items });
+    } else sendJson(response, 200, queue);
     return true;
   }
 

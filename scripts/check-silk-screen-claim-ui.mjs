@@ -38,6 +38,8 @@ let pool = [
   item("PT-B", "黑", "black", "黑色（收尾）"),
   item("PT-M", "红、黑", "multi", "多色（收尾）", { userId: "U-P1", name: "丝印甲", me: true }),
 ];
+Object.assign(pool[0].orderLine, { orderType: "external_print", qtyBasis: "incoming_rolls", incomingRollCount: 10, originalQty: 0 });
+pool[0].productionTask.plannedQty = 0;
 const writes = [];
 const browser = await chromium.launch({ headless: true });
 try {
@@ -65,6 +67,7 @@ try {
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
 
   await page.getByRole("heading", { name: "领丝印任务" }).waitFor();
+  await page.getByText(/按来料 10 卷印/).waitFor();
   const headings = await page.locator(".silk-claim-group h3").allTextContents();
   assert.deepEqual(headings.map((text) => text.replace(/\d+ 个$/, "")), ["白色（先印）", "其他单色", "黑色（收尾）", "多色（收尾）"]);
   await page.getByText("已被丝印乙领取").waitFor();

@@ -1,3 +1,4 @@
+import { matchesFinishedGoods } from "../shared/finishedGoodsAvailability.js";
 import { isActivePackage } from "../shared/packageContents.js";
 import { resolveStoreMode } from "./storeMode.mjs";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
@@ -148,7 +149,8 @@ list_items AS (
           )
           OR (
             inventory_item.size = line.size
-            AND COALESCE(color.name, inventory_item.standard_color_id, '') = COALESCE(line.bag_color, '')
+            AND erp_goods_color_name(COALESCE(color.name, inventory_item.standard_color_id)) = erp_goods_color_name(line.bag_color)
+            AND inventory_item.handle_color = erp_goods_handle_key(line.bag_color, line.handle_color)
             AND inventory_item.handle_type = COALESCE(line.handle_type, '')
             AND inventory_item.style = COALESCE(line.style, '')
           )
@@ -236,7 +238,8 @@ list_items AS (
           FROM inventory_items AS inventory_item
           LEFT JOIN standard_colors AS color ON color.id = inventory_item.standard_color_id
           WHERE inventory_item.size = line.size
-            AND COALESCE(color.name, inventory_item.standard_color_id, '') = COALESCE(line.bag_color, '')
+            AND erp_goods_color_name(COALESCE(color.name, inventory_item.standard_color_id)) = erp_goods_color_name(line.bag_color)
+            AND inventory_item.handle_color = erp_goods_handle_key(line.bag_color, line.handle_color)
             AND inventory_item.handle_type = COALESCE(line.handle_type, '')
             AND inventory_item.style = COALESCE(line.style, '')
           ORDER BY inventory_item.updated_at DESC, inventory_item.id DESC
@@ -366,7 +369,8 @@ selected_inventory_item AS (
   )
   OR (
     item.size = (SELECT size FROM selected_order_line)
-    AND COALESCE(color.name, item.standard_color_id, '') = COALESCE((SELECT bag_color FROM selected_order_line), '')
+    AND erp_goods_color_name(COALESCE(color.name, item.standard_color_id)) = erp_goods_color_name((SELECT bag_color FROM selected_order_line))
+    AND item.handle_color = (SELECT erp_goods_handle_key(bag_color, handle_color) FROM selected_order_line)
     AND item.handle_type = COALESCE((SELECT handle_type FROM selected_order_line), '')
     AND item.style = COALESCE((SELECT style FROM selected_order_line), '')
   )
@@ -464,7 +468,8 @@ selected_inventory_item AS (
   )
   OR (
     item.size = (SELECT size FROM selected_order_line)
-    AND COALESCE(color.name, item.standard_color_id, '') = COALESCE((SELECT bag_color FROM selected_order_line), '')
+    AND erp_goods_color_name(COALESCE(color.name, item.standard_color_id)) = erp_goods_color_name((SELECT bag_color FROM selected_order_line))
+    AND item.handle_color = (SELECT erp_goods_handle_key(bag_color, handle_color) FROM selected_order_line)
     AND item.handle_type = COALESCE((SELECT handle_type FROM selected_order_line), '')
     AND item.style = COALESCE((SELECT style FROM selected_order_line), '')
   )
@@ -796,10 +801,7 @@ function resolveWorkspaceInventoryItem(workspace, input = {}) {
   if (!line) return null;
   return (workspace.inventories ?? []).find(
     (item) =>
-      item.size === line.size &&
-      item.color === (line.bagColor ?? line.color) &&
-      (item.handleType ?? item.handle) === (line.handleType ?? line.handle) &&
-      item.style === line.style,
+      matchesFinishedGoods(item, line),
   ) ?? null;
 }
 
@@ -1191,7 +1193,7 @@ function buildProductionDailyProgressSummary({ productionTask, reports }) {
   const sumQualifiedQty = dailyReports.reduce((total, report) => total + Math.max(0, toFiniteInteger(report.qualifiedQty)), 0);
   const cumulativeQualifiedQty = Math.max(sumQualifiedQty, toFiniteInteger(latestEvidence.cumulativeQualifiedQty));
   const plannedQty = toFiniteInteger(latestEvidence.plannedQty ?? productionTask?.plannedQty ?? productionTask?.planned_qty);
-  const remainingQty = Math.max(0, toFiniteInteger(latestEvidence.remainingQty ?? plannedQty - cumulativeQualifiedQty));
+  const remainingQty = latestEvidence.remainingQty === null ? null : Math.max(0, toFiniteInteger(latestEvidence.remainingQty ?? plannedQty - cumulativeQualifiedQty));
   return normalizeProductionDailyProgressSummary({
     latestReportId: latestReport.reportId,
     progressDate: latestEvidence.progressDate ?? "",
@@ -1214,7 +1216,7 @@ function normalizeProductionDailyProgressSummary(value) {
   if (!value || typeof value !== "object") return null;
   const latestReportId = cleanText(value.latestReportId ?? value.latest_report_id);
   const cumulativeQualifiedQty = toFiniteInteger(value.cumulativeQualifiedQty ?? value.cumulative_qualified_qty);
-  const remainingQty = toFiniteInteger(value.remainingQty ?? value.remaining_qty);
+  const remainingQty = value.remainingQty === null ? null : toFiniteInteger(value.remainingQty ?? value.remaining_qty);
   if (!latestReportId && cumulativeQualifiedQty <= 0 && remainingQty <= 0) return null;
   const machineCount = value.machineCount ?? value.machine_count;
   return {
@@ -1297,6 +1299,7 @@ function normalizeOrderLineSummary(orderLine) {
     size: cleanText(orderLine.size),
     bagColor: cleanText(orderLine.bagColor ?? orderLine.bag_color ?? orderLine.color),
     handleType: cleanText(orderLine.handleType ?? orderLine.handle_type ?? orderLine.handle),
+    handleColor: cleanText(orderLine.handleColor ?? orderLine.handle_color),
     style: cleanText(orderLine.style),
     originalQty: toFiniteInteger(orderLine.originalQty ?? orderLine.original_qty ?? orderLine.qty),
     qtyBasis: cleanText(orderLine.qtyBasis ?? orderLine.qty_basis) || "pieces",
@@ -1327,6 +1330,8 @@ function normalizeInventoryItemSummary(inventoryItem) {
     color: cleanText(inventoryItem.color ?? inventoryItem.colorName ?? inventoryItem.color_name),
     handle: cleanText(inventoryItem.handle ?? inventoryItem.handleType ?? inventoryItem.handle_type),
     handleType: cleanText(inventoryItem.handleType ?? inventoryItem.handle_type ?? inventoryItem.handle),
+    handleColor: cleanText(inventoryItem.handleColor ?? inventoryItem.handle_color),
+    handleColorReviewRequired: Boolean(inventoryItem.handleColorReviewRequired ?? inventoryItem.handle_color_review_required),
     style: cleanText(inventoryItem.style),
     zone: cleanText(inventoryItem.zone),
     state: cleanText(inventoryItem.state ?? inventoryItem.inventoryState ?? inventoryItem.inventory_state),
@@ -1365,6 +1370,7 @@ function normalizeInventoryLedgerSummary(entry, context = {}) {
     colorName: cleanText(entry.colorName ?? entry.color_name ?? entry.color ?? inventoryItem.color),
     color: cleanText(entry.color ?? entry.colorName ?? entry.color_name ?? inventoryItem.color),
     handleType: cleanText(entry.handleType ?? entry.handle_type ?? entry.handle ?? inventoryItem.handle),
+    handleColor: cleanText(entry.handleColor ?? entry.handle_color ?? inventoryItem.handleColor),
     style: cleanText(entry.style ?? inventoryItem.style),
     zone: cleanText(entry.zone ?? inventoryItem.zone),
     inventoryState: cleanText(entry.inventoryState ?? entry.inventory_state ?? inventoryItem.state),
@@ -1424,7 +1430,7 @@ function productionPackingLedgerProjectionSql() {
       item.inventory_key,
       item.size,
       COALESCE(color.name, item.standard_color_id, '') AS color_name,
-      item.handle_type,
+      item.handle_type, item.handle_color,
       item.style,
       item.zone,
       item.inventory_state
@@ -1557,6 +1563,7 @@ function orderLineJsonExpression(alias) {
     'productName', ${alias}.product_name,
     'size', ${alias}.size,
     'bagColor', ${alias}.bag_color,
+    'handleColor', ${alias}.handle_color,
     'handleType', ${alias}.handle_type,
     'style', ${alias}.style,
     'originalQty', ${alias}.original_qty,
@@ -1583,6 +1590,8 @@ function inventoryItemJsonExpression(alias) {
     'size', ${alias}.size,
     'color', ${alias}.color_name,
     'handle', ${alias}.handle_type,
+    'handleColor', ${alias}.handle_color,
+    'handleColorReviewRequired', ${alias}.handle_color_review_required,
     'handleType', ${alias}.handle_type,
     'style', ${alias}.style,
     'zone', ${alias}.zone,
@@ -1610,6 +1619,7 @@ function inventoryLedgerJsonExpression(alias) {
     'size', ${alias}.size,
     'colorName', ${alias}.color_name,
     'color', ${alias}.color_name,
+    'handleColor', ${alias}.handle_color,
     'handleType', ${alias}.handle_type,
     'style', ${alias}.style,
     'zone', ${alias}.zone,

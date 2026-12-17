@@ -1,0 +1,161 @@
+.runtime-login-methods,
+.runtime-code-input {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 12px;
+}
+
+.runtime-login-methods {
+  margin-top: 8px;
+}
+
+.runtime-login-methods button {
+  min-height: 40px;
+  padding: 0;
+  color: var(--erp-accent);
+  background: transparent;
+  border: 0;
+  font-weight: 600;
+}
+
+.runtime-code-input .runtime-login-field {
+  min-width: 0;
+  flex: 1;
+}
+
+.runtime-code-input button {
+  min-height: 40px;
+  white-space: nowrap;
+}
+
+.runtime-code-notice {
+  color: var(--erp-text-muted);
+  margin: 12px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.phone-registration-review {
+  width: min(520px, 100% - 24px);
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  border: 1px solid var(--erp-border);
+  border-radius: var(--erp-radius-lg);
+  color: var(--erp-text);
+  background: var(--erp-surface);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.phone-registration-review::backdrop {
+  background: color-mix(in oklch, var(--erp-text) 40%, transparent);
+}
+
+.phone-registration-review header,
+.phone-review-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.phone-registration-review h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.phone-review-tools {
+  border-top: 1px solid var(--erp-border);
+  margin-top: 16px;
+  padding: 12px 0;
+}
+
+.phone-registration-review fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.phone-registration-review p {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+.phone-registration-review select {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 8px;
+  margin: 4px 0 16px;
+  border-radius: var(--erp-radius-sm);
+  border: 1px solid var(--erp-border);
+  background: var(--erp-surface);
+  color: var(--erp-text);
+}
+
+.phone-review-role {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--erp-border);
+  border-radius: var(--erp-radius-sm);
+  cursor: pointer;
+}
+
+.phone-review-role input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--erp-accent);
+}
+
+.phone-review-role small {
+  display: block;
+  color: var(--erp-text-muted);
+  font-size: 13px;
+}
+
+.phone-review-role:has(input:checked) {
+  border-color: var(--erp-accent);
+}
+
+.phone-review-role:has(input:disabled) {
+  background: var(--erp-canvas);
+  cursor: not-allowed;
+}
+
+.phone-review-confirmation {
+  border: none;
+  padding-left: 0;
+  margin-top: 16px;
+}
+
+@media (max-width: 767px) {
+  .runtime-login-shell:has(.runtime-login-methods) {
+    padding: 12px;
+  }
+
+  .runtime-login-panel:has(.runtime-login-methods) {
+    padding: 20px;
+  }
+
+  .runtime-login-panel:has(.runtime-login-methods) input,
+  .phone-registration-review select {
+    font-size: 16px;
+  }
+
+  .runtime-login-panel:has(.runtime-login-methods) button,
+  .runtime-login-panel:has(.runtime-login-methods) .runtime-login-heading p,
+  .runtime-login-panel:has(.runtime-login-methods) .runtime-login-error,
+  .phone-registration-review button,
+  .phone-review-role small {
+    font-size: 14px;
+  }
+}

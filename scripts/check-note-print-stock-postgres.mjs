@@ -2,6 +2,7 @@
 // 开关关着时一切照旧；打开后，送货单 / 自提单确认打出来就扣成品库存（有占用按占用扣），重复确认不再扣，
 // 库房登记实物出库不扣第二次；线上库存对不上时要出库工确认才能打，打出来不扣并留提醒；取消出库把扣掉的退回库存。
 import { checkFulfillmentNoteReadinessPostgres } from "./helpers/checkFulfillmentNoteReadinessPostgres.mjs";
+import { checkShipmentStockAndQuantityPostgres } from "./helpers/checkShipmentStockAndQuantityPostgres.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import pg from "pg";
@@ -100,9 +101,17 @@ try {
 
   // 1) 有占用：确认打出来按占用扣 300，重复确认不再扣
   await prepareStock("F-NP-1", "np-prep-1");
+  await pool.query("UPDATE inventory_items SET handle_color='黑色' WHERE id='INV-NP-1'");
+  assert.equal((await print("F-NP-1", "np-mismatched-handle")).code, "FULFILLMENT_NOTE_NOT_READY",
+    "原占用指向错误提手颜色时，备货登记不能代替实物核验");
+  await pool.query("UPDATE inventory_items SET handle_color='' WHERE id='INV-NP-1'");
   const first = await print("F-NP-1", "np-print-1");
   assert.ok(first.printJob, JSON.stringify(first));
   assert.deepEqual(await stock(), { on_hand_qty: 1000, reserved_qty: 500 }, "只是排队打印还不扣");
+  await pool.query("UPDATE inventory_items SET handle_color_review_required=true WHERE id='INV-NP-1'");
+  assert.equal((await confirm(first.printJob.printJobId, "np-review-handle")).code, "FULFILLMENT_NOTE_NOT_READY");
+  assert.deepEqual(await stock(), { on_hand_qty: 1000, reserved_qty: 500 }, "打印后发现旧库混色风险，保持原库存及占用");
+  await pool.query("UPDATE inventory_items SET handle_color_review_required=false WHERE id='INV-NP-1'");
   const confirmed = await confirm(first.printJob.printJobId, "np-confirm-1");
   assert.ok(confirmed.printJob, JSON.stringify(confirmed));
   assert.deepEqual(await stock(), { on_hand_qty: 700, reserved_qty: 200 }, "确认打出来扣在库 300、释放占用 300");
@@ -247,6 +256,7 @@ try {
   const returned = (await pool.query("SELECT qty_change, source_type FROM inventory_ledger_entries WHERE source_id = 'F-NP-2' ORDER BY qty_change")).rows;
   assert.deepEqual(returned, [{ qty_change: -200, source_type: "fulfillment_note_print" }, { qty_change: 200, source_type: "fulfillment_cancel_note_print_return" }]);
 
+  await checkShipmentStockAndQuantityPostgres({ pool, client, services, prepare, prepareStock, print, confirm });
   console.log(`PASS note print stock PG (${migrations.length} migrations): 开关默认关不扣；打开后确认打出来按占用扣、重复确认不扣、库房实物出库不扣第二次；库存对不上要出库工确认、不扣并提醒盘点；取消出库退回库存。`);
 } finally {
   if (pool) await pool.end();

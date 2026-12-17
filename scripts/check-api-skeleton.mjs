@@ -3615,6 +3615,7 @@ try {
       actualQty: driverPendingTask.qty,
       operatorId: "U-DRIVER-A",
       watermarkedPhotoAttachmentId: driverRetakeAttachment.attachmentId,
+      expectedEvidence: deliveryEvidenceSnapshot(deliveryEvidenceRetake.task),
       signatureStatus: "signed", signaturePhotoAttachmentId: driverSignatureAttachment.attachmentId,
       paperNoteStatus: "已交回", receiverName: "API 客户签收",
       watermarkId: "WM-DRIVER-RETAKE-1",

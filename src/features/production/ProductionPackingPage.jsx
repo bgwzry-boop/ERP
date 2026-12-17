@@ -16,6 +16,7 @@ import {
   getProductionPackingFocusNotice,
   getProductionPackingTaskListStatusText,
   getProductionPublishedScheduleId,
+  productionAssignmentHint,
   getProductionScheduleQueueStatusText,
   getQueueMoveImpactSummary,
   getQueueMovePositionOptions,
@@ -293,10 +294,11 @@ export function ProductionPackingPage({
     ["待打包", packingTasks.filter((item) => item.status !== "已完成").length, "blue"],
     ["已打包", packingTasks.filter((item) => item.status === "已完成").length, "success"],
   ];
-  const reportDisabled = reportSubmission.busy || !!reportSubmission.pending || !quantityDraft.finalValid || reportState.disabled || !selectedProductionLine || (!detailInventoryItem && !selectedProductionNoInventory) || !selectedProductionCanReport || selectedProductionPaused;
-  const reportTitle = reportState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : !selectedProductionCanReport ? "该订单明细已完成生产报工或不在可报工状态" : !detailInventoryItem && !selectedProductionNoInventory ? "未找到匹配库存键，不能报工入库" : "");
-  const reportDailyDisabled = reportSubmission.busy || (!reportSubmission.pending && (!quantityDraft.dailyValid || selectedProductionLine?.status === "待完工确认")) || reportDailyState.disabled || !selectedProductionLine || !selectedProductionCanReport || selectedProductionPaused;
-  const reportDailyTitle = reportDailyState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : !selectedProductionCanReport ? "该订单明细已完成生产报工或不在可报工状态" : "");
+  const assignmentHint = productionAssignmentHint(selectedProductionLine);
+  const reportDisabled = reportSubmission.busy || !!reportSubmission.pending || !quantityDraft.finalValid || reportState.disabled || !selectedProductionLine || (!detailInventoryItem && !selectedProductionNoInventory) || !selectedProductionCanReport || selectedProductionPaused || Boolean(assignmentHint);
+  const reportTitle = reportState.title || assignmentHint || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : !selectedProductionCanReport ? "该订单明细已完成生产报工或不在可报工状态" : !detailInventoryItem && !selectedProductionNoInventory ? "未找到匹配库存键，不能报工入库" : "");
+  const reportDailyDisabled = reportSubmission.busy || (!reportSubmission.pending && (!quantityDraft.dailyValid || selectedProductionLine?.status === "待完工确认" || Boolean(assignmentHint))) || reportDailyState.disabled || !selectedProductionLine || !selectedProductionCanReport || selectedProductionPaused;
+  const reportDailyTitle = reportDailyState.title || assignmentHint || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : !selectedProductionCanReport ? "该订单明细已完成生产报工或不在可报工状态" : "");
   const productionExceptionDisabled = productionExceptionState.disabled || !selectedProductionLine || !productionExceptionType;
   const productionExceptionTitle = productionExceptionState.title || (!productionExceptionType ? "请先选择异常类型" : "");
   const latestProductionException = selectProductionExceptionForFocus({ focusTarget, selectedTaskId: selectedProductionTaskId,

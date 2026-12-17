@@ -10,7 +10,7 @@ import { roleCatalog } from "../../shared/auth/roleCatalog.js";
 import bagwinLoginLogoUrl from "../assets/brand/BAGWIN_ERP_login_brand_624x204.svg";
 import { getRuntimePasswordChangePresentation } from "./runtimeAuthPresentation.js";
 
-function RuntimeBrandHeader() {
+export function RuntimeBrandHeader() {
   return (
     <div className="runtime-login-brand">
       <img alt="袋袋赢 BAGWIN" className="runtime-login-logo" src={bagwinLoginLogoUrl} />
@@ -23,7 +23,7 @@ function RuntimeBrandHeader() {
   );
 }
 
-export function RuntimeLoginScreen({ error, form, loading, onChange, onSubmit }) {
+export function RuntimeLoginScreen({ error, form, loading, onChange, onSubmit, onSwitch }) {
   return (
     <main className="runtime-login-shell">
       <form className="runtime-login-panel" onSubmit={onSubmit}>
@@ -59,6 +59,10 @@ export function RuntimeLoginScreen({ error, form, loading, onChange, onSubmit })
           <UserOutlined aria-hidden="true" />
           {loading ? "登录中" : "登录"}
         </button>
+        {onSwitch ? <div className="runtime-login-methods">
+          <button type="button" disabled={loading} onClick={() => onSwitch("phone")}>验证码登录</button>
+          <button type="button" disabled={loading} onClick={() => onSwitch("register")}>员工注册</button>
+        </div> : null}
       </form>
     </main>
   );
@@ -120,7 +124,7 @@ export function RuntimePasswordChangeScreen({ error, form, loading, onChange, on
   );
 }
 
-export function Topbar({ authSourceLabel, currentUserId, currentUser, firstReleaseMode = false, onCreateOrder, onOpenTodos, onLogout, onUserChange, logoutLoading, todoCount, userOptions, getUiActionState }) {
+export function Topbar({ authSourceLabel, currentUserId, currentUser, firstReleaseMode = false, onCreateOrder, onOpenTodos, onLogout, onUserChange, logoutLoading, todoCount, userOptions, getUiActionState, registrationReview }) {
   const createOrderState = getUiActionState("topbar", "新建订单");
   const currentUserOption = userOptions.find((item) => item.userId === currentUserId);
   const currentRoleLabel = currentUserOption?.roleLabel || "正式账号";
@@ -139,6 +143,7 @@ export function Topbar({ authSourceLabel, currentUserId, currentUser, firstRelea
           <BellOutlined aria-hidden="true" />
         </button>
       </> : <strong className="topbar-release-scope">原材料独立首发</strong>}
+      {registrationReview}
       {onLogout ? (
         <button
           className="icon-button"

@@ -1,4 +1,5 @@
 import {findDriverDeliveryExceptionReason} from "../../shared/driverDeliveryExceptionReasons.js";
+import { deliveryEvidenceSnapshot, hasNewDeliveryPhoto, matchesDeliveryEvidenceSnapshot, needsDeliveryRetake } from "../../shared/deliveryEvidenceSnapshot.js";
 import { createDeliveryEvidenceAttachmentInput as createDeliveryEvidenceAttachmentInputDefault } from "../services/officeAttachmentInputs.js";
 import { createOfficeAttachment as createOfficeAttachmentDefault } from "../services/officeAttachmentLazyApi.js";
 import {
@@ -235,12 +236,22 @@ export function createOfficeDriverDeliveryActions({
       if(!["number","string"].includes(typeof requestedQty) || !Number.isSafeInteger(Number(requestedQty)) || Number(requestedQty)<=0 || Number(requestedQty)!==Number(task.qty)) {
         const message="实际数量必须是与已登记实出一致的正整数；有差异请先报告送货异常。";setToast(message);return {source:"ui_error",blocked:true,error:{code:"DRIVER_DELIVERY_QUANTITY_MISMATCH",message}};
       }
-      let watermarkedPhotoAttachmentId = payload.watermarkedPhotoAttachmentId || "";
-      let signaturePhotoAttachmentId = payload.signaturePhotoAttachmentId || "";
+      const retake = needsDeliveryRetake(task);
+      if (retake && (!payload.task || !matchesDeliveryEvidenceSnapshot(deliveryEvidenceSnapshot(payload.task), task) ||
+        !hasNewDeliveryPhoto(task, payload))) {
+        const message = "请刷新送货任务，按退回要求补拍照片。";
+        setToast(message);
+        return { source: "ui_error", blocked: true, error: { code: "DELIVERY_RETAKE_NEW_PHOTO_REQUIRED", message } };
+      }
+      let watermarkedPhotoAttachmentId = payload.watermarkedPhotoFile ? "" : payload.watermarkedPhotoAttachmentId || "";
+      let signaturePhotoAttachmentId = payload.signaturePhotoFile || payload.signatureStatus === "unsigned" ? "" : payload.signaturePhotoAttachmentId || "";
       let watermarkedPhotoAttachment = null;
       let signaturePhotoAttachment = null;
       let deliveryEvidenceSource = "";
-      let watermarkMetadata = buildDriverDeliveryWatermarkMetadata({
+      let watermarkMetadata = retake && !payload.watermarkedPhotoFile
+        ? Object.fromEntries(["watermarkId", "watermarkText", "watermarkCapturedAt", "watermarkLocationLabel",
+          "watermarkGeoPoint", "watermarkAddress", "watermarkOperatorId", "watermarkOperatorName"].map(key => [key, task[key]]))
+        : buildDriverDeliveryWatermarkMetadata({
         task,
         operatorId: currentUserId,
         operatorName: currentUser.displayName || currentUser.loginName || currentUserId,
@@ -250,13 +261,22 @@ export function createOfficeDriverDeliveryActions({
       });
 
       if (payload.watermarkedPhotoFile && !watermarkedPhotoAttachmentId) {
-        const contentDataUrl = await readFileAsDataUrl(payload.watermarkedPhotoFile);
-        const watermarkedContentDataUrl = await createWatermarkedDeliveryImageDataUrl(contentDataUrl, watermarkMetadata);
+        let watermarkedContentDataUrl;
+        try {
+          const contentDataUrl = await readFileAsDataUrl(payload.watermarkedPhotoFile);
+          watermarkedContentDataUrl = await createWatermarkedDeliveryImageDataUrl(contentDataUrl, watermarkMetadata);
+          if (!watermarkedContentDataUrl || watermarkedContentDataUrl === contentDataUrl) {
+            throw new Error("Watermark rendering produced no image");
+          }
+        } catch {
+          const message = "未能生成水印照片，请重拍或重新选择照片。";
+          setToast(message);
+          return { source: "ui_error", blocked: true, error: { code: "DELIVERY_WATERMARK_RENDER_FAILED", message } };
+        }
         const watermarkedFileName = getWatermarkedDeliveryFileName(payload.watermarkedPhotoFile.name, watermarkMetadata.watermarkId);
-        const watermarkImageStatus = watermarkedContentDataUrl !== contentDataUrl ? "pixel_watermark_rendered" : "metadata_only";
         watermarkMetadata = {
           ...watermarkMetadata,
-          watermarkImageStatus,
+          watermarkImageStatus: "pixel_watermark_rendered",
           originalFileName: payload.watermarkedPhotoFile.name,
           uploadedFileName: watermarkedFileName,
         };
@@ -291,7 +311,7 @@ export function createOfficeDriverDeliveryActions({
         deliveryEvidenceSource = attachmentResult.source;
       }
 
-      if (payload.signaturePhotoFile && !signaturePhotoAttachmentId) {
+      if (payload.signaturePhotoFile && payload.signatureStatus !== "unsigned" && !signaturePhotoAttachmentId) {
         const contentDataUrl = await readFileAsDataUrl(payload.signaturePhotoFile);
         const attachmentInput = createDeliveryEvidenceAttachmentInput({
           task,
@@ -354,7 +374,7 @@ export function createOfficeDriverDeliveryActions({
         );
         return apiResult;
       }
-      const completedAt = now();
+      const completedAt = apiResult.task?.completedAt || (retake ? task.completedAt || fulfillment.deliveredAt : now());
       const deliveryEvidenceAttachments = [watermarkedPhotoAttachment, signaturePhotoAttachment].filter(Boolean);
       setFulfillments((current) =>
         current.map((item) =>
@@ -376,7 +396,7 @@ export function createOfficeDriverDeliveryActions({
                 watermarkedPhotoAttachmentId: watermarkedPhotoAttachmentId || item.watermarkedPhotoAttachmentId || "",
                 ...watermarkMetadata,
                 signaturePhotoAttached: Boolean(payload.signaturePhotoAttached || signaturePhotoAttachmentId),
-                signaturePhotoAttachmentId: signaturePhotoAttachmentId || item.signaturePhotoAttachmentId || "",
+                signaturePhotoAttachmentId,
                 deliveryEvidenceReviewStatus: "待复核",
                 deliveryEvidenceReviewedAt: "",
                 deliveryEvidenceReviewedBy: "",
@@ -401,8 +421,9 @@ export function createOfficeDriverDeliveryActions({
                 watermarkedPhotoAttachmentId: watermarkedPhotoAttachmentId || item.watermarkedPhotoAttachmentId || "",
                 ...watermarkMetadata,
                 signaturePhotoAttached: Boolean(payload.signaturePhotoAttached || signaturePhotoAttachmentId),
-                signaturePhotoAttachmentId: signaturePhotoAttachmentId || item.signaturePhotoAttachmentId || "",
+                signaturePhotoAttachmentId,
                 deliveryEvidenceReviewStatus: "待复核",
+                deliveryEvidenceIssueReason: "",
               }
             : item,
         ),
@@ -413,7 +434,7 @@ export function createOfficeDriverDeliveryActions({
         : deliveryEvidenceSource
           ? "，水印照片已上传"
           : "，水印照片已记录";
-      setToast(`已通过${sourceLabel}提交送达凭证${evidenceLabel}；送达证据等待办公室复核。`);
+      setToast(retake ? "已提交补拍照片，等待办公室复核。" : `已通过${sourceLabel}提交送达凭证${evidenceLabel}；送达证据等待办公室复核。`);
       if (apiResult.source === "api") void refreshDriverDeliveryTasks({ showToast: false });
       return {...apiResult,blocked:false};
     }

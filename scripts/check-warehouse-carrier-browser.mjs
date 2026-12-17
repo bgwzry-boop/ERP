@@ -6,6 +6,7 @@ import { createServer as createPortProbe } from "node:net";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { withLocalRepositoryFixture } from "./helpers/localRepositoryFixture.mjs";
+import { checkWarehousePaperQuantity } from "./helpers/checkWarehousePaperQuantity.mjs";
 const storage = await mkdtemp(join(tmpdir(), "erp-warehouse-carrier-browser-"));
 process.env.ERP_LOCAL_STORAGE_DIR = storage;
 const { createApiServer } = await import("../server/apiServer.mjs");
@@ -33,6 +34,7 @@ function App(){const [items,setItems]=useState([]),[modal,setModal]=useState(nul
 }createRoot(document.getElementById('app')).render(<App/>);` }, bundle: true, write: false, outfile: "browser.js", jsx: "automatic", alias: { react: join(process.cwd(), "node_modules/react"), "react-dom": join(process.cwd(), "node_modules/react-dom") }, define: { "import.meta.env": '{"VITE_ERP_API_BASE_URL":"/api"}', "process.env.NODE_ENV": '"test"' } });
 const browser = await chromium.launch();
 try {
+  await checkWarehousePaperQuantity(browser);
   for (const mode of ["prepare", "carrier"]) {
     const seed = loadSeedWorkspace({ runtimeMode: "test", source: "synthetic" });
     const record = seed.fulfillments.find(row => row.id === "F003");

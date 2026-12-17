@@ -87,6 +87,9 @@ export function buildSystemHealthResponse({ workspace = {}, openapi = {}, now = 
   return {
     status: "ok",
     service: "erp-p0-api",
+    phoneIdentityAvailable: workspace.securityPolicy?.strictAuth === true &&
+      workspace.securityPolicy.phoneRegistrationEnabled === true &&
+      typeof workspace.phoneVerificationSender === "function",
     now: toIsoTimestamp(now()),
     release: projectReleaseIdentity(workspace.releaseIdentity),
     firstReleaseScope: projectFirstReleaseScope(workspace.firstReleaseScope),

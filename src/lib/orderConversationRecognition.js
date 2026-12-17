@@ -1,4 +1,5 @@
-import { looksLikePrintOrderLine } from "../../shared/printOrderLineParser.js";
+import { looksLikePrintOrderLine, readMarkedInks } from "../../shared/printOrderLineParser.js";
+import { INCOMING_ROLLS_QTY_BASIS } from "../../shared/externalPrintQuantity.js";
 import { detectCustomer, enrichDraftRow, findCompactOrderSize, isOrderReferencePrefix, orderQuantityDigitsPattern, parseOrderText, withoutCustomerColors } from "./orderParser.js";
 import { createDraftFieldReview } from "../../shared/orderDraftFieldReview.mjs";
 
@@ -342,6 +343,8 @@ function isMerchantSender(value) {
 }
 
 function looksLikeExplicitOrder(text, source) {
+  if (findCompactOrderSize(source) && /来料[1-9]\d{0,3}卷/u.test(text) && /印/u.test(text)
+    && !/取消|不要了|查库存|留一下|[？?]/u.test(text)) return true;
   const hasQuantity = /\d{1,6}\s*(?:个|只|条|包)?/.test(text);
   const hasSpec = /\d{2}\s*[*xX×+]\s*\d{2}|袋|提(?:手)?|覆膜/.test(text);
   if (hasQuantity && (hasSpec || explicitOrderWords.test(text))) return true;
@@ -353,7 +356,7 @@ function looksLikeExplicitOrder(text, source) {
 function parseMessageRows(message, colorLexicon, options) {
   const dimension = normalizeLikelyDimensionTypo(message.text);
   const customer = detectCustomer(dimension.normalizedText, options.customers ?? []);
-  const colorText = withoutCustomerColors(dimension.normalizedText, customer, options.customers);
+  const { bagText: colorText } = readMarkedInks(withoutCustomerColors(dimension.normalizedText, customer, options.customers));
   const compoundAlias = resolveCompoundAlias(colorText, colorLexicon, message);
   const bagColors = extractBagColorEntries(colorText, colorLexicon);
   const parser = options.parseOrderText ?? parseOrderText;
@@ -392,6 +395,10 @@ function parseMessageRows(message, colorLexicon, options) {
   if (!printOrderLine && !compoundAlias && hasUnresolvedColorHandleShorthand(dimension.normalizedText)) {
     reviewReasons.push("未匹配的颜色/提手短写需确认");
   }
+  // 仅对一行明确的外加工来料预填卷数，多行不能擅自平分或重复计入。
+  const rollMatch = rows.length === 1 && !printOrderLine && rows[0].orderType === "external_print"
+    && rows[0].print === "是" && rows[0].qty === 0 && !/\d\s*(?:个|只|条)|(?:不|无|取消)\s*来料/u.test(colorText)
+    && colorText.match(/卷/gu)?.length === 1 && colorText.match(/来料\s*([1-9]\d{0,3})\s*卷/u);
   const normalizedRows = rows.map((row) => {
     const customer = (options.customers ?? []).find((item) => item.id === message.customerId);
     const color = !printOrderLine && rows.length === 1 && bagColors.length === 1 && !compoundAlias ? bagColors[0].color : row.color;
@@ -418,12 +425,13 @@ function parseMessageRows(message, colorLexicon, options) {
     }
     const next = {
       ...row,
+      ...(rollMatch ? { qtyBasis: INCOMING_ROLLS_QTY_BASIS, incomingRollCount: Number(rollMatch[1]) } : {}),
       color,
       customer: customer?.name ?? row.customer,
       customerId: message.customerId || row.customerId,
       source: message.text,
       reviewReasons: [...new Set([...(row.reviewReasons ?? []), ...reviewReasons,
-        ...(bagColors.length && !(Number(row.qty) > 0) ? [`${color}数量待确认`] : []),
+        ...(bagColors.length && !(Number(row.qty) > 0) && !rollMatch ? [`${color}数量待确认`] : []),
       ])],
       fieldReviews,
       dimensionEvidence: dimension.corrected

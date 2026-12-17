@@ -1,3 +1,6 @@
+import { normalizeOrderType } from "../../shared/orderRouting.js";
+import { isProductionPlanQuantityValid } from "../../shared/productionTaskPolicy.js";
+
 export function createProductionSchedulingCommandService({
   businessDecisionEvidenceService,
   buildMachineQueueResponse,
@@ -59,7 +62,7 @@ export function createProductionSchedulingCommandService({
       const beforeOrderLine = findOrderLine(workspace, orderLineId);
       if (!beforeOrderLine) return notFound("ORDER_LINE_NOT_FOUND");
       // Owner 2026-11-03: peers' cloth is printed on our own silk-screen machines; only printing applies.
-      if (String(beforeOrderLine.orderType ?? "").includes("外加工") && cleanText(body.processType ?? beforeTask.taskType) !== "丝印") {
+      if (normalizeOrderType(beforeOrderLine.orderType) === "external_print" && cleanText(body.processType ?? beforeTask.taskType) !== "丝印") {
         return businessError(409, "PRODUCTION_EXTERNAL_PRINT_PROCESS_INVALID", "外加工印刷只排丝印机，不排制袋。");
       }
 
@@ -70,16 +73,14 @@ export function createProductionSchedulingCommandService({
         cleanText(body.processType ?? beforeTask.taskType) || inferProductionTaskTypeFromOrderLine(beforeOrderLine);
       const machineId =
         cleanText(body.machineId ?? beforeTask.machineId) || inferProductionMachineIdFromTaskType(taskType);
-      const plannedQty = Math.trunc(
-        Number(body.plannedQty ?? beforeTask.plannedQty ?? beforeTask.qty ?? beforeOrderLine.qty ?? beforeOrderLine.originalQty ?? 0),
-      );
+      const plannedQty = Number(body.plannedQty ?? beforeTask.plannedQty ?? beforeTask.qty ?? beforeOrderLine.qty ?? beforeOrderLine.originalQty ?? 0);
       if (!machineId) {
         return businessError(422, "VALIDATION_ERROR", "machineId is required when publishing a production schedule.");
       }
       const machineError = validateSchedulingMachine(workspace, machineId, taskType);
       if (machineError) return machineError;
-      if (!Number.isFinite(plannedQty) || plannedQty <= 0) {
-        return businessError(422, "VALIDATION_ERROR", "plannedQty must be greater than 0.");
+      if (!isProductionPlanQuantityValid(beforeOrderLine, plannedQty)) {
+        return businessError(422, "VALIDATION_ERROR", "按件排产须填写正整数。按卷外加工请核对来料卷数，印完再报实际件数。");
       }
 
       const publishedScheduleId =

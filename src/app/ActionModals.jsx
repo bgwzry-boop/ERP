@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { warehousePaperQuantity } from "../features/warehouse/warehousePaperQuantity.js";
 import { PackageLabelsPreview } from "../features/packing/PackageLabelsPreview.jsx";
 import { toFactoryDatetimeLocal } from "../../shared/fulfillmentHandoffTime.js";
 import { createOfficeIdempotencyKey } from "../services/officeApiClientCore.js";
@@ -376,6 +377,8 @@ export function ActionModal({
   },[modal.type,modal.loadDrivers,driverRosterAttempt]);
   const dispatchDriverAvailable=driverRoster.items.some(item=>item.userId===dispatchDriverId);
   const [dispatchRemark, setDispatchRemark] = useState(fulfillment?.dispatchRemark || "");
+  const paperQuantity = warehousePaperQuantity(fulfillment, fulfillmentLine);
+  const warehouseBlocked = modal.type === "warehouseExecution" && Boolean(paperQuantity.reason) && !warehouseRequest;
   const initialWarehouseResult = modal.initialWarehouseResult || "已备货";
   const [paperHandoffNote, setPaperHandoffNote] = useState("");
   const [warehouseResult, setWarehouseResult] = useState(initialWarehouseResult);
@@ -385,7 +388,7 @@ export function ActionModal({
     () => toFactoryDatetimeLocal(new Date().toISOString()),
   );
   const [warehouseActualQty, setWarehouseActualQty] = useState(
-    initialWarehouseResult === "无法出库" ? "0" : String(fulfillment?.qty ?? ""),
+    initialWarehouseResult === "无法出库" ? "0" : String(paperQuantity.qty ?? ""),
   );
   const [warehouseNote, setWarehouseNote] = useState("");
   const [warehouseReviewOpen, setWarehouseReviewOpen] = useState(false);
@@ -503,9 +506,9 @@ export function ActionModal({
       return;
     }
     if (modal.type === "warehouseExecution") {
-      if (warehousePending.current) return;
+      if (warehousePending.current || warehouseBlocked) return;
       const actualQty = warehouseResult === "已备货" ? null : Number(warehouseActualQty);
-      const expectedQty = Number(fulfillment?.qty ?? 0);
+      const expectedQty = paperQuantity.qty;
       if (!warehousePhysicalExecutorEmployeeId.trim()) {
         setAttachmentError("请选择或填写实际执行库房人员的正式员工编号。");
         return;
@@ -514,12 +517,16 @@ export function ActionModal({
         setAttachmentError("请填写库房实际执行时间。");
         return;
       }
-      if (warehouseResult !== "已备货" && (!Number.isFinite(actualQty) || actualQty < 0)) {
+      if (warehouseResult !== "已备货" && (!warehouseActualQty.trim() || !Number.isSafeInteger(actualQty) || actualQty < 0)) {
         setAttachmentError("请填写有效的实际数量。");
         return;
       }
       if (warehouseResult === "实物已出库" && actualQty !== expectedQty) {
         setAttachmentError("实物已出库仅支持数量与纸单一致；数量不同请登记“数量不符”。");
+        return;
+      }
+      if (warehouseResult === "数量不符" && actualQty === expectedQty) {
+        setAttachmentError("实物数量与纸单一致，请核对库房反馈结果。");
         return;
       }
       if (!warehouseReviewOpen) {
@@ -694,7 +701,7 @@ export function ActionModal({
               </label>
               <label>
                 纸单 / 实际数量
-                <input value={`${fulfillment?.qty ?? 0} / ${warehouseResult === "已备货" ? "未出库" : warehouseActualQty} 个`} readOnly />
+                <input value={`${paperQuantity.qty ?? "待核实"} / ${warehouseResult === "已备货" ? "未出库" : warehouseActualQty} 个`} readOnly />
               </label>
               <label>
                 反馈渠道
@@ -720,7 +727,7 @@ export function ActionModal({
             <div className="form-grid">
               <label>
                 当前纸单
-                <input value={`V${fulfillment?.paperOutboundDocument?.documentVersion ?? fulfillment?.paperOutboundDocumentVersion ?? "待确认"} / ${fulfillment?.qty ?? 0} 个`} readOnly />
+                <input value={`V${fulfillment?.paperOutboundDocument?.documentVersion ?? fulfillment?.paperOutboundDocumentVersion ?? "待确认"} / ${paperQuantity.qty ? paperQuantity.qty + " 个" : "数量待核实"}`} readOnly />
               </label>
               <label>
                 库房反馈结果
@@ -729,7 +736,7 @@ export function ActionModal({
                   setWarehouseResult(next);
                   setAttachmentError("");
                   if (next === "已备货") setWarehouseActualQty("");
-                  if (next === "实物已出库") setWarehouseActualQty(String(fulfillment?.qty ?? ""));
+                  if (next === "实物已出库") setWarehouseActualQty(String(paperQuantity.qty ?? ""));
                   if (next === "无法出库") setWarehouseActualQty("0");
                 }}>
                   {(modal.prepareOnly ? ['已备货'] : ['已备货', '实物已出库', '数量不符', '无法出库']).map((item) => <option key={item}>{item}</option>)}
@@ -764,9 +771,9 @@ export function ActionModal({
                 备注
                 <input value={warehouseNote} placeholder="如：只找到 430 个，纸单与实物不符" onChange={(event) => setWarehouseNote(event.target.value)} />
               </label>
-              <div className="form-note">
+              {warehouseBlocked ? <div className="form-note" role="alert">{paperQuantity.reason}</div> : <div className="form-note">
                 {modal.prepareOnly ? "当前纸单已打印，可先登记备货；纸单到达并核对后才能登记实物出库。本次不扣库存、不生成对账。" : "库房核对当前纸单与实物后反馈结果。数量不符、无法出库只进入异常处理；不能直接改订单或创建对账。"}
-              </div>
+              </div>}
               {attachmentError && <div className="form-note" role="alert">{attachmentError}</div>}
             </div>
           )
@@ -931,7 +938,7 @@ export function ActionModal({
         {modal.type === "warehouseExecution" && warehouseReviewOpen && attachmentError && <p role="alert">{attachmentError}</p>}
         <div className="modal-actions">
           <button disabled={printSubmitting || dispatchSubmitting || warehouseSubmitting || warehouseUncertain} onClick={warehouseReviewOpen && modal.type === "warehouseExecution" ? () => { setWarehouseReviewOpen(false); setWarehouseRequest(null); } : onClose}>{warehouseReviewOpen && modal.type === "warehouseExecution" ? "返回修改" : isPrintCommand && printDraft.request ? "稍后重试" : "取消"}</button>
-          <button className="primary-action" disabled={warehouseSubmitting || dispatchSubmitting || (modal.type === "dispatch" && !dispatchRequest && (driverRoster.loading || !dispatchDriverAvailable)) || (isPrintCommand && (printSubmitting || printConflict || Boolean(printDraft.error)))} onClick={confirm}>{isPrintCommand && printSubmitting ? "正在确认…" : isPrintCommand && printDraft.request ? "用原请求重试" : modal.type === "print" ? modal.action : modal.type === "warehouseExecution" ? warehouseSubmitting ? "保存中…" : warehouseUncertain ? "用原内容重试" : warehouseReviewOpen ? "确认回录" : "下一步确认" : modal.type === "paperHandoff" ? "确认交库房" : modal.type === "statementPreview" ? "确认预览" : modal.type === "printVoid" ? "确认作废" : modal.type === "batchPrintResult" ? "确认结果" : modal.type === "dispatch" ? dispatchSubmitting ? "保存中…" : dispatchRequest ? "用原内容重试" : "保存派单" : modal.type === "customerConfirmation" ? "登记确认" : modal.type === "mismatch" ? "提交数量差异" : modal.type === "unable" ? "提交无法出库" : "确认提交"}</button>
+          <button className="primary-action" disabled={warehouseBlocked || warehouseSubmitting || dispatchSubmitting || (modal.type === "dispatch" && !dispatchRequest && (driverRoster.loading || !dispatchDriverAvailable)) || (isPrintCommand && (printSubmitting || printConflict || Boolean(printDraft.error)))} onClick={confirm}>{isPrintCommand && printSubmitting ? "正在确认…" : isPrintCommand && printDraft.request ? "用原请求重试" : modal.type === "print" ? modal.action : modal.type === "warehouseExecution" ? warehouseSubmitting ? "保存中…" : warehouseUncertain ? "用原内容重试" : warehouseReviewOpen ? "确认回录" : "下一步确认" : modal.type === "paperHandoff" ? "确认交库房" : modal.type === "statementPreview" ? "确认预览" : modal.type === "printVoid" ? "确认作废" : modal.type === "batchPrintResult" ? "确认结果" : modal.type === "dispatch" ? dispatchSubmitting ? "保存中…" : dispatchRequest ? "用原内容重试" : "保存派单" : modal.type === "customerConfirmation" ? "登记确认" : modal.type === "mismatch" ? "提交数量差异" : modal.type === "unable" ? "提交无法出库" : "确认提交"}</button>
         </div>
       </section>
     </div>

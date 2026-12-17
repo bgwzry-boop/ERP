@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { supplierSettlementState } from "../shared/reviewListSemantics.js";
 import {
   nextSupplierSettlementAction,
   supplierPaymentTotals,
@@ -14,10 +15,17 @@ assert.equal(nextSupplierSettlementAction({ reviewId: "R1", reviewStatus: "revie
 assert.equal(nextSupplierSettlementAction({ reviewId: "R1", reviewStatus: "statement_confirmed", statementConfirmationId: "C1" }).key, "generate-payable");
 assert.equal(nextSupplierSettlementAction(payable).key, "pay");
 assert.equal(nextSupplierSettlementAction({ ...payable, supplierPayableDraft: { payableAmount: 0 } }).key, "blocked-zero-payable");
+const credit = nextSupplierSettlementAction({ ...payable, supplierPayableDraft: { payableAmount: -100 } });
+assert.equal(credit.key, "blocked-credit");
+assert.match(credit.label, /差额 100\.00.*未自动抵扣/);
+assert.equal(supplierSettlementState({ ...payable, supplierPayableDraft: { payableAmount: -100 } }).label, "负数应付待核对");
+assert.equal(supplierSettlementState({ ...payable, supplierPayableDraft: { payableAmount: 0 } }).label, "无需付款");
+assert.equal(nextSupplierSettlementAction({ ...payable, supplierPayableDraft: {} }).key, "blocked-amount");
 
 const partial = { ...payable, paymentStatus: "部分付款", supplierPaymentRecords: [{ paidAmount: 6000, roundingAmount: 0, installmentNo: 1 }] };
 assert.deepEqual(supplierPaymentTotals(partial), { payable: 10850, paid: 6000, rounding: 0, remaining: 4850, settled: false, count: 1 });
 assert.equal(nextSupplierSettlementAction(partial).label, "登记下一笔付款");
+assert.equal(supplierSettlementState(partial).label, "部分付款");
 const settled = { ...partial, paymentStatus: "已确认付款", supplierPaymentRecords: [...partial.supplierPaymentRecords, { paidAmount: 4800, roundingAmount: 50 }] };
 assert.equal(nextSupplierSettlementAction(settled), null);
 assert.equal(supplierPaymentTotals(settled).remaining, 0);

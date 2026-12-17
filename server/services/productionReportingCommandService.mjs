@@ -1,5 +1,6 @@
 import { isDirectProductionOrderType, normalizeOrderType, isReplenishmentRow } from "../../shared/orderRouting.js";
 import { incomingRollCountOf, isIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
+import { hasProductionAssignment, isProductionPlanQuantityValid } from "../../shared/productionTaskPolicy.js";
 import { LARGE_MACHINE_PRINT_PRICE_VERSION, printUnitPriceFor, resolvePrintColorCount, resolvePrintMethod } from "../../shared/largeMachinePrintPricing.js";
 import { getBlockingProductionExceptions } from "../../shared/productionExceptionPolicy.js";
 import { resolveProductionInventory } from "./productionInventoryItem.mjs";
@@ -66,8 +67,10 @@ export function createProductionReportingCommandService({
         return businessError(409, "PRODUCTION_EXTERNAL_PRINT_PROCESS_INVALID", "外加工印刷只有丝印工序，不能按其他工序报进度。");
       }
 
-      const dailyQualifiedQty = Math.trunc(Number(body.dailyQualifiedQty ?? body.qualifiedQty ?? 0));
-      if (!Number.isFinite(dailyQualifiedQty) || dailyQualifiedQty <= 0) {
+      const assignmentError = validateReportingAssignment(workspace, beforeTask, beforeOrderLine);
+      if (assignmentError) return assignmentError;
+      const dailyQualifiedQty = Number(body.dailyQualifiedQty ?? body.qualifiedQty ?? 0);
+      if (!Number.isSafeInteger(dailyQualifiedQty) || dailyQualifiedQty <= 0) {
         return businessError(422, "VALIDATION_ERROR", "dailyQualifiedQty must be greater than 0.");
       }
       const reportedAt = body.reportedAt ?? body.completedAt ?? nowIso(now);
@@ -76,24 +79,17 @@ export function createProductionReportingCommandService({
         body.machineCount === undefined || body.machineCount === null
           ? undefined
           : Math.trunc(Number(body.machineCount));
-      const plannedQty = Math.trunc(
-        Number(
-          beforeTask.plannedQty ??
-            beforeTask.qty ??
-            beforeOrderLine.qty ??
-            beforeOrderLine.originalQty ??
-            dailyQualifiedQty,
-        ),
-      );
+      const plannedQty = Number(beforeTask.plannedQty ?? beforeTask.qty ?? beforeOrderLine.qty ?? beforeOrderLine.originalQty);
       const previousQualifiedQty = sumProductionDailyProgressQty(workspace, {
         productionTaskId,
         orderLineId,
         excludeReportId: body.reportId,
       });
       const cumulativeQualifiedQty = previousQualifiedQty + dailyQualifiedQty;
-      const remainingQty = Math.max(0, plannedQty - cumulativeQualifiedQty);
-      const nextWorkDate = body.nextWorkDate ?? (remainingQty > 0 ? getNextDateText(reportDate) : "");
-      const effectiveMachineId = cleanText(beforeTask.machineId ?? body.machineId);
+      const remainingQty = isIncomingRollsLine(beforeOrderLine) ? null : Math.max(0, plannedQty - cumulativeQualifiedQty);
+      const carryOver = remainingQty === null || remainingQty > 0;
+      const nextWorkDate = body.nextWorkDate ?? (carryOver ? getNextDateText(reportDate) : "");
+      const effectiveMachineId = cleanText(beforeTask.machineId);
       const productionTask = {
         ...beforeTask,
         productionTaskId,
@@ -101,7 +97,7 @@ export function createProductionReportingCommandService({
         taskType: beforeTask.taskType ?? "制袋",
         machineId: effectiveMachineId,
         plannedQty,
-        taskStatus: remainingQty > 0 ? "跨日继续" : "待完工确认",
+        taskStatus: carryOver ? "跨日继续" : "待完工确认",
         createdBy: resolvePersistableCreatedBy(workspace, beforeTask.createdBy, operatorId),
       };
       const reportId =
@@ -128,7 +124,7 @@ export function createProductionReportingCommandService({
           previousQualifiedQty,
           cumulativeQualifiedQty,
           remainingQty,
-          carryOver: remainingQty > 0,
+          carryOver,
           nextWorkDate,
           inventoryCreated: false,
           reservationCreated: false,
@@ -523,6 +519,8 @@ export function createProductionReportingCommandService({
       if (externalPrint && cleanText(body.inventoryItemId)) {
         return businessError(409, "PRODUCTION_REPORT_EXTERNAL_PROCESSING_NOT_INVENTORY", "外加工印刷不建立本厂成品库存。");
       }
+      const assignmentError = validateReportingAssignment(workspace, beforeTask, beforeOrderLine);
+      if (assignmentError) return assignmentError;
       const qualifiedQty = Number(body.qualifiedQty ?? 0);
       if (!Number.isSafeInteger(qualifiedQty) || qualifiedQty <= 0) {
         return businessError(422, "VALIDATION_ERROR", "qualifiedQty must be greater than 0.");
@@ -543,7 +541,6 @@ export function createProductionReportingCommandService({
           `已报累计 ${previousQualifiedQty} 个、本次新增 ${additionalQualifiedQty} 个，完工数与合计不同，请填写校正原因。`);
       }
       const quantityEvidence = { previousQualifiedQty, additionalQualifiedQty, correctionQty, quantityCorrectionReason };
-      if (!cleanText(beforeTask.machineId)) return businessError(409, "PRODUCTION_MACHINE_ASSIGNMENT_REQUIRED", "任务尚未排定机台，不能确认工序完成。");
       if (beforeTask.taskType === "丝印" && !externalPrint) {
         const machineCount = Number(body.machineCount);
         if (!Number.isSafeInteger(machineCount) || machineCount < qualifiedQty) {
@@ -677,7 +674,7 @@ export function createProductionReportingCommandService({
         body.machineCount === undefined || body.machineCount === null
           ? undefined
           : Math.trunc(Number(body.machineCount));
-      const effectiveMachineId = cleanText(beforeTask.machineId ?? body.machineId);
+      const effectiveMachineId = cleanText(beforeTask.machineId);
       const productionTask = {
         ...beforeTask,
         productionTaskId,
@@ -847,9 +844,13 @@ export function createProductionReportingCommandService({
 }
 
 function buildActualPrintPriceSnapshot(workspace, orderLine, orderLineId, actualQty, operatorId, createdAt, reportId) {
+  const baseEvidence = (row) => {
+    const source = row?.sourceEvidence ?? row?.source_evidence_json;
+    return source?.kind === "office_price_quote" ? source.base : source;
+  };
   const confirmSnapshot = (workspace.priceSnapshots ?? []).find((row) => String(row.orderLineId ?? row.order_line_id ?? "") === orderLineId
-    && (row.sourceEvidence ?? row.source_evidence_json)?.pricedOnActualPrints === true);
-  const evidence = confirmSnapshot?.sourceEvidence ?? confirmSnapshot?.source_evidence_json ?? {};
+    && baseEvidence(row)?.pricedOnActualPrints === true);
+  const evidence = baseEvidence(confirmSnapshot) ?? {};
   const colorCount = Number(evidence.colorCount) || resolvePrintColorCount(orderLine);
   if (!colorCount) return { error: { error: true, statusCode: 409, code: "PRODUCTION_EXTERNAL_PRINT_PRICE_UNKNOWN", message: "外加工印刷颜色数不清楚，不能按实际数量定价；请办公室先核对订单。" } };
   const printSide = evidence.printSide ?? orderLine.printSide ?? "";
@@ -962,7 +963,7 @@ function dailyProgressResponse(transaction) {
     dailyQualifiedQty: workshopReport.qualifiedQty,
     previousQualifiedQty: Number(evidence.previousQualifiedQty),
     cumulativeQualifiedQty: Number(evidence.cumulativeQualifiedQty),
-    remainingQty: Number(evidence.remainingQty),
+    remainingQty: evidence.remainingQty === null ? null : Number(evidence.remainingQty),
     carryOver: evidence.carryOver,
     nextWorkDate: evidence.nextWorkDate,
     machineCount: workshopReport.machineCount ?? null,
@@ -1122,6 +1123,21 @@ function asObject(value) {
 
 function requireFunction(value, name) {
   if (typeof value !== "function") throw new TypeError(`${name} must be a function`);
+}
+
+function validateReportingAssignment(workspace, task, line) {
+  const priorProgress = !cleanText(task.publishedScheduleId) && (workspace.workshopReports ?? []).some(report =>
+    report.productionTaskId === (task.productionTaskId ?? task.id)
+    && report.orderLineId === (task.orderLineId ?? task.lineId)
+    && report.machineId === task.machineId && report.processType === task.taskType
+    && report.evidence?.reportKind === "daily_progress" && report.qualifiedQty > 0);
+  if (!hasProductionAssignment(task, priorProgress)) {
+    return businessError(409, "PRODUCTION_MACHINE_ASSIGNMENT_REQUIRED", "请先排定机台并发布排产，或由丝印工领取任务，再报数量或完工。");
+  }
+  if (!isProductionPlanQuantityValid(line, Number(task.plannedQty ?? task.qty ?? line.qty ?? line.originalQty))) {
+    return businessError(409, "PRODUCTION_PLAN_QUANTITY_INVALID", "排产数量或来料卷数有误，请办公室核对后再报工。");
+  }
+  return null;
 }
 
 function validateTaskBinding(task, body) {

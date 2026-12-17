@@ -1,4 +1,5 @@
 import { withLocalRepositoryFixture } from "./helpers/localRepositoryFixture.mjs";
+import { checkDriverRetakeMobile } from "./helpers/checkDriverRetakeMobile.mjs";
 import { deliveryEvidenceSnapshot } from "../shared/deliveryEvidenceSnapshot.js";
 import {createServer as reservePort} from 'node:net';
 import {build} from 'esbuild';
@@ -17,7 +18,8 @@ const authSecret='isolated-evidence-review-session-secret';
 const users=[{userId:'TEST-evidence-office',loginName:'test-office',displayName:'Evidence test office',roles:['office'],defaultRole:'office',enabled:true,loginEnabled:true,passwordHash:'fixture',passwordStatus:'active',sessionVersion:1}];
 const authorization='Bearer '+createRuntimeSession('TEST-evidence-office',{authSecret,sessionVersion:1}).accessToken;
 const seed=loadSeedWorkspace({runtimeMode:'test',source:'synthetic'});
-const record={...seed.fulfillments.find(row=>row.id==='F008'),status:'已交付',deliveryEvidenceReviewStatus:'待复核'};
+const record={...seed.fulfillments.find(row=>row.id==='F008'),status:'已交付',deliveryEvidenceReviewStatus:'待复核',
+  signatureStatus:'unsigned',unsignedReason:'客户不在场',driverId:'TEST-evidence-office',loadedBy:'TEST-evidence-office',watermarkOperatorId:'TEST-evidence-office'};
 const probe=reservePort();await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));const testPort=probe.address().port;await new Promise(resolve=>probe.close(resolve));
 const server=createApiServer(withLocalRepositoryFixture({runtimeMode:'test',applyProductionEnvFile:false,strictAuth:true,authSecret,corsAllowedOrigins:[`http://127.0.0.1:${testPort}`],runtimeIdentityRepository:{kind:'test_memory',loadState:async()=>({users,revokedSeedSessions:[]}),saveState:async()=>({})},coreWorkspaceReadRepository:{kind:'test_memory',loadState:async()=>({fulfillments:[record]})}}));
 try{
@@ -37,6 +39,7 @@ try{
  const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'jsx',contents:`import React from 'react';import{createRoot}from'react-dom/client';import{DeliveryEvidenceReviewPanel}from'./src/features/fulfillment/DeliveryEvidenceReviewPanel.jsx';createRoot(document.getElementById('app')).render(<DeliveryEvidenceReviewPanel authState={window.testAuth} fulfillmentId="F008"/>);`},bundle:true,write:false,outfile:'panel.js',jsx:'automatic',define:{'import.meta.env':'{"VITE_ERP_API_BASE_URL":"/api"}','process.env.NODE_ENV':'"test"'}});
  const browser=await chromium.launch();
  try{
+  await checkDriverRetakeMobile(browser);
   const page=await browser.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.route(base+'/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="zh-CN"><div id="app"></div></html>'}));
   await page.goto(base+'/');

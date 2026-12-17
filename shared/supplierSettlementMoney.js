@@ -20,3 +20,12 @@ export function sumSupplierAmountCents(records, field) {
 export function hasSupplierPaymentReference(referenceNo, voucherNo) {
   return [referenceNo, voucherNo].some((value) => typeof value === "string" && /[^\s\p{Cf}]/u.test(value));
 }
+
+// Do not describe an unallocated credit as settled or as money to pay.
+export function supplierPayableHold(record = {}) {
+  if (!record.supplierPayableId && !record.supplierPayableDraft) return "";
+  const cents = supplierAmountCents(record.supplierPayableDraft?.payableAmount ?? record.payableAmount);
+  if (cents === null) return "应付金额待核对";
+  if (cents < 0) return "负数应付待核对";
+  return cents === 0 ? "无需付款" : "";
+}

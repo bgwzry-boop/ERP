@@ -1,4 +1,6 @@
-import { requiresPackingQuantityReview } from "./quantityTolerance.js";
+import { finishedHandleKey } from "./finishedGoodsAvailability.js";
+import { isIncomingRollsLine } from "./externalPrintQuantity.js";
+import { hasPendingQuantityDifference, requiresPackingQuantityReview } from "./quantityTolerance.js";
 import { isShippedFulfillment } from "./deliveryBatches.js";
 import { isReplenishmentRow, isStockOrderType, normalizeOrderType, stockSupplyRoute } from "./orderRouting.js";
 import { fulfillmentIdOf, isActivePackage, packageAnchorId, packageContents } from "./packageContents.js";
@@ -92,9 +94,18 @@ export function fulfillmentNoteReadiness(workspace, fulfillment, orderLine, opti
 
   const orderType = normalizeOrderType(orderLine.orderType);
   if (!orderType) return blocked("请先核对订单类型和发货方式。");
+  if (isStockOrderType(orderType)) {
+    const handleKey = finishedHandleKey(orderLine);
+    const mismatched = (workspace.inventoryReservations ?? []).some(reservation => {
+      if (lineIdOf(reservation) !== lineId || !["生效", "active", "reserved", "部分释放", "partially_released"].includes(reservation.status)) return false;
+      const item = (workspace.inventories ?? []).find(row => (row.id ?? row.inventoryItemId) === reservation.inventoryItemId);
+      return item && (item.handleColorReviewRequired || finishedHandleKey(item) !== handleKey);
+    });
+    if (handleKey === null || mismatched) return blocked("请核实本单提手颜色与库存实物，再打正式单。");
+  }
   const tasks = (workspace.productionTasks ?? []).filter(task => lineIdOf(task) === lineId && !["已作废", "已取消"].includes(task.taskStatus ?? task.status));
   if (isDirectStockShipment(workspace, fulfillment, orderLine)) {
-    if (["待补货", "数量差异待处理", "无法出库", "送货异常"].includes(fulfillment.status)) {
+    if (["待补货", "无法出库", "送货异常"].includes(fulfillment.status) || hasPendingQuantityDifference(workspace, fulfillment)) {
       return blocked("请先处理这批货的数量或出库差异。");
     }
     const requiredQty = options.requiredStockQty ?? fulfillment.expectedQty ?? fulfillment.qty;
@@ -130,6 +141,9 @@ export function fulfillmentNoteReadiness(workspace, fulfillment, orderLine, opti
   const completedPacking = (workspace.packingTasks ?? []).filter(task => lineIdOf(task) === lineId
     && task.status === "已完成" && Number(task.actualPackedQty) > 0);
   if (!completedPacking.length || !Number.isSafeInteger(actualQty) || actualQty <= 0) return blocked("请先完成本批打包，确认实际数量。");
+  if (isIncomingRollsLine(orderLine) && Number(options.requiredStockQty) !== actualQty) {
+    return blocked("请核对来料印刷的完工报数、计价和本批实包数量，再打印出库单。");
+  }
   const fulfillmentId = fulfillmentIdOf(fulfillment);
   const anchor = packageAnchorId(fulfillment) || fulfillmentId;
   const items = (workspace.packages ?? []).filter(row => isActivePackage(row) && row.fulfillmentId === anchor)

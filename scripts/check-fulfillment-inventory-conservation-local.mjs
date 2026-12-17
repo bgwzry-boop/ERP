@@ -41,6 +41,14 @@ rejectUnchanged(fixture(), f => { f.input.inventoryLedgerEntries[0].qtyChange = 
 rejectUnchanged(fixture(), f => { f.input.inventoryAdjustments[0].onHandQtyChange = -9.5; });
 rejectUnchanged(fixture(), f => { f.input.inventoryReservations.push({ ...f.input.inventoryReservations[0] }); });
 rejectUnchanged(fixture({ physicalOutboundAt: "2026-10-23T04:00:00Z" }));
+rejectUnchanged(fixture({ reservation: false }), f => {
+  Object.assign(f.workspace.inventories[0], { reserved: 20, locked: 30, pending: 41 });
+});
+rejectUnchanged(fixture({ reservation: false }), f => { f.workspace.inventories[0].trustLevel = "待复核"; });
+rejectUnchanged(fixture({ reservation: false }), f => {
+  f.workspace.inventories[0].reserved = 10;
+  f.input.inventoryAdjustments[0].reservedQtyChange = -10;
+});
 
 for (const config of [{}, { actual: 6, held: 10 }, { reservation: false }]) {
   const f = fixture(config);

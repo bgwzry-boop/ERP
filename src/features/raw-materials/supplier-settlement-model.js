@@ -31,6 +31,10 @@ export function nextSupplierSettlementAction(record = {}) {
   if (record.supplierPayableId) {
     const totals = supplierPaymentTotals(record);
     if (totals.settled) return null;
+    if (supplierAmountCents(record.supplierPayableDraft?.payableAmount ?? record.payableAmount) === null) {
+      return { key: "blocked-amount", label: "应付金额待核对，暂不能登记付款。" };
+    }
+    if (totals.payable < 0) return { key: "blocked-credit", label: `本期应付为负，差额 ${(-totals.payable).toFixed(2)} 元，请与供应商核实。未自动抵扣。` };
     if (!(totals.payable > 0)) return { key: "blocked-zero-payable", label: "应付金额为 0，无需付款" };
     return { key: "pay", label: totals.count ? "登记下一笔付款" : "登记付款" };
   }

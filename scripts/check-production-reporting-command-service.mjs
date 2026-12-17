@@ -11,6 +11,7 @@ const workspace = {
       orderLineId: "OL-1",
       taskType: "制袋",
       machineId: "BAG-01",
+      publishedScheduleId: "SCH-1",
       plannedQty: 100,
       taskStatus: "制袋中",
       revision: 2,
@@ -146,6 +147,16 @@ const service = createProductionReportingCommandService({
   },
 });
 
+for (const change of [{ machineId: "" }, { publishedScheduleId: "" }, { taskStatus: "待排产" }, { taskStatus: "已取消" }]) {
+  const input = {
+    workspace: { ...workspace, productionTasks: [{ ...workspace.productionTasks[0], ...change }] },
+    productionTaskId: "PT-1", operatorId: "U-WORKSHOP",
+    body: { machineId: "BAG-01", publishedScheduleId: "SCH-1", dailyQualifiedQty: 10, qualifiedQty: 10 },
+  };
+  for (const action of ["recordDailyProgress", "completeProductionReport"]) {
+    assert.equal((await service[action](input)).code, "PRODUCTION_MACHINE_ASSIGNMENT_REQUIRED");
+  }
+}
 const daily = await service.recordDailyProgress({
   workspace,
   productionTaskId: "PT-1",
@@ -354,7 +365,7 @@ assert.equal(externalReport.code, "PRODUCTION_EXTERNAL_PRINT_PROCESS_INVALID", "
 // step — the good pieces go to packing and delivery; no bag-making task, no finished-goods stock.
 workspace.orderLines[0].qty = 5000;
 workspace.productionTasks.push({ id: "PT-EXT", productionTaskId: "PT-EXT", orderLineId: "OL-1", taskType: "丝印", machineId: "SILK-01",
-  plannedQty: 5000, taskStatus: "丝印中", revision: 1, createdBy: "车间A", createdAt: "2026-07-11T09:00:00.000Z" });
+  plannedQty: 5000, taskStatus: "丝印中", publishedScheduleId: "SCH-EXT", revision: 1, createdBy: "车间A", createdAt: "2026-07-11T09:00:00.000Z" });
 const externalStock = await service.completeProductionReport({ workspace, productionTaskId: "PT-EXT", operatorId: "U-WORKSHOP",
   body: { qualifiedQty: 4960, machineCount: 5000, inventoryItemId: "INV-1" } });
 assert.equal(externalStock.code, "PRODUCTION_REPORT_EXTERNAL_PROCESSING_NOT_INVENTORY");
@@ -398,6 +409,15 @@ const smallRun = { ...workspace.productionTasks.find((task) => task.productionTa
 workspace.productionTasks.push(smallRun);
 await service.completeProductionReport({ workspace, productionTaskId: "PT-ROLLS-2", operatorId: "U-WORKSHOP", body: { qualifiedQty: 800 } });
 assert.equal(calls.report.at(-1).priceSnapshots[0].printPrice, 0.18, "800 pieces without a chosen method default to 手工 single sided 0.09 × 2");
+workspace.priceSnapshots[0].sourceEvidence = { kind: "office_price_quote", base: {
+  kind: "external_print_ladder", pricedOnActualPrints: true, incomingRollCount: 10, printMethod: "machine", colorCount: 2, printSide: "单面",
+} };
+workspace.productionTasks.push({ ...smallRun, id: "PT-ROLLS-3", productionTaskId: "PT-ROLLS-3" });
+const specified = await service.completeProductionReport({ workspace, productionTaskId: "PT-ROLLS-3", operatorId: "U-WORKSHOP", body: { qualifiedQty: 800 } });
+assert.ok(specified.response, JSON.stringify(specified));
+const rolledQuote = calls.report.at(-1).priceSnapshots[0];
+assert.equal(rolledQuote.sourceEvidence.confirmPriceSnapshotId, "PS-CONFIRM");
+assert.equal(rolledQuote.finalAmount, 240, "800 × explicit machine unit price 0.15 × 2 colours, not the automatic manual tier");
 delete workspace.orderLines[0].qtyBasis;
 delete workspace.orderLines[0].incomingRollCount;
 workspace.priceSnapshots = [];

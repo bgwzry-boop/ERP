@@ -44,6 +44,7 @@ import {
   isProductionFinishedGoodsPhotoRequired,
   isProductionPackingTaskListFromApi,
   isProductionReportCandidate,
+  productionAssignmentHint,
 } from "../production/productionPackingPresentation.js";
 import { buildPackingCompletionSummary } from "../../services/packingCompletionConfirmationClient.js";
 import { ProductionQuantityFields } from "../production/ProductionQuantityFields.jsx";
@@ -166,10 +167,11 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
   const requiresLocalInventory = (line) => !authState?.session?.accessToken
     && getProductionProcessLabel(line) !== "丝印" && !isDirectProductionOrderType(line?.orderType);
   const missingRequiredInventory = requiresLocalInventory(selectedProductionLine) && !selectedInventoryItem;
-  const reportDisabled = reportSubmission.busy || !!reportSubmission.pending || !quantityDraft.finalValid || reportState.disabled || !selectedProductionLine || missingRequiredInventory || selectedProductionPaused;
-  const reportTitle = reportState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : missingRequiredInventory ? "请连接服务器核对首批商品后报工" : "");
-  const reportDailyDisabled = reportSubmission.busy || (!reportSubmission.pending && (!quantityDraft.dailyValid || selectedProductionLine?.status === "待完工确认")) || reportDailyState.disabled || !selectedProductionLine || selectedProductionPaused;
-  const reportDailyTitle = reportDailyState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : "");
+  const assignmentHint = productionAssignmentHint(selectedProductionLine);
+  const reportDisabled = reportSubmission.busy || !!reportSubmission.pending || !quantityDraft.finalValid || reportState.disabled || !selectedProductionLine || missingRequiredInventory || selectedProductionPaused || Boolean(assignmentHint);
+  const reportTitle = reportState.title || assignmentHint || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : missingRequiredInventory ? "请连接服务器核对首批商品后报工" : "");
+  const reportDailyDisabled = reportSubmission.busy || (!reportSubmission.pending && (!quantityDraft.dailyValid || selectedProductionLine?.status === "待完工确认" || Boolean(assignmentHint))) || reportDailyState.disabled || !selectedProductionLine || selectedProductionPaused;
+  const reportDailyTitle = reportDailyState.title || assignmentHint || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : "");
   const productionExceptionDisabled = productionExceptionState.disabled || !selectedProductionLine || !productionExceptionType;
   const productionExceptionTitle = productionExceptionState.title || (!productionExceptionType ? "请先选择异常类型" : "");
   const latestProductionException =
@@ -497,6 +499,9 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
               size="standard"
               stateLabel={selectedTaskStatus}
             />
+            {detailView === "操作" && selectedLine.handleColor ? (
+              <strong className="workshop-current-task-tags">{selectedLine.size} · {getLineColorSpecLabel(selectedLine)} · {selectedLine.handle}</strong>
+            ) : null}
             {mode === "生产报工" && selectedProductionLine?.productionTask?.earlyShipRequestedAt ? (
               <p className="workshop-early-ship-notice" role="note">
                 <strong>客户要今天先发一部分</strong>：照常生产、照常「报当日数量」；打包工按整包装好就先发，剩下的明天接着做。
@@ -531,6 +536,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                   <>
                   <section className="detail-section">
                   <h3>车间报工</h3>
+                  {assignmentHint && !reportSubmission.pending ? <p role="status">{assignmentHint}</p> : null}
                   <div className="detail-form">
                     {quantityDraft.hasProgress ? <ProductionQuantityFields draft={quantityDraft} onChange={updateReportInput} /> : <label>
                       <span>{isSuppliedMaterialLine(selectedLine) ? "实际印好数量（已减调机试印）" : "合格数量"}</span>
@@ -711,7 +717,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
               authState?.session?.accessToken ? <>
                 <label className="detail-section">选择打包或更正的订单明细
                   <select aria-label="打包与更正明细" disabled={packageWritePending} value={selectedPackingTask?.packingTaskId || ""} onChange={event => selectPackingTask(event.target.value)}>
-                    {availablePackingTasks.map(task => <option key={task.packingTaskId} value={task.packingTaskId}>{getOrderLineShortNo(task.orderLine)} · {task.orderLine.size} · {task.orderLine.color || task.orderLine.bagColor} · {task.status}</option>)}
+                    {availablePackingTasks.map(task => <option key={task.packingTaskId} value={task.packingTaskId}>{getOrderLineShortNo(task.orderLine)} · {task.orderLine.size} · {getLineColorSpecLabel(task.orderLine) || task.orderLine.bagColor} · {task.status}</option>)}
                   </select>
                 </label>
                 {isStockOrderType(selectedPackingTask?.orderLine?.orderType) || selectedPackingTask?.status === "已完成"

@@ -21,7 +21,12 @@ assert.match(workflow.formatRawMaterialMarginReportSummary({...report,marginRepo
 assert.match(workflow.formatRawMaterialMarginReportSummary({...report,marginReportGrossProfitAmount:-20,marginReportGrossMarginRatePercent:-5},true),/毛利 ¥-20 \/ -5%/);
 for(const name of ['OrderMarginSnapshot','OrderMarginReport']){
  const format=workflow['formatRawMaterial'+name];
- assert.match(format({lineItems:[{},{}],totalSalesAmount:100,totalMaterialCostAmount:100,grossProfitAmount:0,grossMarginRatePercent:0},true),/2 个订单行.*毛利 ¥0 \/ 0%/);
+ assert.match(format({lineItems:[{salesAmount:40},{salesAmount:60}],totalSalesAmount:100,totalMaterialCostAmount:100,grossProfitAmount:0,grossMarginRatePercent:0},true),/2 个订单行.*毛利 ¥0 \/ 0%/);
+ if (name === 'OrderMarginSnapshot') {
+   const missing = format({lineItems:[{salesAmount:100},{}],totalSalesAmount:100,totalMaterialCostAmount:100,grossProfitAmount:0},true);
+   assert.match(missing,/缺少订单收入/);
+   assert.doesNotMatch(missing,/毛利 ¥0/);
+ }
  assert.match(format({},true),/订单行数量待核实.*金额待核实/);
  assert.match(format({lineItems:[],orderLineIds:['stale']}),/0 个订单行/);
  assert.doesNotMatch(format({totalSalesAmount:98765,grossMarginRatePercent:80},false),/98765|80%|金额待核实/);

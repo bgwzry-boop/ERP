@@ -444,7 +444,7 @@ async function checkCancellationRelease() {
 }
 
 async function checkEvidenceReview() {
-  const workspace = buildWorkspace({ method: "送货", watermarkedPhotoAttached: true, watermarkedPhotoAttachmentId:"ATT-WM-001", driverId: "U-DRIVER-A" });
+  const workspace = buildWorkspace({ method: "送货", status: "已交付", watermarkedPhotoAttached: true, watermarkedPhotoAttachmentId:"ATT-WM-001", driverId: "U-DRIVER-A" });
   const rejected = await service.reviewDeliveryEvidence({
     workspace,
     fulfillmentId: "FUL-001",
@@ -457,7 +457,7 @@ async function checkEvidenceReview() {
   assert.equal(calls.at(-1).fulfillment.deliveryEvidenceReviewedByUserId, "U-OFFICE-A");
   assert.equal(calls.at(-1).idempotencyPayload.operatorId, "U-OFFICE-A");
 
-  const approvedWorkspace = buildWorkspace({ method: "送货", watermarkedPhotoAttached: true, watermarkedPhotoAttachmentId:"ATT-WM-001" });
+  const approvedWorkspace = buildWorkspace({ method: "送货", status: "已交付", signatureStatus: "unsigned", unsignedReason: "客户不在场", watermarkedPhotoAttached: true, watermarkedPhotoAttachmentId:"ATT-WM-001" });
   const approved = await service.reviewDeliveryEvidence({
     workspace: approvedWorkspace,
     fulfillmentId: "FUL-001",
@@ -705,7 +705,7 @@ async function checkDriverCompletionAndRetake() {
   const retake = await service.completeDriverDelivery({
     workspace: retakeWorkspace,
     fulfillmentId: "FUL-001",
-    body: { signatureStatus: "unsigned", unsignedReason: "客户不在场", paperNoteStatus: "客户留存", watermarkedPhotoAttachmentId: "ATT-WM-RETAKE" },
+    body: { expectedEvidence: deliveryEvidenceSnapshot(retakeWorkspace.fulfillments[0]), signatureStatus: "unsigned", unsignedReason: "客户不在场", paperNoteStatus: "客户留存", watermarkedPhotoAttachmentId: "ATT-WM-RETAKE" },
     operatorId: "U-DRIVER-A",
   });
   assert.equal(retake.response.evidenceResubmission, true);

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { findMiniappPriceItem, quoteMiniappCatalogPrice } from "./miniapp/miniappErpProjectionAdapter.mjs";
-import { normalizeOrderType, isReplenishmentRow, isStockOrderType } from "../shared/orderRouting.js";
-import { LARGE_MACHINE_PRINT_PRICE_VERSION, quoteLargeMachinePrint, resolvePrintColorCount, resolvePrintMethod } from "../shared/largeMachinePrintPricing.js";
+import { normalizeOrderType, isReplenishmentRow, isStockOrderType, REPLENISHMENT_CUSTOMER_ID } from "../shared/orderRouting.js";
+import { LARGE_MACHINE_PRINT_PRICE_VERSION, explicitPrintMethod, quoteLargeMachinePrint, resolvePrintColorCount, resolvePrintMethod } from "../shared/largeMachinePrintPricing.js";
 import { normalizeSalesPriceRules, wantsSnapButton } from "../shared/pricing/factorySalesPriceList.js";
 import { incomingRollCountOf, isIncomingRollsLine, isValidIncomingRollsLine } from "../shared/externalPrintQuantity.js";
 
@@ -54,7 +54,17 @@ export async function loadOrderDraftPublishedPricing(workspace, lines, at) {
   return { source, prices };
 }
 
+export function assertReplenishmentIdentity(row) {
+  const isInternal = clean(row.customerId ?? row.customer_id) === REPLENISHMENT_CUSTOMER_ID;
+  if (isReplenishmentRow(row) !== isInternal || (isInternal && !isStockOrderType(row.orderType ?? row.order_type))) {
+    throw Object.assign(new Error("补库只适用于本厂通货。请同时选择「本厂补库」和「补库入库」，客户订单请选实际客户和交付方式。"), {
+      code: "ORDER_REPLENISHMENT_IDENTITY_REQUIRED", statusCode: 422,
+    });
+  }
+}
+
 export function resolvePublishedRow(source, row) {
+  assertReplenishmentIdentity(row);
   const type = normalizeOrderType(row.orderType);
   // 负责人 2026-11-08：补库单（通货做好入本厂库存）不对外收费，金额 0。
   if (isReplenishmentRow(row) && isStockOrderType(type)) {
@@ -166,7 +176,7 @@ function resolveExternalPrintRow(source, row) {
     return { bagPrice: 0, printPrice: 0, otherFee: 0, amount: 0, priceVersion: LARGE_MACHINE_PRINT_PRICE_VERSION,
       sourceEvidence: { kind: "external_print_ladder", priceTableId: source.priceTable.id, priceTableVersion: source.priceTable.versionNo,
         priceVersion: LARGE_MACHINE_PRINT_PRICE_VERSION, pricedOnActualPrints: true, incomingRollCount: incomingRollCountOf(row),
-        colorCount, printMethod: row.printMethod ? resolvePrintMethod(row, 1) : null, printSide: String(row.printSide ?? ""),
+        colorCount, printMethod: explicitPrintMethod(row), printSide: String(row.printSide ?? ""),
         billingBasis: "按来料卷数下单；印完按实际印好数量定档并计费" } };
   }
   const quote = quoteLargeMachinePrint({ orderedQty: Number(row.qty), colorCount, method: resolvePrintMethod(row, Number(row.qty)), printSide: row.printSide });

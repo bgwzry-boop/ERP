@@ -5,6 +5,8 @@ import { requireRawMaterialCurrentRecord } from "../shared/rawMaterialCurrentRec
 import { requireRawMaterialIssueAssignment } from "../shared/rawMaterialIssueAssignment.js";
 import { rawMaterialRecordIdentitySuffix } from "../shared/rawMaterialRecordIdentity.js";
 import { rawMaterialRollFacts } from "../shared/rawMaterialRollFacts.js";
+import { rawMaterialLabelColor } from "../shared/rawMaterialLabelVerification.js";
+import { rawMaterialRollSpecHeader } from "../shared/rawMaterialSpec.js";
 import { normalizeRawMaterialMachineId, resolveRawMaterialProductionTaskMatch } from "./rawMaterialInboundRecordService.mjs";
 import { assertWholeRollIssue, rawMaterialRollWidthCm } from "../src/domain/rawMaterialWholeRollPolicy.js";
 import {
@@ -20,6 +22,18 @@ const RAW_MATERIAL_TRACEABILITY_ACTIONS = new Set([
   "return_leftover",
   "review_leftover",
 ]);
+
+function taskMaterial(inbound, roll = {}) {
+  const header = rawMaterialRollSpecHeader(roll, inbound);
+  return {
+    ...rawMaterialRollFacts(inbound, roll),
+    materialCategory: roll.materialCategory || header.materialCategory,
+    widthCm: rawMaterialRollWidthCm(roll, inbound),
+    // Compare the ticket colour when there is no confirmed factory colour.
+    // The comparison must not create a mapping or relabel the stock.
+    rollColor: rawMaterialLabelColor(roll, header),
+  };
+}
 
 export function applyRawMaterialTraceabilityAction(input = {}) {
   const action = cleanText(input.action);
@@ -69,12 +83,7 @@ export function applyRawMaterialTraceabilityAction(input = {}) {
     }
     const productionTaskMatch = resolveRawMaterialProductionTaskMatch({
       workspace,
-      inbound: {
-        ...before,
-        ...rawMaterialRollFacts(before, selectedRoll),
-        materialCategory: selectedRoll?.materialCategory || (selectedRoll?.ocrLineId ? "" : before.materialCategory),
-        widthCm: rawMaterialRollWidthCm(selectedRoll, before),
-      },
+      inbound: taskMaterial(before, selectedRoll),
       machineId,
       productionTaskId,
       requirePublishedTask: true,
@@ -450,12 +459,7 @@ export function applyRawMaterialIssueReassignment({ before, workspace, body = {}
     || "机边待分配";
   const match = resolveRawMaterialProductionTaskMatch({
     workspace,
-    inbound: {
-      ...before,
-      ...rawMaterialRollFacts(before, roll),
-      materialCategory: roll.materialCategory || (roll.ocrLineId ? "" : before.materialCategory),
-      widthCm: rawMaterialRollWidthCm(roll, before),
-    },
+    inbound: taskMaterial(before, roll),
     machineId,
     productionTaskId,
     requirePublishedTask: true,

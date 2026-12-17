@@ -67,8 +67,9 @@ export async function checkP1OrderConfirmationLive({ databaseUrl, pool, bagwinSe
     assert.ok(result.response,JSON.stringify(result));
     assert.equal((await pool.query('SELECT task_status FROM production_tasks WHERE id=$1',[task.productionTaskId])).rows[0].task_status,status);
   }
-  await pool.query("UPDATE production_tasks SET task_type='丝印', task_status='丝印中' WHERE id=$1",[task.productionTaskId]);
-  Object.assign(workspace.productionTasks.find(row=>row.productionTaskId===task.productionTaskId),{taskType:'丝印',taskStatus:'丝印中',status:'丝印中'});
+  await pool.query("INSERT INTO machines (id,biz_no,name,machine_type,workshop,status,enabled) VALUES ('P1-PRINT','P1-PRINT','隔离丝印机','screen_printing','测试','active',true)");
+  await pool.query("UPDATE production_tasks SET task_type='丝印', task_status='丝印中', machine_id='P1-PRINT', published_schedule_id='SCH-P1-PRINT' WHERE id=$1",[task.productionTaskId]);
+  Object.assign(workspace.productionTasks.find(row=>row.productionTaskId===task.productionTaskId),{taskType:'丝印',taskStatus:'丝印中',status:'丝印中',machineId:'P1-PRINT',publishedScheduleId:'SCH-P1-PRINT'});
   const screen=await production.completeProductionReport({workspace,productionTaskId:task.productionTaskId,operatorId:'U-MINIAPP-PRICE-CREATOR',body:{qualifiedQty:500,machineCount:505,idempotencyKey:'p1-live-screen-complete'}});
   assert.ok(screen.response,JSON.stringify(screen));assert.ok(screen.response.downstreamProductionTaskId);
   assert.equal((await pool.query('SELECT count(*)::int n FROM packing_tasks WHERE order_line_id=$1',[task.orderLineId])).rows[0].n,0);
@@ -111,7 +112,11 @@ export async function checkP1OrderConfirmationLive({ databaseUrl, pool, bagwinSe
   await pool.query("INSERT INTO order_lines SELECT (jsonb_populate_record(NULL::order_lines, to_jsonb(l) || jsonb_build_object('id','OL-P1-STOCK','biz_no','OL-P1-STOCK','order_type','现货通货','line_status','待出库','revision',1))).* FROM order_lines l WHERE id=$1",[task.orderLineId]);
   await pool.query("INSERT INTO fulfillment_records SELECT (jsonb_populate_record(NULL::fulfillment_records, to_jsonb(f) || jsonb_build_object('id','F-P1-STOCK','biz_no','F-P1-STOCK','order_line_id','OL-P1-STOCK','status','待出库','revision',1))).* FROM fulfillment_records f WHERE id=$1",[fulfillmentId]);
   workspace.orderLines.push(stockLine);workspace.fulfillments.push({...workspace.fulfillments[0],id:'F-P1-STOCK',fulfillmentId:'F-P1-STOCK',orderLineId:'OL-P1-STOCK',lineId:'OL-P1-STOCK',status:'待出库',revision:1});
-  const stockResult=await packing.completePackingTask({workspace,packingTaskId:'PKT-F-F-P1-STOCK',operatorId:'U-MINIAPP-PRICE-CREATOR',body:{fulfillmentId:'F-P1-STOCK',actualPackedQty:500,packages:[{packedQty:250},{packedQty:250}],idempotencyKey:'p1-live-stock-packing'}});
+  const packStock = body => packing.completePackingTask({workspace,packingTaskId:'PKT-F-F-P1-STOCK',operatorId:'U-MINIAPP-PRICE-CREATOR',body:{fulfillmentId:'F-P1-STOCK',actualPackedQty:500,...body}});
+  const unverified = await packStock({packages:[{packedQty:250},{packedQty:250}],idempotencyKey:'p1-live-stock-unverified'});
+  assert.equal(unverified.code, 'PACKING_PHYSICAL_CHECK_REQUIRED');
+  assert.equal((await pool.query("SELECT count(*)::int n FROM packages WHERE fulfillment_id='F-P1-STOCK'")).rows[0].n, 0);
+  const stockResult = await packStock({packages:[{packedQty:250,confirmed:true},{packedQty:250,confirmed:true}],remark:"隔离回归逐包核对，两包各 250 个",idempotencyKey:'p1-live-stock-packing'});
   assert.ok(stockResult.response,JSON.stringify(stockResult));assert.equal((await pool.query("SELECT count(*)::int n FROM packages WHERE fulfillment_id='F-P1-STOCK'")).rows[0].n,2);
 
   // Explicit isolated identity intake. The write itself uses the real PostgreSQL dispatch transaction.

@@ -1,6 +1,8 @@
 import { selectUncalibratedRawMaterialConfirmations } from "../shared/rawMaterialLossScope.js";
 import assert from "node:assert/strict";
 import { applyRawMaterialCostMarginAction } from "../server/rawMaterialCostMarginActionService.mjs";
+import { applyRawMaterialCostMarginLocalAction } from "../src/domain/rawMaterialCostMarginLocalActions.js";
+import { canGenerateRawMaterialMarginSnapshot, canReviewRawMaterialMarginSnapshot } from "../src/features/raw-materials/rawMaterialInboundWorkflow.js";
 
 const workspace = {
   productionTasks: [{ id: "TASK-1", orderLineId: "LINE-1", plannedQty: 1_000, machineId: "BAG-01" }],
@@ -121,6 +123,92 @@ const reviewed = applyRawMaterialCostMarginAction({
 assert.equal(reviewed.costAllocationStatus, "毛利已复核/报表可用");
 assert.equal(reviewed.rawMaterialOrderMarginReports[0].grossProfitAmount, 630);
 assert.equal(reviewed.rawMaterialOrderMarginSnapshots[0].reviewStatus, "已财务复核/报表可用");
+
+{
+  const now = "2026-09-02T02:01:00.000Z";
+  const generate = (before, active) => applyRawMaterialCostMarginAction({ ...common, action: "generate_margin_snapshot", before, workspace: active, now });
+  const check = (before, active) => applyRawMaterialCostMarginAction({ ...common, action: "review_margin_snapshot", before, workspace: active, now });
+  const noPrice = { ...workspace, orderLines: workspace.orderLines.map(row => ({ ...row, amount: 0, finalAmount: 900 })) };
+  assert.throws(() => generate(calibrated, noPrice), { code: "RAW_MATERIAL_MARGIN_SNAPSHOT_REQUIRES_ORDER_REVENUE" });
+  assert.equal(calibrated.rawMaterialOrderMarginSnapshots, undefined);
+  const legacy = structuredClone(snapshotted);
+  const historical = legacy.rawMaterialOrderMarginSnapshots[0];
+  historical.lineItems[0].salesAmount = 0;
+  historical.lineItems[0].marginStatus = "需补订单收入";
+  historical.warnings = ["LINE-1：缺少订单销售金额"];
+  historical.totalSalesAmount = 0;
+  historical.grossProfitAmount = 0;
+  const frozen = JSON.stringify(legacy);
+  assert.equal(canGenerateRawMaterialMarginSnapshot(legacy), true);
+  assert.equal(canReviewRawMaterialMarginSnapshot(legacy), false);
+  assert.throws(() => check(legacy, workspace), { code: "RAW_MATERIAL_MARGIN_REVIEW_REQUIRES_ORDER_REVENUE" });
+  assert.throws(() => generate(legacy, noPrice), { code: "RAW_MATERIAL_MARGIN_SNAPSHOT_REQUIRES_ORDER_REVENUE" });
+  const repaired = generate(legacy, workspace);
+  assert.equal(JSON.stringify(legacy), frozen);
+  assert.deepEqual(repaired.rawMaterialOrderMarginSnapshots[1].supersedesMarginSnapshotIds, [historical.marginSnapshotId]);
+  assert.equal(canGenerateRawMaterialMarginSnapshot(repaired), false);
+  assert.equal(canReviewRawMaterialMarginSnapshot(repaired), true);
+  const final = check(repaired, workspace);
+  assert.equal(final.rawMaterialOrderMarginReports[0].grossProfitAmount, 630);
+  assert.deepEqual(final.rawMaterialOrderMarginSnapshots[0], historical);
+  assert.deepEqual(final.rawMaterialOrderMarginReports[0].marginSnapshotIds, [repaired.marginSnapshotId]);
+  const local = applyRawMaterialCostMarginLocalAction(legacy, { action: "生成毛利快照", now, ...workspace });
+  assert.equal(local.rawMaterialOrderMarginSnapshots[1].totalSalesAmount, 900);
+  assert.deepEqual(local.rawMaterialOrderMarginSnapshots[0], historical);
+  const other = { ...calibrated, id: "RMI-PENDING", rawMaterialCostAllocationDrafts: [], rawMaterialCostLossCalibrations: [] };
+  assert.throws(() => generate(calibrated, { ...workspace, rawMaterialInbounds: [other] }), { code: "RAW_MATERIAL_MARGIN_SOURCE_CONFLICT" });
+  assert.throws(() => check(snapshotted, { ...workspace, rawMaterialInbounds: [other] }), { code: "RAW_MATERIAL_MARGIN_SOURCE_CONFLICT" });
+  assert.throws(() => check(snapshotted, noPrice), { code: "RAW_MATERIAL_MARGIN_SOURCE_CONFLICT" });
+  const openIssue = { ...calibrated, rawMaterialIssueRecords: [
+    ...calibrated.rawMaterialIssueRecords, { ...inbound.rawMaterialIssueRecords[0], issueRecordId: "ISSUE-OPEN" },
+  ] };
+  assert.throws(() => generate(openIssue, workspace), { code: "RAW_MATERIAL_MARGIN_SOURCE_CONFLICT" });
+  openIssue.rawMaterialIssueRecords[1].consumptionStatus = "已转挂";
+  assert.equal(generate(openIssue, workspace).marginSnapshotGrossProfitAmount, 630);
+  const partial = { ...calibrated, rawMaterialIssueRecords: calibrated.rawMaterialIssueRecords.map(row =>
+    ({ ...row, consumptionStatus: "部分消耗/机边" })) };
+  assert.equal(generate(partial, workspace).marginSnapshotGrossProfitAmount, 630);
+  partial.rawMaterialConsumptionRecords = [...partial.rawMaterialConsumptionRecords,
+    { ...inbound.rawMaterialConsumptionRecords[0], consumptionRecordId: "NOT-COSTED-YET" }];
+  assert.throws(() => generate(partial, workspace), { code: "RAW_MATERIAL_MARGIN_SOURCE_CONFLICT" });
+  console.log("PASS prior missing revenue snapshot retained, successor reconciled once, incomplete second receipt or changed sale blocked.");
+
+  // Early releases could persist one pending snapshot per receipt for the same line.
+  // A subsequent unrelated cost on the second receipt must not revive that prior sale.
+  const secondary = "RMI-ACTION-2";
+  const twoLines = { ...workspace, orderLines: [...workspace.orderLines,
+    { ...workspace.orderLines[0], id: "LINE-2", amount: 400 }], productionTasks: [...workspace.productionTasks,
+    { ...workspace.productionTasks[0], id: "TASK-2", orderLineId: "LINE-2" }] };
+  const calibrateSecondary = (id, weight) => {
+    const receipt = { ...inbound, id: secondary,
+      rawMaterialIssueRecords: [{ ...inbound.rawMaterialIssueRecords[0], inboundId: secondary, issueRecordId: "OTHER-I-" + id,
+        rollId: "OTHER-R-" + id, productionTaskId: "TASK-" + id, productionTaskOrderLineId: "LINE-" + id }],
+      rawMaterialConsumptionRecords: [{ ...inbound.rawMaterialConsumptionRecords[0], inboundId: secondary,
+        issueRecordId: "OTHER-I-" + id, rollId: "OTHER-R-" + id, consumptionRecordId: "OTHER-C-" + id, consumedWeightKg: weight }] };
+    return ["generate_cost_draft", "confirm_cost_draft", "calibrate_loss"].reduce((before, action) =>
+      applyRawMaterialCostMarginAction({ ...common, workspace: twoLines, action, before, now,
+        body: { expectedOutputQuantity: 1000, actualQualifiedOutputQuantity: 980 } }), receipt);
+  };
+  const duplicate = generate(calibrateSecondary(1, 10), twoLines);
+  const both = { ...twoLines, rawMaterialInbounds: [duplicate] };
+  const combined = generate(snapshotted, both);
+  assert.equal(combined.marginSnapshotGrossProfitAmount, 540);
+  const merged = check(combined, both);
+  assert.equal(merged.rawMaterialOrderMarginReports[0].totalSalesAmount, 900);
+  assert.equal(merged.rawMaterialOrderMarginReports[0].totalMaterialCostAmount, 360);
+  const next = calibrateSecondary(2, 20);
+  const nextInput = { ...duplicate };
+  for (const key of ["rawMaterialIssueRecords", "rawMaterialConsumptionRecords", "rawMaterialCostAllocationDrafts",
+    "rawMaterialCostAllocationConfirmations", "rawMaterialCostLossCalibrations"]) {
+    nextInput[key] = [...duplicate[key], ...next[key]];
+  }
+  const after = { ...twoLines, rawMaterialInbounds: [merged] };
+  const secondReport = check(generate(nextInput, after), after);
+  assert.equal(secondReport.rawMaterialOrderMarginReports[0].totalSalesAmount, 400);
+  assert.equal(secondReport.rawMaterialOrderMarginReports[0].totalMaterialCostAmount, 180);
+  assert.deepEqual(secondReport.rawMaterialOrderMarginSnapshots[0], duplicate.rawMaterialOrderMarginSnapshots[0]);
+  console.log("PASS old pending snapshots across receipts yield one sale, unrelated subsequent line stays independent.");
+}
 
 console.log("Raw-material cost/margin action checks passed: routing isolation, input immutability, and the full draft-to-report lifecycle are covered.");
 

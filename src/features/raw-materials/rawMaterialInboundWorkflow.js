@@ -1,5 +1,6 @@
 import { readRecordNumber, formatRecordQuantity, formatRecordWeight, formatRecordMoney, formatRecordRate, formatRecordOrderLines } from "./rawMaterialRecordValues.js";
 import { selectUncalibratedRawMaterialConfirmations } from "../../../shared/rawMaterialLossScope.js";
+import { missingMarginRevenue, planMaterialMargin, rawMaterialMarginScope } from "../../../shared/rawMaterialMarginScope.js";
 import {resolveRawMaterialCostUnit} from "../../../shared/rawMaterialCostUnit.js";
 import {rawMaterialConsumptionCostBasis} from "../../../shared/rawMaterialConsumptionCostBasis.js";
 import {resolveRawMaterialCostPrice} from "../../../shared/rawMaterialCostPrice.js";
@@ -21,27 +22,14 @@ export function canCalibrateRawMaterialLoss(item = {}) {
   return selectUncalibratedRawMaterialConfirmations(item.rawMaterialCostAllocationConfirmations, item.rawMaterialCostLossCalibrations).length > 0;
 }
 
-export function canGenerateRawMaterialMarginSnapshot(item = {}) {
-  const snapshottedCalibrationIds = new Set(
-    (item.rawMaterialOrderMarginSnapshots ?? []).flatMap((record) => record.lossCalibrationIds ?? []).filter(Boolean),
-  );
-  return (item.rawMaterialCostLossCalibrations ?? []).some(
-    (record) => !snapshottedCalibrationIds.has(record.lossCalibrationId) && record.marginEffect !== "margin_snapshot_pending_review",
-  );
+export function canGenerateRawMaterialMarginSnapshot(item = {}, inbounds, orderLines) {
+  return planMaterialMargin(item, inbounds, orderLines).calibrations.length > 0;
 }
 
-export function canReviewRawMaterialMarginSnapshot(item = {}) {
-  const reportedSnapshotIds = new Set(
-    (item.rawMaterialOrderMarginReports ?? []).flatMap((record) => record.marginSnapshotIds ?? []).filter(Boolean),
-  );
-  return (item.rawMaterialOrderMarginSnapshots ?? []).some((record) => {
-    if (reportedSnapshotIds.has(record.marginSnapshotId)) return false;
-    if (record.marginEffect === "reviewed_margin_report_snapshot" || record.reviewStatus === "已财务复核/报表可用") return false;
-    const missingRevenue = (record.lineItems ?? []).some(
-      (line) => Number(line.salesAmount || 0) <= 0 || line.marginStatus === "需补订单收入",
-    );
-    return !missingRevenue && !(record.warnings ?? []).some((warning) => String(warning).includes("缺少订单销售金额"));
-  });
+export function canReviewRawMaterialMarginSnapshot(item = {}, inbounds, orderLines) {
+  const { pending, missing } = rawMaterialMarginScope(item, inbounds);
+  const plan = planMaterialMargin(item, inbounds, orderLines);
+  return pending.length > 0 && !missing.length && !plan.message && plan.calibrations.length === 0;
 }
 
 export function buildRawMaterialIssueOptions(item = {}, roll = null, productionTasks = [], standalone = false) {
@@ -363,6 +351,7 @@ export function formatRawMaterialLossCalibrationSummary(item = {}, canViewCost =
 export function formatRawMaterialMarginSnapshotSummary(item = {}, canViewCost = false, money = (value) => `¥${value}`) {
   const count = item.rawMaterialOrderMarginSnapshots?.length || item.marginSnapshotCount || 0;
   if (!count) return "待生成";
+  if (rawMaterialMarginScope(item).missing.length) return "需补订单收入，再重新生成快照";
   const status = item.marginSnapshotStatus || item.costAllocationReviewStatus || "已生成/待财务复核";
   const grossProfit = item.marginSnapshotGrossProfitAmount;
   const rate = item.marginSnapshotGrossMarginRatePercent;
@@ -408,6 +397,7 @@ export function formatRawMaterialCostLossCalibration(record = {}, canViewCost = 
 }
 
 export function formatRawMaterialOrderMarginSnapshot(record = {}, canViewCost = false, money = (value) => `¥${value}`) {
+  if (missingMarginRevenue(record)) return `${record.marginSnapshotId || "毛利快照"}：原快照缺少订单收入，不能用于报表`;
   const amount = canViewCost
     ? ` / 收 ${formatRecordMoney(record.totalSalesAmount, money)} / 料 ${formatRecordMoney(record.totalMaterialCostAmount, money)} / 毛利 ${formatRecordMoney(record.grossProfitAmount, money)}`
     : "";

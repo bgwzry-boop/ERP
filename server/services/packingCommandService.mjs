@@ -1,5 +1,7 @@
 import { requiresPackingQuantityReview } from "../../shared/quantityTolerance.js";
 import { isStockOrderType } from "../../shared/orderRouting.js";
+import { isIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
+import { isDirectStockShipment } from "../../shared/fulfillmentNoteReadiness.js";
 import { createInventoryReservationPolicyService } from "./inventoryReservationPolicyService.mjs";
 
 const inventoryReservationPolicyService = createInventoryReservationPolicyService();
@@ -48,9 +50,16 @@ export function createPackingCommandService({
       if (!Number.isSafeInteger(actualPackedQty) || actualPackedQty <= 0) {
         return businessError(422, "VALIDATION_ERROR", "请填写实际打包数量，必须为正整数，不能用计划数量代替。");
       }
+      // 按卷下单时没有计划件数，打包任务由已确认的实印合格数生成。
+      if (isIncomingRollsLine(beforeOrderLine)) {
+        const printed = Number(beforeTask.plannedQty);
+        if (!Number.isSafeInteger(printed) || printed < 1 || actualPackedQty > printed) {
+          return businessError(409, "PACKING_EXCEEDS_PRINTED_QUANTITY", "实包数量不能超过已报工的印好数量，请核对实物和完工报数。");
+        }
+      }
       const packageError = validatePackageInput(body, actualPackedQty, orderLineId, fulfillment?.id ?? fulfillment?.fulfillmentId ?? "");
       if (packageError) return packageError;
-      if (beforeOrderLine.orderType && !isStockOrderType(beforeOrderLine.orderType)) {
+      if (beforeOrderLine.orderType && !isDirectStockShipment(workspace, fulfillment, beforeOrderLine)) {
         if (!body.packages?.length || body.packages.some(item => !Number.isSafeInteger(item.packedQty ?? item.qty) || item.confirmed !== true)) {
           return businessError(422, "PACKING_PHYSICAL_CHECK_REQUIRED", "请逐包填写实际数量并核对实物，不能按总数分摊。");
         }
@@ -74,6 +83,9 @@ export function createPackingCommandService({
       });
       if (packages.some((p) => (workspace.packages ?? []).some((old) => (old.packageId ?? old.id) === p.packageId && old.orderLineId !== orderLineId))) return businessError(409, "PACKING_PACKAGE_BINDING_MISMATCH", "包裹编号已属于其他订单。");
       const needsReview = requiresPackingQuantityReview(workspace, fulfillment, beforeOrderLine, actualPackedQty);
+      if (needsReview && (typeof body.remark !== "string" || !body.remark.trim())) {
+        return businessError(422, "PACKING_BASIS_REQUIRED", "请填写实包数量差异的核对依据。");
+      }
       const nextStatus = getPackingCompletionStatus({
         fulfillment,
         orderLine: beforeOrderLine,

@@ -1,4 +1,5 @@
 import { normalizeInventoryHoldTimestamp } from "../../shared/inventoryHoldTime.js";
+import { isEligibleFinishedGoods, matchesFinishedColors, finishedHandleKey } from "../../shared/finishedGoodsAvailability.js";
 import { createHash } from "node:crypto";
 import { loadMiniappDraftLockedPricing, applyMiniappDraftLockedPricing } from "../miniapp/miniappDraftLockedPricing.mjs";
 import { buildInventoryIntentsFromRecognition } from "../inventoryIntentDomain.mjs";
@@ -6,7 +7,7 @@ import { assertOrderDraftSplitPlan, buildOrderDraftSplitPlan } from "../orderDra
 import { buildOrderDraftQueuePlan } from "../orderDraftQueueDomain.mjs";
 import { buildIdempotencyRequestHash } from "../idempotency.mjs";
 import { getPendingDraftFieldReviews, mergePersistedDraftFieldReviews } from "../../shared/orderDraftFieldReview.mjs";
-import { normalizeOrderType, requiresProductionOrderType } from "../../shared/orderRouting.js";
+import { normalizeOrderType, requiresProductionOrderType, isStockOrderType } from "../../shared/orderRouting.js";
 import { INCOMING_ROLLS_QTY_BASIS, incomingRollCountOf, isValidIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
 import { customerWithAddresses, resolveDeliveryAddress } from "../../shared/deliveryAddress.js";
 import { detectMessageCustomer } from "../../shared/orderMessageCustomer.js";
@@ -19,7 +20,9 @@ import { planDraftStockAllocations, stockAllocationCheck, materializeStockAlloca
 async function readRecognitionCustomerWorkspace(workspace) {
   if (!workspace.coreWorkspaceReadRepository?.loadState) return workspace;
   const state = await workspace.coreWorkspaceReadRepository.loadState();
-  return Array.isArray(state?.customers) ? { ...workspace, customers: state.customers } : workspace;
+  return { ...workspace, customers: state?.customers ?? workspace.customers,
+    inventories: state?.inventories ?? workspace.inventories,
+    inventoryReservations: state?.inventoryReservations ?? workspace.inventoryReservations };
 }
 
 export function createOrderDraftCommandService(dependencies = {}) {
@@ -98,7 +101,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
       Array.isArray(body.sourceMessages) && body.sourceMessages.length ? body.sourceMessages : sourceText,
       {
         customers: customerWorkspace.customers,
-        inventories: workspace.inventories,
+        inventories: customerWorkspace.inventories,
         standardColors: workspace.standardColors,
         colorAliases: workspace.colorAliases,
         customerId: body.customerId,
@@ -128,7 +131,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
         return businessError(422, "TEMPORARY_HOLD_SOURCE_REQUIRED", "留货转单必须提供完整来源，并且只对应一条商品明细。");
       }
       lines = lines.map(line => ({ ...line, sourceHoldId, sourceIntentId }));
-      const conversions = resolveTemporaryHoldConversions(workspace, lines);
+      const conversions = resolveTemporaryHoldConversions(customerWorkspace, lines);
       if (conversions.error) return conversions.error;
       sourceHoldGuard = structuredClone(conversions.byHoldId.get(sourceHoldId));
     }
@@ -203,7 +206,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
       Array.isArray(body.sourceMessages) && body.sourceMessages.length ? body.sourceMessages : sourceText,
       {
         customers: customerWorkspace.customers,
-        inventories: workspace.inventories,
+        inventories: customerWorkspace.inventories,
         standardColors: workspace.standardColors,
         colorAliases: workspace.colorAliases,
         customerId: body.customerId,
@@ -454,6 +457,8 @@ export function createOrderDraftCommandService(dependencies = {}) {
     const artworkError = await verifyOfficeArtwork(workspace, draftId, cancellation.activeLines);
     if (artworkError) return artworkError;
     try {
+      const unknownHandle = cancellation.activeLines.find(line => isStockOrderType(line.orderType) && finishedHandleKey(line) === null);
+      if (unknownHandle) return businessError(422, "ORDER_HANDLE_COLOR_REVIEW_REQUIRED", "请先核实提手颜色，在「更多」中填写厂内标准色。");
       const quote = await buildOfficeDraftPricingQuote({ workspace, draft: previous, rows: cancellation.activeLines, body, operatorId, actionPermissions, now: nowIso(now) });
       quote.excludedDraftLineIds = cancellation.cancelledDraftLineIds;
       const holds = resolveTemporaryHoldConversions(workspace, cancellation.activeLines);
@@ -1712,8 +1717,13 @@ export function createOrderDraftCommandService(dependencies = {}) {
         return { error: businessError(409, "TEMPORARY_HOLD_INTENT_MISMATCH", "The temporary hold source intent does not match the order line.") };
       }
       const inventoryItem = findInventoryItem(workspace, reservation.inventoryItemId);
-      if (!inventoryItem || !doesInventoryItemMatchLine(inventoryItem, line)) {
-        return { error: businessError(409, "TEMPORARY_HOLD_SPEC_MISMATCH", "The order specification does not match the held inventory item.") };
+      const heldSpec = reservation.metadata?.candidate;
+      if (!inventoryItem || !doesInventoryItemMatchLine(inventoryItem, line)
+        || (heldSpec?.handleColor && !matchesFinishedColors(inventoryItem, heldSpec))) {
+        return { error: businessError(409, "TEMPORARY_HOLD_SPEC_MISMATCH", "订单和留货库存的规格、袋色或提手颜色不一致，请核实。") };
+      }
+      if (!isEligibleFinishedGoods(inventoryItem)) {
+        return { error: businessError(409, "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED", "留货所在库位的库存需要复核，请先核对后再转订单。") };
       }
       byHoldId.set(holdId, reservation);
     }
@@ -1723,7 +1733,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
   function doesInventoryItemMatchLine(inventoryItem, line) {
     const normalize = (value) => String(value ?? "").trim();
     return normalize(inventoryItem.size) === normalize(line.size)
-      && normalize(inventoryItem.color) === normalize(line.color)
+      && matchesFinishedColors(inventoryItem, line)
       && (!normalize(line.handle) || normalize(inventoryItem.handle ?? inventoryItem.handleType) === normalize(line.handle))
       && (!normalize(line.style) || normalize(inventoryItem.style) === normalize(line.style));
   }
@@ -1846,6 +1856,9 @@ export function createOrderDraftCommandService(dependencies = {}) {
     // A hold problem is reported by the confirmation itself; a whole-order cancel does not need stock.
     if (holds.error && choice !== "cancel_whole") return { error: holds.error };
     const plans = holds.error ? new Map() : planDraftStockAllocations(activeLines, workspace.inventories ?? [], holds.byHoldId, { allowPartial: Boolean(rawDecision) });
+    if (choice !== "cancel_whole" && [...plans.values()].some(plan => plan.inventory === "需复核")) {
+      return { error: businessError(409, "ORDER_STOCK_REVIEW_REQUIRED", "只有估算或待复核库存。请先核实库存，再确认下单。") };
+    }
     const shortageLineIds = [...plans].filter(([, plan]) => plan.inventory.startsWith("缺货")).map(([id]) => id);
     const note = cleanCommandText(rawDecision?.note).slice(0, 500);
     if (choice && !Object.hasOwn(SHORTAGE_DECISION_LABELS, choice)) {

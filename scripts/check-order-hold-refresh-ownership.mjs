@@ -30,8 +30,8 @@ async function componentBundle(ref) {
     import React from 'react';import{createRoot}from'react-dom/client';
     import{InventoryHoldsWorkbench}from'./${componentPath}';
     const root=createRoot(document.getElementById('app'));const initial=${JSON.stringify(fixture.item)};
-    window.events=[];window.mount=(session,itemId)=>root.render(<InventoryHoldsWorkbench
-      item={{...initial,id:itemId}} formal={{authState:{session:{accessToken:session},permissions:{user:{userId:session},
+    window.events=[];window.mount=(session,itemId,trustLevel)=>root.render(<InventoryHoldsWorkbench
+      item={{...initial,id:itemId,trustLevel}} formal={{authState:{session:{accessToken:session},permissions:{user:{userId:session},
       actionPermissions:['inventory.reservation.create','inventory.reservation.release','order.draft.recognize']}},actions:{
         refreshAll:()=>{window.events.push(['refresh',session,itemId]);if(session==='A'&&window.testStage==='workspace')
           return new Promise(resolve=>{window.releaseWorkspace=resolve;window.workspaceWaiting=true;});return Promise.resolve();},
@@ -64,7 +64,8 @@ try {
             if (oldOwner && ++aListReads === 2 && stage === "list") { listWaiting = true; await new Promise(done => { releaseList = done; }); }
             return json({ items: [fixture.hold] });
           }
-          if (url.pathname === "/api/inventory/intents") return json({ items: [] });
+          if (url.pathname === "/api/inventory/intents") return json({ items: [{ ...fixture.hold.intent, id: "I-PENDING",
+            intentId: "I-PENDING", intentType: "temporary_hold", intentStatus: "临时留货-待确认" }] });
           if (url.pathname === "/api/order-drafts/recognize") return json({ draft: { draftId: "D-OWNERSHIP-A", clientRevision: 1 },
             lines: [{ draftLineId: "DL-OWNERSHIP-A", customerId: fixture.hold.customerId, qty: 20, size: fixture.item.size, bagColor: fixture.item.color,
               recognitionEvidence: { sourceHoldId: fixture.hold.reservationId, sourceIntentId: fixture.hold.intent.id } }], operationLogId: "LOG-OWNERSHIP-A" });
@@ -73,6 +74,20 @@ try {
         await page.goto("https://erp-ownership.invalid/");
         await page.evaluate(value => { window.testStage = value; }, stage);
         await page.addScriptTag({ content: bundle });
+        if (!version.historical && stage === "list" && change === "none") {
+          const action = name => page.getByRole("button", { name, exact: true });
+          await action("核对并留货").waitFor();
+          for (const trust of ["估算", "pending_review"]) {
+            await page.evaluate(([id, value]) => window.mount("A", id, value), [fixture.item.id, trust]);
+            await page.getByText("该库位库存尚不可用，核实后再留货或转单。").waitFor();
+            assert.ok(await action("核对并留货").isDisabled());
+            assert.ok(await action("转订单草稿").isDisabled());
+            assert.ok(await action("释放").isEnabled());
+          }
+          await page.evaluate(id => window.mount("A", id, "已清点"), fixture.item.id);
+          await page.getByText("该库位库存尚不可用，核实后再留货或转单。").waitFor({ state: "detached" });
+          assert.ok(await action("核对并留货").isEnabled());
+        }
         await page.getByRole("button", { name: "转订单草稿", exact: true }).click();
         await page.getByRole("button", { name: "核对转入订单草稿", exact: true }).click();
         await page.getByRole("button", { name: "确认操作", exact: true }).click();

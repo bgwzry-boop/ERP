@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { incomingRollsLabel, isIncomingRollsLine } from "../../../../shared/externalPrintQuantity.js";
+import { isProductionPlanQuantityValid } from "../../../../shared/productionTaskPolicy.js";
 import { getAuthWorkspaceIdentity } from "../../../../src/app/useSignedPreviewSessionRenewal.js";
 import { listOfficeProductionMachineQueue, publishOfficeProductionSchedule, resequenceOfficeProductionMachineQueue } from "../../../../src/services/officeProductionPackingLazyApi.js";
 import { createOfficeIdempotencyKey } from "../../../../src/services/officeApiClientCore.js";
@@ -46,7 +48,9 @@ export function ProductionScheduleControls({ selected, formal, onSaved }) {
   const currentQueue = queue?.machines?.find(item => item.machineId === machineId)?.items || [];
   const chosenId = currentQueue.some(item => item.productionTaskId === queueId) ? queueId : currentQueue[0]?.productionTaskId || "";
   const chosenIndex = currentQueue.findIndex(item => item.productionTaskId === chosenId);
-  const validQty = /^\d+$/.test(qty) && Number.isSafeInteger(Number(qty)) && Number(qty) > 0;
+  const byRolls = isIncomingRollsLine(line);
+  const plannedQty = byRolls ? 0 : Number(qty);
+  const validQty = (byRolls ? processType === "丝印" : /^\d+$/.test(qty)) && isProductionPlanQuantityValid(line, plannedQty);
   const decisionReady = reason.trim() && (direct || isDelegatedBusinessDecisionComplete(decision));
   const queueDecisionReady = reason.trim() && (direct || isDelegatedBusinessDecisionComplete(queueDecision));
   const scheduleId = task.publishedScheduleId || task.scheduleId;
@@ -91,7 +95,7 @@ export function ProductionScheduleControls({ selected, formal, onSaved }) {
     if (locked || !permissions.includes("production.schedule.publish") || !decisionReady || !validQty || !selectedMachineAllowed || scheduleId || !awaitingSchedule) return;
     void write("publish", { orderLine: line, productionTaskId: task.productionTaskId || selected.id,
       machineId, processType,
-      plannedQty: Number(qty), expectedRevision: Number(task.revision ?? raw.revision ?? 1),
+      plannedQty, expectedRevision: Number(task.revision ?? raw.revision ?? 1),
       ...decisionPayload(), remark: reason.trim() });
   }
   function move(direction) {
@@ -110,7 +114,8 @@ export function ProductionScheduleControls({ selected, formal, onSaved }) {
     <h3>办公室排产</h3>
     {scheduleId ? <p>已发布排产：{scheduleId}</p> : null}
     <label>生产机台<select value={machineId} disabled={locked} onChange={event => { setMachineId(event.target.value); setQueueDecision({}); }}><option value="">选择机台</option>{machines.map(machine => { const id = machine.machineId || machine.id; return <option key={id} value={id}>{machine.name || machine.machineLabel || id}</option>; })}</select></label>
-    {!scheduleId && awaitingSchedule ? <label>排产数量（个）<input type="number" min="1" step="1" value={qty} disabled={locked} onChange={event => setQty(event.target.value)} /></label> : null}
+    {!scheduleId && awaitingSchedule && byRolls ? validQty ? <p>{incomingRollsLabel(line)}</p> : <p role="alert">请核对外加工来料卷数和丝印工序。</p> : null}
+    {!scheduleId && awaitingSchedule && !byRolls ? <label>排产数量（个）<input type="number" min="1" step="1" value={qty} disabled={locked} onChange={event => setQty(event.target.value)} /></label> : null}
     <label>安排或调整依据<textarea value={reason} maxLength={500} disabled={locked} onChange={event => setReason(event.target.value)} placeholder="说明机台安排和交期依据" /></label>
     {!direct && !scheduleId && awaitingSchedule ? <DelegatedBusinessDecisionFields scope="production_schedule" businessType="production_task" businessId={task.productionTaskId || selected.id} authState={authState} operatorId={operatorId} value={decision} onChange={setDecision} title="排产决定代录" disabled={locked} /> : null}
     {machineId && !selectedMachineAllowed ? <p role="alert">原机台已停用或不适合当前工序，请重新选择。</p> : null}

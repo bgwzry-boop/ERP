@@ -98,6 +98,15 @@ try {
     assert.equal(replay.operationLogId,result.operationLogId);
     assert.equal((await load(id)).revision,2);
   }
+  const repo = createPostgresRawMaterialInboundRepository({ postgresClient: postgres });
+  const taskIds = ["PT-PICK-BOUND"];
+  assert.deepEqual([...await repo.readTaskPickTotals({ taskIds })], [["PT-PICK-BOUND", { rollCount: 1, weightKg: 40 }]]);
+  await query(`UPDATE raw_material_inbounds SET payload_json = jsonb_set(
+    jsonb_set(payload_json, '{rolls,0,inventoryStatus}', '"已消耗"'),
+    '{rawMaterialIssueRecords,0,reassignedWeightKg}', '30.125')
+    WHERE id = 'RMI-PICK-BOUND'`);
+  assert.deepEqual([...await repo.readTaskPickTotals({ taskIds })], [["PT-PICK-BOUND", { rollCount: 1, weightKg: 9.875 }]],
+    "已消耗的卷保留原任务实际用量，转给其他任务的重量不重复计入");
   await checkReceiptToTaskIssue(postgres, query);
   console.log("PASS task raw material issue against isolated PostgreSQL: assigned screen machine, published common screen pool, unpublished denial, cancelled task transaction rollback and exact replay.");
 } finally {

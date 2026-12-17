@@ -93,7 +93,7 @@ WITH filtered_ledger_entries AS (
     item.inventory_key,
     item.size,
     COALESCE(color.name, item.standard_color_id, '') AS color_name,
-    item.handle_type,
+    item.handle_type, item.handle_color,
     item.style,
     item.zone,
     item.inventory_state,
@@ -167,6 +167,7 @@ export function normalizeInventoryLedgerEntry(entry, context = {}) {
     colorName,
     color: colorName,
     handleType: cleanText(entry.handleType ?? entry.handle_type ?? entry.handle ?? inventoryItem.handleType ?? inventoryItem.handle),
+    handleColor: cleanText(entry.handleColor ?? entry.handle_color ?? inventoryItem.handleColor),
     style: cleanText(entry.style ?? inventoryItem.style),
     zone: cleanText(entry.zone ?? inventoryItem.zone),
     inventoryState: cleanText(entry.inventoryState ?? entry.inventory_state ?? entry.state ?? inventoryItem.state),
@@ -228,6 +229,7 @@ function buildInventoryLedgerWhereClause(filters, parameters) {
       OR item.inventory_key ILIKE ${keyword}
       OR item.size ILIKE ${keyword}
       OR item.handle_type ILIKE ${keyword}
+      OR item.handle_color ILIKE ${keyword}
       OR item.style ILIKE ${keyword}
       OR item.zone ILIKE ${keyword}
       OR item.inventory_state ILIKE ${keyword}
@@ -246,6 +248,7 @@ function inventoryLedgerEntryJsonExpression(alias) {
     'colorName', ${alias}.color_name,
     'color', ${alias}.color_name,
     'handleType', ${alias}.handle_type,
+    'handleColor', ${alias}.handle_color,
     'style', ${alias}.style,
     'zone', ${alias}.zone,
     'inventoryState', ${alias}.inventory_state,
@@ -302,7 +305,7 @@ function filterLocalInventoryLedgerEntries(items, filters) {
         "inventoryKey",
         "size",
         "colorName",
-        "handleType",
+        "handleType", "handleColor",
         "style",
         "zone",
         "inventoryState",

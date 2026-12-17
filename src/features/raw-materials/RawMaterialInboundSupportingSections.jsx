@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react";
+import { materialMarginScope, planMaterialMargin, rawMaterialMarginScope } from "../../../shared/rawMaterialMarginScope.js";
 const RawMaterialRecordHistory = lazy(() => import("./RawMaterialRecordHistory.jsx").then(module => ({ default: module.RawMaterialRecordHistory })));
 import { InfoGrid, Timeline } from "../../shared/ui/operational.jsx";
 import {
@@ -9,8 +10,6 @@ import {
   canCalibrateRawMaterialLoss,
   canConfirmRawMaterialCostDraft,
   canGenerateRawMaterialCostDraft,
-  canGenerateRawMaterialMarginSnapshot,
-  canReviewRawMaterialMarginSnapshot,
   formatRawMaterialCostConfirmationSummary,
   formatRawMaterialCostDraftSummary,
   formatRawMaterialLossCalibrationSummary,
@@ -32,6 +31,8 @@ export function RawMaterialCostProcessingSections({
   actionStates,
   canViewCost,
   hidden = false,
+  inbounds,
+  marginSourceChanged = false,
   money,
   onAction,
   selected,
@@ -45,10 +46,25 @@ export function RawMaterialCostProcessingSections({
     marginSnapshot: marginSnapshotState,
   } = actionStates;
   const costHistory = Object.fromEntries(costHistoryKeys.map((key) => [key, selected[key]]));
+  const plan = planMaterialMargin(selected, inbounds);
+  const { pending, missing } = rawMaterialMarginScope(selected, inbounds);
+  const generate = plan.calibrations.length > 0
+    || (marginSourceChanged && pending.length > 0 && !plan.message && plan.sources.length > 0);
+  const review = pending.length > 0 && !missing.length && !plan.message && !generate;
+  const latest = pending.at(-1) ?? selected.rawMaterialOrderMarginReports?.at(-1);
+  const sources = generate ? plan.sources : latest?.materialSources ?? [];
 
   return <div hidden={hidden}>
     <section className="detail-section operational-detail-section-first raw-material-stage-actions">
       <h3>成本、损耗与毛利</h3>
+      {canViewCost ? <>
+        <p>{materialMarginScope} · 按已校准的原料成本计算</p>
+        {plan.message ? <p role="status">{plan.message}</p>
+          : missing.length ? <p role="status">原快照缺少订单收入。请补齐后重新生成，旧快照保留。</p>
+          : generate && pending.length ? <p role="status">核算依据已更新，请重新生成快照后复核。</p> : null}
+        {sources.length > 1 ? <div><strong>合并 {sources.length} 张入库单，同一明细收入只计一次</strong>
+          {sources.map(source => <p key={source.inboundId}>{source.inboundId} · 材料成本 {money(source.materialCostAmount)}</p>)}</div> : null}
+      </> : null}
       <div className="action-row raw-material-actions">
         <button
           disabled={costDraftState.disabled || !canGenerateRawMaterialCostDraft(selected)}
@@ -69,14 +85,14 @@ export function RawMaterialCostProcessingSections({
           type="button"
         >校准损耗</button>
         <button
-          disabled={marginSnapshotState.disabled || !canGenerateRawMaterialMarginSnapshot(selected)}
-          title={marginSnapshotState.title || (!canGenerateRawMaterialMarginSnapshot(selected) ? "需先完成损耗校准，且不能重复生成毛利快照" : "")}
+          disabled={marginSnapshotState.disabled || !generate}
+          title={marginSnapshotState.title || plan.message || (!generate ? "需先完成损耗校准，且不能重复生成毛利快照" : "")}
           onClick={() => onAction?.("生成毛利快照", selected.id, buildRawMaterialMarginSnapshotOptions(selected))}
           type="button"
         >生成毛利快照</button>
         <button
-          disabled={marginReviewState.disabled || !canReviewRawMaterialMarginSnapshot(selected)}
-          title={marginReviewState.title || (!canReviewRawMaterialMarginSnapshot(selected) ? "需先生成毛利快照，且订单收入必须完整、不能重复复核" : "")}
+          disabled={marginReviewState.disabled || !review}
+          title={marginReviewState.title || plan.message || (!review ? "需先生成毛利快照，且订单收入必须完整、不能重复复核" : "")}
           onClick={() => onAction?.("复核毛利快照", selected.id, buildRawMaterialMarginReviewOptions(selected))}
           type="button"
         >复核毛利快照</button>

@@ -2,6 +2,8 @@ import { resolveStoreMode } from "./storeMode.mjs";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 import { createPostgresParameterBinder } from "./postgresSqlParameters.mjs";
 import { REPLENISHMENT_FULFILLMENT } from "../shared/orderRouting.js";
+import { eligibleFinishedGoodsSql } from "./finishedGoodsAvailabilitySql.mjs";
+import { isEligibleFinishedGoods, availableFinishedGoodsQty } from "../shared/finishedGoodsAvailability.js";
 
 export function createOrderPoolReadRepository(options = {}) {
   const mode = resolveStoreMode({
@@ -193,7 +195,9 @@ selected_inventory AS (
     'state', item.inventory_state,
     'trustLevel', item.trust_level,
     'reservedQty', reservation.reserved_qty,
-    'availableQty', GREATEST(item.on_hand_qty - item.reserved_qty - item.waiting_pickup_locked_qty - item.pending_handling_qty, 0),
+    'availableQty', CASE WHEN ${eligibleFinishedGoodsSql("item")}
+      THEN GREATEST(item.on_hand_qty - item.reserved_qty - item.waiting_pickup_locked_qty - item.pending_handling_qty, 0)
+      ELSE 0 END,
     'ledgerIds', COALESCE(ledger.ledger_ids, ARRAY[]::TEXT[])
   ) ORDER BY reservation.created_at DESC, reservation.id DESC), '[]'::json) AS result
   FROM inventory_reservations AS reservation
@@ -729,9 +733,9 @@ function toLocalInventoryTrace(workspace, reservation) {
     inventoryKey: item?.inventoryKey ?? item?.id ?? reservation.inventoryItemId,
     zone: item?.zone,
     state: item?.state,
-    trustLevel: item?.trust,
+    trustLevel: item?.trustLevel ?? item?.trust,
     reservedQty: reservation.reservedQty ?? reservation.qty,
-    availableQty: item?.available,
+    availableQty: item && isEligibleFinishedGoods(item) ? item.available ?? availableFinishedGoodsQty(item) : 0,
     ledgerIds: [],
   });
 }

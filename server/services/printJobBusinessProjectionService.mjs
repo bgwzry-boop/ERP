@@ -176,10 +176,12 @@ function planNoteStockDeduction({ workspace, fulfillment, printJob, beforePrintR
   const confirmedBy = normalizeText(confirmation?.confirmedBy);
   if (movements.error) {
     return {
+      // 纸单生成后库存可能变化。只确认纸已打出，不代表出库工已核过实物。
+      deferred: !confirmedBy,
       movements: { inventoryReservations: [], inventoryLedgerEntries: [], inventoryAdjustments: [] },
       note: confirmedBy
         ? `线上库存不够，出库工${confirmedBy}看过实物确认有货后打印，没扣库存，请盘点修正`
-        : "打印时线上库存不够或对不上，没扣库存，请盘点修正",
+        : "打印时线上库存不够或对不上，没扣库存，出库前请核对库存",
     };
   }
   const deducted = (movements.inventoryAdjustments ?? []).reduce((sum, item) => sum - Math.min(0, Number(item.onHandQtyChange ?? 0)), 0);

@@ -36,6 +36,7 @@ export function buildDriverDeliveryTask(workspace = {}, fulfillment, options = {
     packingGroupAnchorId: packageAnchorId(fulfillment),
     groupLoadingComplete: Boolean(packageAnchorId(fulfillment) && fulfillment.loadedAt),
     driverTaskId: fulfillmentId,
+    revision: Number(fulfillment.revision ?? 1),
     fulfillmentId,
     driverId: firstText(dispatch.driverId, fulfillment.driverId, options.driverId),
     orderLineId,
@@ -183,7 +184,7 @@ export function buildDriverGoodsSummary({ fulfillment = {}, orderLine = {}, qty 
     cleanText(orderLine.size),
     colorSpec && colorSpec !== "待确认" ? colorSpec : "",
     printSide && printSide !== "无需印刷" ? printSide : "",
-    `${Math.max(0, Number(qty || 0))}个`,
+    qty === null ? "数量待核对" : `${Math.max(0, Number(qty || 0))}个`,
     remark,
   ].filter(Boolean).join(" ");
 }

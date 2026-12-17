@@ -1,5 +1,7 @@
 import { normalizeRawMaterialInbounds } from "../rawMaterialInboundRecordService.mjs";
 import { normalizeFactoryStandardColor } from "../../shared/factoryStandardColors.js";
+import { rawMaterialLabelColor } from "../../shared/rawMaterialLabelVerification.js";
+import { rawMaterialRollSpecHeader } from "../../shared/rawMaterialSpec.js";
 import {
   resolveRollSpecification, resolveInventoryRollStatus, resolveInventoryRollWeight,
   sortInventoryRollsByWidth, buildInventoryWidthOptions,
@@ -11,7 +13,7 @@ export function buildRawMaterialRollListResponse(inbounds = [], query = new URLS
       const status = resolveInventoryRollStatus(inbound, roll);
       if (!roll.id || !status) return [];
       const spec = resolveRollSpecification(inbound, roll);
-      const rawColor = roll.factoryColor || roll.supplierColor || inbound.factoryColor || inbound.supplierColor || "";
+      const rawColor = rawMaterialLabelColor(roll, rawMaterialRollSpecHeader(roll, inbound));
       return [{
         ...roll,
         sourceInbound: inbound,
