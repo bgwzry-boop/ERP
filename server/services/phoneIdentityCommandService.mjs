@@ -23,6 +23,32 @@ const loginPurpose = "login";
 const verificationCodeTtlMs = 5 * 60 * 1000;
 const verificationCodeRetryMs = 60 * 1000;
 const verificationCodeMaxAttempts = 5;
+const firstReleaseRoles = Object.freeze(["office", "warehouse", "finance"]);
+
+function assignableRoles(workspace) {
+  return workspace.firstReleaseScope === "raw_material_only" ? firstReleaseRoles : v1RuntimeEmployeeRoleKeys;
+}
+
+async function registrationEmployees(workspace, employeeId = null) {
+  const repo = workspace.coreWorkspaceReadRepository;
+  if (repo?.kind !== "postgres") return workspace.employees ?? [];
+  return repo.listPhoneRegistrationEmployees(employeeId);
+}
+
+function unavailableEmployee(employee) {
+  return isEmployeeDeparted(employee) || isMergedDuplicate(employee) || Boolean(cleanText(employee.departedAt)) ||
+    employee.accountEnabled === true || cleanText(employee.profileStatus) === "account_enabled";
+}
+
+// Older local profiles may lack updatedAt. Only a persisted identity revision
+// can substitute for it; never interpret an empty field as a matching version.
+function employeeReviewVersion(workspace, employee) {
+  const updatedAt = cleanText(employee.updatedAt);
+  if (updatedAt && Number.isFinite(Date.parse(updatedAt))) return { updatedAt };
+  const revision = workspace.runtimeIdentityRevision;
+  if (!Number.isSafeInteger(revision) || revision <= 0) return null;
+  return { identityRevision: revision };
+}
 
 export function createPhoneIdentityCommandService(dependencies = {}) {
   const {
@@ -282,24 +308,21 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
       .sort((left, right) => cleanText(right.registeredAt).localeCompare(cleanText(left.registeredAt)));
   }
 
-  function getRegistrationAssignmentOptions({ workspace, operatorPermissions }) {
+  async function getRegistrationAssignmentOptions({ workspace, operatorPermissions }) {
     if (requirePhoneRegistrationEnabled(workspace)) return { employees: [], roles: [] };
     // The review dialog does not need salary, attendance, account credentials or other HR fields.
     const bound = new Set(runtimeUsers(workspace).map((user) => cleanText(user.employeeId)));
-    const employees = (workspace.employees ?? [])
-      .filter((employee) => cleanText(employee.id) && !bound.has(cleanText(employee.id)) &&
-        !cleanText(employee.userId) && !isEmployeeDeparted(employee) && !isMergedDuplicate(employee))
+    const employees = (await registrationEmployees(workspace))
+      .filter((employee) => cleanText(employee.id) && employeeReviewVersion(workspace, employee) && !bound.has(cleanText(employee.id)) &&
+        !cleanText(employee.userId) && !unavailableEmployee(employee))
       .map((employee) => ({
         employeeId: cleanText(employee.id),
         name: cleanText(employee.name),
         defaultWorkshop: cleanText(employee.defaultWorkshop),
         defaultMachineId: cleanText(employee.defaultMachineId),
-        updatedAt: cleanText(employee.updatedAt),
+        ...employeeReviewVersion(workspace, employee),
       }));
-    const roleKeys = workspace.firstReleaseScope === "raw_material_only"
-      ? ["office", "warehouse", "finance"]
-      : v1RuntimeEmployeeRoleKeys;
-    const roles = roleKeys.map((roleKey) => {
+    const roles = assignableRoles(workspace).map((roleKey) => {
       const missing = findSensitivePermissionEscalation({ roles: [roleKey], operatorPermissions });
       const delegated = missing.some((permission) => permission.startsWith("statement.") && permission.endsWith(".record_delegated"));
       return {
@@ -312,9 +335,11 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     return { employees, roles };
   }
 
-  async function assignRegistration({ workspace, userId, body = {}, operatorId, operatorPermissions }) {
-    const enabledError = requirePhoneRegistrationEnabled(workspace);
+  async function assignRegistration({ workspace: liveWorkspace, userId, body = {}, operatorId, operatorPermissions }) {
+    const enabledError = requirePhoneRegistrationEnabled(liveWorkspace);
     if (enabledError) return enabledError;
+    // Hold the reviewed account revision across the asynchronous employee read.
+    const workspace = stageIdentityWorkspace(liveWorkspace);
     const safeUserId = cleanText(userId);
     const runtimeUser = runtimeUsers(workspace).find(
       (user) => cleanText(user.userId ?? user.id) === safeUserId && cleanText(user.source) === phoneIdentitySource,
@@ -329,12 +354,16 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     const employeeId = cleanText(body.employeeId);
     if (!employeeId) return businessError(422, "PERSONNEL_EMPLOYEE_ID_REQUIRED", "请选择要绑定的员工档案。");
     const employeeIndex = (workspace.employees ?? []).findIndex((employee) => cleanText(employee.id) === employeeId);
-    if (employeeIndex < 0) return notFound("PERSONNEL_EMPLOYEE_NOT_FOUND");
-    const employee = workspace.employees[employeeIndex];
-    if (isEmployeeDeparted(employee) || isMergedDuplicate(employee)) {
-      return businessError(409, "PERSONNEL_EMPLOYEE_UNAVAILABLE", "该员工已离职或档案已合并，请刷新后重新核对。");
+    const current = (await registrationEmployees(workspace, employeeId)).find(row => cleanText(row.id) === employeeId);
+    if (!current) return notFound("PERSONNEL_EMPLOYEE_NOT_FOUND");
+    const employee = { ...workspace.employees?.[employeeIndex], ...current };
+    if (unavailableEmployee(employee)) {
+      return businessError(409, "PERSONNEL_EMPLOYEE_UNAVAILABLE", "该员工已离职、档案已合并或账号已启用，请刷新后重新核对。");
     }
-    if (body.expectedEmployeeUpdatedAt !== undefined && cleanText(body.expectedEmployeeUpdatedAt) !== cleanText(employee.updatedAt)) {
+    const version = employeeReviewVersion(workspace, employee);
+    if (!version || (version.updatedAt
+      ? body.expectedEmployeeUpdatedAt !== version.updatedAt
+      : body.expectedIdentityRevision !== version.identityRevision)) {
       return businessError(409, "PERSONNEL_EMPLOYEE_CHANGED", "员工档案已更新，请刷新后重新核对。");
     }
     const conflictingUser = runtimeUsers(workspace).find(
@@ -358,6 +387,9 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     if (invalidRoleInputs.length || !roles.includes(defaultRole)) {
       return businessError(422, "PERSONNEL_ROLE_INVALID", "存在无法识别的岗位。", { invalidRoleInputs });
     }
+    if (roles.some((key) => !assignableRoles(workspace).includes(key))) {
+      return businessError(403, "PERSONNEL_ROLE_OUT_OF_SCOPE", "原料首发仅开放办公室、库房和财务岗位，请重新选择。");
+    }
     if (validateEmployeeAccountIdentityConfirmation(employee, roles, workspace.operationLogs)) {
       return businessError(409, "PERSONNEL_IDENTITY_CONFIRMATION_REQUIRED", "请先由有权限的管理员完成该员工的正式身份确认。");
     }
@@ -378,9 +410,8 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
 
     const assignedAt = now().toISOString();
     const safeOperatorId = cleanText(operatorId);
-    const stagedWorkspace = stageIdentityWorkspace(workspace);
     const stagedEmployee = {
-      ...stagedWorkspace.employees[employeeIndex],
+      ...employee,
       userId: safeUserId,
       loginName: runtimeUser.loginName,
       name: cleanText(employee.name) || runtimeUser.displayName,
@@ -397,8 +428,9 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
       requestedEnabled: true,
       updatedAt: assignedAt,
     };
-    stagedWorkspace.employees[employeeIndex] = stagedEmployee;
-    const assignedUser = upsertRuntimeUser(stagedWorkspace, {
+    if (employeeIndex < 0) workspace.employees.push(stagedEmployee);
+    else workspace.employees[employeeIndex] = stagedEmployee;
+    const assignedUser = upsertRuntimeUser(workspace, {
       ...runtimeUser,
       displayName: stagedEmployee.name,
       defaultRole,
@@ -413,7 +445,7 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
       assignedBy: safeOperatorId,
       updatedAt: assignedAt,
     });
-    const operationLog = buildOperationLog(stagedWorkspace, {
+    const operationLog = buildOperationLog(workspace, {
       targetType: "personnel_phone_registration_assignment",
       targetId: safeUserId,
       action: "phone_registration_assigned_to_employee",
@@ -436,8 +468,15 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
       operatorId: safeOperatorId,
       pageKey: "personnel_management",
     });
-    stagedWorkspace.operationLogs.unshift(operationLog);
-    await persistAndCommitIdentityWorkspace(workspace, stagedWorkspace);
+    workspace.operationLogs.unshift(operationLog);
+    await persistAndCommitIdentityWorkspace(liveWorkspace, workspace, {
+      phoneAssignment: {
+        userId: safeUserId, employeeId, defaultWorkshop, defaultMachineId, assignedAt,
+        expectedUpdatedAt: version.updatedAt,
+        expectedName: cleanText(employee.name), expectedRoleName: cleanText(employee.roleName),
+        expectedWorkshop: cleanText(employee.defaultWorkshop), expectedMachineId: cleanText(employee.defaultMachineId),
+      },
+    });
     return success(200, {
       assigned: true,
       registrationReview: toRegistrationReview(assignedUser),

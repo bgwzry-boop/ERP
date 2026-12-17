@@ -201,7 +201,7 @@ export async function handleMasterDataReadRoutes({
     if (!requireActionPermission(response, permissionContext, listRoute.permission)) return true;
     const body = paginate(await listRoute.list(), url.searchParams);
     if (url.pathname === "/api/master-data/personnel/registration-reviews" && url.searchParams.get("includeAssignmentOptions") === "1") {
-      body.assignmentOptions = phoneIdentityCommandService.getRegistrationAssignmentOptions({
+      body.assignmentOptions = await phoneIdentityCommandService.getRegistrationAssignmentOptions({
         workspace,
         operatorPermissions: [...(permissionContext.buttonPermissions ?? []), ...(permissionContext.actionPermissions ?? [])],
       });

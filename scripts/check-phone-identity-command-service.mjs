@@ -114,10 +114,29 @@ assert.equal(pendingReviews[0].actionRequired, true);
 const userId = registered.response.user.userId;
 const supervisor = getRolePermissionSet(["management", "finance"]);
 const operatorPermissions = [...supervisor.actionPermissions, ...supervisor.buttonPermissions];
-const options = service.getRegistrationAssignmentOptions({ workspace, operatorPermissions });
+const options = await service.getRegistrationAssignmentOptions({ workspace, operatorPermissions });
 assert.match(options.roles.find((item) => item.roleKey === "office").blockedReason, /代录/);
 assert.equal(options.roles.find((item) => item.roleKey === "warehouse").blockedReason, "");
-const grant = { confirmed: true, employeeId: "EMP-PHONE-1", roleKeys: ["office"] };
+const grant = { confirmed: true, employeeId: "EMP-PHONE-1", roleKeys: ["office"],
+  expectedEmployeeUpdatedAt: options.employees[0].updatedAt };
+const firstRelease = { ...workspace, firstReleaseScope: "raw_material_only" };
+assert.deepEqual((await service.getRegistrationAssignmentOptions({ workspace:firstRelease, operatorPermissions }))
+  .roles.map(row => row.roleKey), ["office", "warehouse", "finance"]);
+for (const inputs of [{ roleKey: "driver" }, { roles: ["warehouse", "driver"] }, { roleKeys: ["管理"] }]) {
+  const denied = await service.assignRegistration({ workspace: firstRelease, userId, operatorId: "TEST-MANAGER",
+    operatorPermissions, body: { ...grant, roleKeys: undefined, ...inputs } });
+  assert.equal(denied.code, "PERSONNEL_ROLE_OUT_OF_SCOPE");
+}
+const noTime = { ...workspace, employees: [{ ...workspace.employees[0], updatedAt: "" }] };
+assert.equal((await service.getRegistrationAssignmentOptions({ workspace:noTime, operatorPermissions })).employees.length, 0);
+const legacy = { ...noTime, runtimeIdentityRevision: 15 };
+const legacyVersion = (await service.getRegistrationAssignmentOptions({ workspace:legacy, operatorPermissions })).employees[0].identityRevision;
+for (const expectedIdentityRevision of [undefined, 14, "15", legacyVersion]) {
+  const result = await service.assignRegistration({ workspace:legacy, userId, operatorId:"TEST-MANAGER", operatorPermissions,
+    body:{...grant, expectedEmployeeUpdatedAt:undefined, expectedIdentityRevision, roleKeys:["warehouse"]} });
+  if (expectedIdentityRevision === 15) assert.equal(result.response.assigned, true);
+  else assert.equal(result.code, "PERSONNEL_EMPLOYEE_CHANGED");
+}
 const suspended = { ...workspace, users: [{ ...workspace.users[0], enabled: false }] };
 assert.deepEqual(service.listRegistrationReviews({ workspace: suspended, filters: { status: "pending_assignment" } }), []);
 assert.equal((await service.assignRegistration({ workspace: suspended, userId, body: grant, operatorId: "TEST-MANAGER", operatorPermissions })).code,
@@ -126,13 +145,15 @@ for (const [request, expectedCode] of [
   [grant, "PERSONNEL_ROLE_ESCALATION_BLOCKED"],
   [{ ...grant, roleKey: "management" }, "PERSONNEL_ROLE_INVALID"],
   [{ ...grant, expectedEmployeeUpdatedAt: "old" }, "PERSONNEL_EMPLOYEE_CHANGED"],
+  [{ ...grant, expectedEmployeeUpdatedAt: undefined }, "PERSONNEL_EMPLOYEE_CHANGED"],
+  [{ ...grant, expectedEmployeeUpdatedAt: "" }, "PERSONNEL_EMPLOYEE_CHANGED"],
 ]) {
   const blocked = await service.assignRegistration({ workspace, userId, body: request, operatorId: "TEST-MANAGER", operatorPermissions });
   assert.equal(blocked.code, expectedCode);
 }
 for (const profileStatus of ["departed", "merged_duplicate"]) {
   const target = { ...workspace, employees: [{ ...workspace.employees[0], profileStatus }] };
-  assert.equal(service.getRegistrationAssignmentOptions({ workspace: target, operatorPermissions }).employees.length, 0);
+  assert.equal((await service.getRegistrationAssignmentOptions({ workspace: target, operatorPermissions })).employees.length, 0);
   const denied = await service.assignRegistration({ workspace: target, userId, body: grant, operatorId: "TEST-MANAGER", operatorPermissions });
   assert.equal(denied.code, "PERSONNEL_EMPLOYEE_UNAVAILABLE");
 }
@@ -155,7 +176,7 @@ assert.equal(unconfirmedAssignment.code, "PERSONNEL_ASSIGNMENT_CONFIRMATION_REQU
 const invalidAssignment = await service.assignRegistration({
   workspace,
   userId,
-  body: { confirmed: true, employeeId: "EMP-PHONE-1", roleKeys: ["unknown-role"] },
+  body: { ...grant, roleKeys: ["unknown-role"] },
   operatorId: "U-MANAGER-A",
 });
 assert.equal(invalidAssignment.statusCode, 422);
@@ -165,6 +186,7 @@ const assigned = await service.assignRegistration({
   workspace,
   userId,
   body: {
+    expectedEmployeeUpdatedAt: grant.expectedEmployeeUpdatedAt,
     confirmed: true,
     employeeId: "EMP-PHONE-1",
     roleKey: "office",

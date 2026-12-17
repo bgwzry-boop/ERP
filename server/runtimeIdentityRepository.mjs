@@ -85,9 +85,9 @@ export function createPostgresRuntimeIdentityRepository(options = {}) {
       return normalizeRuntimeIdentityState(await queryJson(query.text, query.values));
     },
 
-    async saveState({ workspace, identityEmployeeUpdates = [], expectedState } = {}) {
+    async saveState({ workspace, identityEmployeeUpdates = [], expectedState, phoneAssignment } = {}) {
       const state = normalizeRuntimeIdentityStateFromWorkspace(workspace);
-      const query = buildSaveRuntimeIdentityStateQuery(state, { identityEmployeeUpdates, expectedState });
+      const query = buildSaveRuntimeIdentityStateQuery(state, { identityEmployeeUpdates, expectedState, phoneAssignment });
       let saved;
       try {
         saved = (await transactionJson(query.text, query.values)) ?? {};
@@ -310,12 +310,29 @@ export function buildSaveRuntimeIdentityStateQuery(state = {}, options = {}) {
   const normalized = normalizeRuntimeIdentityState(state);
   const before = options.expectedState ? normalizeRuntimeIdentityState(options.expectedState) : null;
   const parameters = createPostgresParameterBinder();
-  const expectedRevision = parameters.integer(normalized.runtimeIdentityRevision);
+  const binding = options.phoneAssignment;
+  const revision = parameters.integer(normalized.runtimeIdentityRevision);
+  // An employee may have changed outside the account workspace. Recheck the
+  // exact review under its row lock. A missing row yields NULL, which the same
+  // revision claim rejects, rolling back the grant, employee and audit together.
+  const expectedRevision = binding ? `(
+    SELECT ${revision} FROM employees e
+    WHERE e.id = ${parameters.text(binding.employeeId)}
+      AND e.user_id IS NULL AND NOT e.account_enabled AND e.departed_at IS NULL
+      AND lower(e.profile_status) NOT IN ('departed','left','retired','inactive_employee','merged_duplicate')
+      AND e.updated_at = ${parameters.nullableTimestamp(binding.expectedUpdatedAt)}
+      AND btrim(e.name) = ${parameters.text(binding.expectedName)}
+      AND btrim(e.role_name) = ${parameters.text(binding.expectedRoleName)}
+      AND btrim(e.default_workshop) = ${parameters.text(binding.expectedWorkshop)}
+      AND COALESCE(e.default_machine_id, '') = ${parameters.text(binding.expectedMachineId)}
+    FOR UPDATE
+  )` : revision;
   const userRows = changedIdentityRecords(normalized.users, before?.users, "userId").map((user) => runtimeUserSqlRow(user, parameters)).filter(Boolean);
   const phoneVerificationChallengeRows = changedIdentityRecords(normalized.phoneVerificationChallenges, before?.phoneVerificationChallenges, "id")
     .map((record) => phoneVerificationChallengeSqlRow(record, parameters))
     .filter(Boolean);
   const employeeAssignmentRows = changedIdentityRecords(normalized.employeeAccounts, before?.employeeAccounts, "id", (row) => [row.defaultWorkshop, row.defaultMachineId])
+    .filter((record) => record.id !== binding?.employeeId)
     .map((record) => runtimeEmployeeAssignmentSqlRow(record, parameters))
     .filter(Boolean);
   const employeeIdentityRows = normalizeRuntimeIdentityEmployeeUpdates(options.identityEmployeeUpdates)
@@ -400,6 +417,13 @@ updated_employee_identities AS (
   RETURNING employees.id
 ),
 updated_employees AS (
+  ${binding ? `UPDATE employees
+  SET user_id = saved_users.id, account_enabled = TRUE, requested_enabled = TRUE,
+    profile_status = 'account_enabled', default_workshop = ${parameters.text(binding.defaultWorkshop)},
+    default_machine_id = ${parameters.nullableText(binding.defaultMachineId)}, updated_at = ${parameters.timestamp(binding.assignedAt)}
+  FROM saved_users, identity_revision
+  WHERE employees.id = ${parameters.text(binding.employeeId)} AND saved_users.id = ${parameters.text(binding.userId)}
+  RETURNING employees.id` : `
   UPDATE employees
   SET
     user_id = users.id,
@@ -411,7 +435,7 @@ updated_employees AS (
     AND users.source IN ('master_data_import_review', 'phone_self_registration')
     AND users.enabled = TRUE
     AND EXISTS (SELECT 1 FROM saved_users WHERE saved_users.id = users.id)
-  RETURNING employees.id
+  RETURNING employees.id`}
 ),
 saved_operation_logs AS (
   ${operationLogRows.length > 0 ? buildUpsertRuntimeIdentityOperationLogsSql(operationLogRows) : "SELECT NULL::TEXT AS id WHERE FALSE"}

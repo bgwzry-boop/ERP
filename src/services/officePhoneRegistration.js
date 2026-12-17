@@ -33,6 +33,7 @@ export async function assignPhoneRegistration(authState, applicant, employee, ro
     body: {
       employeeId: employee.employeeId,
       expectedEmployeeUpdatedAt: employee.updatedAt,
+      expectedIdentityRevision: employee.identityRevision,
       roleKey: roleKeys[0],
       roleKeys,
       confirmed: true,
