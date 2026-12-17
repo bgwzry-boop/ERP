@@ -86,12 +86,13 @@ async function checkRepository() {
   const listed = repository.listReviews({ workspace, query: { keyword: "白侯" } });
   assert.equal(listed.total, 1, "repository should list saved review drafts");
   assert.equal(listed.metrics.draftCount, 1, "repository metrics should count draft reviews");
-  assert.throws(() => repository.confirmReview({ workspace, reviewId: created.review.reviewId, decision: "一致" }),
+  assert.throws(() => repository.confirmReview({ workspace, expectedRevision: 1, reviewId: created.review.reviewId, decision: "一致" }),
     (error) => error.code === "RAW_MATERIAL_SUPPLIER_REVIEW_UNRESOLVED" && error.details.rowIds.includes("BH-ROW-2"));
 
   const confirmed = repository.confirmReview({
     workspace,
     reviewId: created.review.reviewId,
+    expectedRevision: 1,
     decision: "有差异",
     note: "纸管扣项待供应商确认",
     operatorId: "U-OFFICE-A",
@@ -106,6 +107,7 @@ async function checkRepository() {
       repository.confirmStatement({
         workspace,
         reviewId: created.review.reviewId,
+        expectedRevision: 2,
         note: "有差异草稿不能确认对账",
         operatorId: "U-OFFICE-A",
         operatorName: "办公室A",
@@ -127,6 +129,7 @@ async function checkRepository() {
   repository.confirmReview({
     workspace,
     reviewId: consistentDraft.review.reviewId,
+    expectedRevision: 1,
     decision: "一致",
     note: "明细、纸管扣项已人工核对一致",
     operatorId: "U-OFFICE-A",
@@ -136,6 +139,7 @@ async function checkRepository() {
   const statementConfirmed = repository.confirmStatement({
     workspace,
     reviewId: consistentDraft.review.reviewId,
+    expectedRevision: 2,
     note: "确认进入待付款，财务另行处理付款",
     operatorId: "U-OFFICE-A",
     operatorName: "办公室A",
@@ -152,6 +156,7 @@ async function checkRepository() {
   const payableDraft = repository.generatePayableDraft({
     workspace,
     reviewId: consistentDraft.review.reviewId,
+    expectedRevision: 3,
     note: "财务生成应付草稿，仍待付款确认",
     operatorId: "U-FINANCE-A",
     operatorName: "财务A",
@@ -176,6 +181,7 @@ async function checkRepository() {
       repository.generatePayableDraft({
         workspace,
         reviewId: consistentDraft.review.reviewId,
+        expectedRevision: 4,
         note: "重复生成应付应阻断",
         operatorId: "U-FINANCE-A",
         operatorName: "财务A",
@@ -189,6 +195,7 @@ async function checkRepository() {
       repository.confirmPayment({
         workspace,
         reviewId: consistentDraft.review.reviewId,
+        expectedRevision: 4,
         paidAmount: 2000,
         paymentMethod: "银行转账",
         note: "超过应付余额应阻断",
@@ -203,6 +210,7 @@ async function checkRepository() {
   const paymentConfirmed = repository.confirmPayment({
     workspace,
     reviewId: consistentDraft.review.reviewId,
+    expectedRevision: 4,
     paidAmount: 1816.14,
     paymentMethod: "银行转账",
     paymentReferenceNo: "BANK-20260704-001",
@@ -225,6 +233,7 @@ async function checkRepository() {
       repository.confirmPayment({
         workspace,
         reviewId: consistentDraft.review.reviewId,
+        expectedRevision: 5,
         paidAmount: 1816.14,
         note: "重复确认付款应阻断",
         operatorId: "U-FINANCE-A",
@@ -273,6 +282,7 @@ async function checkSupplierReturnReconciliation() {
   repository.confirmReview({
     workspace,
     reviewId: added.review.reviewId,
+    expectedRevision: 1,
     decision: "一致",
     operatorId: "U-OFFICE-A",
     operatorName: "办公室A",
@@ -281,6 +291,7 @@ async function checkSupplierReturnReconciliation() {
   repository.confirmStatement({
     workspace,
     reviewId: added.review.reviewId,
+    expectedRevision: 2,
     operatorId: "U-OFFICE-A",
     operatorName: "办公室A",
     now: "2026-08-03T05:02:00.000Z",
@@ -288,6 +299,7 @@ async function checkSupplierReturnReconciliation() {
   const payable = repository.generatePayableDraft({
     workspace,
     reviewId: added.review.reviewId,
+    expectedRevision: 3,
     operatorId: "U-FINANCE-A",
     operatorName: "财务A",
     now: "2026-08-03T05:03:00.000Z",
@@ -310,6 +322,7 @@ async function checkSupplierReturnReconciliation() {
   repository.confirmReview({
     workspace,
     reviewId: duplicateReview.review.reviewId,
+    expectedRevision: 1,
     decision: "一致",
     operatorId: "U-OFFICE-A",
     operatorName: "办公室A",
@@ -319,6 +332,7 @@ async function checkSupplierReturnReconciliation() {
     () => repository.confirmStatement({
       workspace,
       reviewId: duplicateReview.review.reviewId,
+      expectedRevision: 2,
       operatorId: "U-OFFICE-A",
       operatorName: "办公室A",
       now: "2026-08-03T05:03:30.000Z",
@@ -405,6 +419,7 @@ async function checkSupplierReturnReconciliation() {
     () => repository.confirmReview({
       workspace,
       reviewId: referencePriceReturn.review.reviewId,
+      expectedRevision: 1,
       decision: "一致",
       operatorId: "U-OFFICE-A",
       operatorName: "办公室A",
@@ -416,6 +431,7 @@ async function checkSupplierReturnReconciliation() {
   const confirmedReferencePrice = repository.confirmReview({
     workspace,
     reviewId: referencePriceReturn.review.reviewId,
+    expectedRevision: 1,
     decision: "一致",
     adjustments: referencePriceReturn.review.adjustments.map((item) =>
       item.id === referenceAdjustment.id ? { id: item.id, amount: 820, note: "按厂家月结确认实际退货抵扣" } : { id: item.id }),
@@ -516,6 +532,7 @@ async function checkPostgresRepositoryBoundary() {
   const statementConfirmed = await repository.confirmStatement({
     workspace,
     reviewId: created.review.reviewId,
+    expectedRevision: created.review.revision,
     note: "确认对账，待财务付款确认",
     operatorId: "U-OFFICE-A",
     operatorName: "办公室A",
@@ -534,6 +551,7 @@ async function checkPostgresRepositoryBoundary() {
   const payableDraft = await repository.generatePayableDraft({
     workspace,
     reviewId: created.review.reviewId,
+    expectedRevision: statementConfirmed.review.revision,
     note: "财务生成应付草稿",
     operatorId: "U-FINANCE-A",
     operatorName: "财务A",
@@ -552,6 +570,7 @@ async function checkPostgresRepositoryBoundary() {
   const paymentConfirmed = await repository.confirmPayment({
     workspace,
     reviewId: created.review.reviewId,
+    expectedRevision: payableDraft.review.revision,
     paidAmount: 1816.14,
     paymentMethod: "银行转账",
     paymentReferenceNo: "BANK-PG-1",
@@ -629,7 +648,7 @@ async function checkApi(firstRelease = false) {
 
     const confirmed = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-review`, {
       userId: "U-OFFICE-A",
-      body: { decision: "一致", note: "月结行已人工核对" },
+      body: { expectedRevision: setPeriod.json.review.revision, decision: "一致", note: "月结行已人工核对" },
     });
     assert.equal(confirmed.status, 200, "office user should confirm review draft");
     assert.equal(confirmed.json.review.status, "已人工复核/一致");
@@ -637,7 +656,7 @@ async function checkApi(firstRelease = false) {
 
     const statementConfirmed = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-statement`, {
       userId: "U-OFFICE-A",
-      body: { note: "确认对账一致，财务付款另行确认" },
+      body: { expectedRevision: confirmed.json.review.revision, note: "确认对账一致，财务付款另行确认" },
     });
     assert.equal(statementConfirmed.status, 200, "office user should confirm consistent supplier statement");
     assert.match(statementConfirmed.json.review.statementConfirmationId, /^RMSRC-/, "API should return statement confirmation id");
@@ -654,20 +673,20 @@ async function checkApi(firstRelease = false) {
 
     const duplicateStatementConfirmation = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-statement`, {
       userId: "U-OFFICE-A",
-      body: { note: "重复确认应阻断" },
+      body: { expectedRevision: statementConfirmed.json.review.revision, note: "重复确认应阻断" },
     });
     assert.equal(duplicateStatementConfirmation.status, 409, "confirmed statement should not be confirmed twice");
 
     const officePayableDenied = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/generate-payable`, {
       userId: "U-OFFICE-A",
-      body: { note: "办公室不能生成应付" },
+      body: { expectedRevision: statementConfirmed.json.review.revision, note: "办公室不能生成应付" },
     });
     assert.equal(officePayableDenied.status, 403, "office user should not generate supplier payable draft");
     assert.equal(officePayableDenied.json.requiredPermission, "raw_material.supplier_payable.create");
 
     const payableDraft = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/generate-payable`, {
       userId: "U-FINANCE-A",
-      body: { note: "财务生成应付草稿，付款另行确认" },
+      body: { expectedRevision: statementConfirmed.json.review.revision, note: "财务生成应付草稿，付款另行确认" },
     });
     assert.equal(payableDraft.status, 200, "finance user should generate supplier payable draft");
     assert.match(payableDraft.json.review.supplierPayableId, /^RMSP-/, "API should return supplier payable draft id");
@@ -678,26 +697,26 @@ async function checkApi(firstRelease = false) {
 
     const duplicatePayableDraft = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/generate-payable`, {
       userId: "U-FINANCE-A",
-      body: { note: "重复生成应付应阻断" },
+      body: { expectedRevision: payableDraft.json.review.revision, note: "重复生成应付应阻断" },
     });
     assert.equal(duplicatePayableDraft.status, 409, "supplier payable draft should not be generated twice");
 
     const officePaymentDenied = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-payment`, {
       userId: "U-OFFICE-A",
-      body: { paidAmount: 1816.14, note: "办公室不能确认供应商付款" },
+      body: { expectedRevision: payableDraft.json.review.revision, paidAmount: 1816.14, note: "办公室不能确认供应商付款" },
     });
     assert.equal(officePaymentDenied.status, 403, "office user should not confirm supplier payment");
     assert.equal(officePaymentDenied.json.requiredPermission, "raw_material.supplier_payment.confirm");
 
     const wrongPaymentAmount = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-payment`, {
       userId: "U-FINANCE-A",
-      body: { paidAmount: 2000, paymentMethod: "银行转账", note: "超过应付余额应阻断" },
+      body: { expectedRevision: payableDraft.json.review.revision, paidAmount: 2000, paymentMethod: "银行转账", note: "超过应付余额应阻断" },
     });
     assert.equal(wrongPaymentAmount.status, 409, "supplier payment must not exceed the remaining payable");
 
     const paymentWithoutEvidence = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-payment`, {
       userId: "U-FINANCE-A",
-      body: { paidAmount: 1816.14, paymentMethod: "银行转账", paymentReferenceNo: "   " },
+      body: { expectedRevision: payableDraft.json.review.revision, paidAmount: 1816.14, paymentMethod: "银行转账", paymentReferenceNo: "   " },
     });
     assert.equal(paymentWithoutEvidence.status, 422);
     assert.equal(paymentWithoutEvidence.json.code, "RAW_MATERIAL_SUPPLIER_PAYMENT_REFERENCE_REQUIRED");
@@ -705,6 +724,7 @@ async function checkApi(firstRelease = false) {
     const paymentConfirmed = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-payment`, {
       userId: "U-FINANCE-A",
       body: {
+        expectedRevision: payableDraft.json.review.revision,
         paidAmount: 1816.14,
         paymentMethod: "现金",
         paymentVoucherNo: "CASH-API-20260704-001",
@@ -723,7 +743,7 @@ async function checkApi(firstRelease = false) {
 
     const duplicatePayment = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-payment`, {
       userId: "U-FINANCE-A",
-      body: { paidAmount: 1816.14, note: "重复付款确认应阻断" },
+      body: { expectedRevision: paymentConfirmed.json.review.revision, paidAmount: 1816.14, note: "重复付款确认应阻断" },
     });
     assert.equal(duplicatePayment.status, 409, "supplier payment should not be confirmed twice");
 

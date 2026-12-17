@@ -5,6 +5,7 @@ import { buildXlsxWorkbookFromWorksheets } from "../src/domain/xlsxWorkbook.js";
 import { precheckRawMaterialSupplierStatementWorkbook as parse } from "../src/domain/rawMaterialSupplierStatementImport.js";
 import {
   createReviewDraftPayload, applySupplierStatementPeriod, applyReviewConfirmation, applyStatementConfirmation, applyPayableDraftGeneration,
+  applySupplierPaymentConfirmation,
 } from "../server/rawMaterialSupplierStatementReviewRepository.mjs";
 import { applyRawMaterialInboundAction } from "../server/services/rawMaterialInboundCommandService.mjs";
 import { buildRawMaterialInboundListResponse } from "../server/services/rawMaterialInboundReadProjectionService.mjs";
@@ -23,26 +24,113 @@ const line = ["2026-11-02", "DD-01", "布料", "X", 100, 1000];
 const footer = (label, amount) => [label, "", "", "", 10, amount];
 async function workbook(rows, existingInbounds = [receipt]) {
   const bytes = buildXlsxWorkbookFromWorksheets({ worksheets: [{ name: "北陈", rows: [
-    ["日期", "单号", "品名", "批号", "重量", "金额"], ...rows,
+    ["日期", "单号", "品名", "批号", "重量", "金额", "备注"], ...rows,
   ] }] });
   return parse({ bytes, existingInbounds, fileName: "十一月.xlsx" });
 }
-function draft(statementResult, rawMaterialInbounds = [receipt]) {
+function draft(statementResult, rawMaterialInbounds = [receipt], periodEnd = "2026-11-30") {
   const workspace = { rawMaterialInbounds };
   const args = { workspace, statementResult, reviewId: "AUDIT-M", operatorId: "OFFICE",
-    periodStart: "2026-11-01", periodEnd: "2026-11-30", decision: "一致" };
+    periodStart: "2026-11-01", periodEnd, decision: "一致" };
   workspace.rawMaterialSupplierStatementReviews = [createReviewDraftPayload(args).review];
+  args.expectedRevision = workspace.rawMaterialSupplierStatementReviews[0].revision;
   return args;
 }
 function confirm(args) {
   args.workspace.rawMaterialSupplierStatementReviews = applyReviewConfirmation(args).reviews;
+  args.expectedRevision = args.workspace.rawMaterialSupplierStatementReviews[0].revision;
   args.workspace.rawMaterialSupplierStatementReviews = applyStatementConfirmation(args).reviews;
+  args.expectedRevision = args.workspace.rawMaterialSupplierStatementReviews[0].revision;
 }
 function payable(args) {
   confirm(args);
   return applyPayableDraftGeneration(args).payableDraft.payableAmount;
 }
 const unresolved = { code: "RAW_MATERIAL_SUPPLIER_REVIEW_UNRESOLVED" };
+
+{
+  const lineRemark = "不涉及上期欠款", tubeRemark = "本期已核，历史欠款另列，无退货";
+  const args = draft(await workbook([[...line, lineRemark], [...footer("纸管扣项", 60), tubeRemark]]));
+  const first = args.workspace.rawMaterialSupplierStatementReviews[0];
+  assert.equal(first.rows[0].sourceRemark, lineRemark);
+  assert.equal(first.adjustments[0].sourceRemark, tubeRemark);
+  assert.equal(first.adjustments[0].adjustmentType, "paper_tube_deduction");
+  args.adjustments = [{ id: first.adjustments[0].id, confirmed: true, amount: 60, note: "核对原票，无上期欠款" }];
+  assert.equal(payable(args), 940);
+}
+
+// Amounts may be blank even when Excel supplies a weight. An explicit review
+// must not lose a current deduction merely because the note mentions last month.
+for (const printed of [null, 60]) {
+  const parsed = await workbook([line, footer("纸管扣项", printed), footer("应付总计", 940)]);
+  const item = parsed.adjustments[0];
+  assert.equal(item.supplierReportedAmount, printed);
+  assert.equal(item.amount, printed);
+  const args = draft(parsed);
+  const needsCheck = { code: "RAW_MATERIAL_SUPPLIER_TUBE_CONFIRMATION_REQUIRED" };
+  assert.throws(() => applyReviewConfirmation(args), needsCheck);
+  args.adjustments = [{ id: item.id, amount: 60, confirmed: true, note: "" }];
+  assert.throws(() => applyReviewConfirmation(args), needsCheck);
+  args.adjustments[0].note = "已核实本期纸管扣60元，与上期余额无关";
+  assert.throws(() => applyReviewConfirmation({ ...args, adjustments: [{ ...args.adjustments[0], amount: 61 }] }),
+    { code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT" });
+  assert.equal(payable(args), 940);
+  const saved = args.workspace.rawMaterialSupplierStatementReviews[0].adjustments[0];
+  assert.equal(saved.supplierReportedAmount, printed);
+  assert.equal(saved.amount, -60);
+}
+for (const printed of [160, -160]) {
+  const parsed = await workbook([line, footer("减退货减纸管合计", printed), footer("应付总计", 840)]);
+  const args = draft(parsed, [receipt, returned]);
+  const [mixed, , credit] = args.workspace.rawMaterialSupplierStatementReviews[0].adjustments;
+  assert.equal(credit.sourceReturnInboundId, returned.id);
+  assert.throws(() => applyReviewConfirmation(args), { code: "RAW_MATERIAL_SUPPLIER_TUBE_CONFIRMATION_REQUIRED" });
+  const item = { id: mixed.id, confirmed: true, note: "核实退货100元，纸管60元" };
+  const key = "adjustment:" + credit.id;
+  for (const invalid of [{ amount: 160 }, { amount: 160, noReturnIncluded: true },
+    { amount: 160, includedReturnKeys: [key] }, { amount: 60, includedReturnKeys: [key, key] },
+    { amount: 60, includedReturnKeys: ["adjustment:unknown"] }]) {
+    assert.throws(() => applyReviewConfirmation({ ...args, adjustments: [{ ...item, ...invalid }] }),
+      { code: "RAW_MATERIAL_SUPPLIER_MIXED_DEDUCTION_INVALID" });
+  }
+  args.adjustments = [{ ...item, amount: 60, includedReturnKeys: [key] }];
+  assert.equal(payable(args), 840);
+  const saved = args.workspace.rawMaterialSupplierStatementReviews[0].adjustments[0];
+  assert.equal(saved.supplierReportedAmount, printed);
+  assert.deepEqual(saved.includedReturnKeys, [key]);
+}
+
+// The first period has no returns. Extending it introduces a 100 yuan credit,
+// so the previously accepted all-tube answer must be split again.
+{
+  const parsed = await workbook([line, footer("减退货减纸管合计", -160), footer("应付总计", 840)]);
+  const args = draft(parsed, [receipt, returned], "2026-11-02");
+  const item = { id: parsed.adjustments[0].id, amount: 160, confirmed: true, noReturnIncluded: true, note: "本期已核无退货" };
+  const first = applyReviewConfirmation({ ...args, adjustments: [item] });
+  args.workspace.rawMaterialSupplierStatementReviews = first.reviews;
+  const next = applySupplierStatementPeriod({ ...args, expectedRevision: first.review.revision, periodEnd: "2026-11-30" });
+  args.workspace.rawMaterialSupplierStatementReviews = next.reviews;
+  args.expectedRevision = next.review.revision;
+  const [mixed, , credit] = next.review.adjustments;
+  assert.equal(mixed.supplierReportedAmount, -160);
+  assert.equal(mixed.note, item.note);
+  assert.throws(() => applyReviewConfirmation(args), { code: "RAW_MATERIAL_SUPPLIER_TUBE_CONFIRMATION_REQUIRED" });
+  args.adjustments = [{ ...item, amount: 60, noReturnIncluded: false, includedReturnKeys: ["adjustment:" + credit.id], note: "补核退货100，纸管60" }];
+  assert.equal(payable(args), 840);
+}
+
+// The credit stays visible and cannot be used to record a fictitious payment.
+{
+  const args = draft(await workbook([line, footer("纸管扣项", 1100), footer("应付总计", -100)]));
+  args.adjustments = [{ id: args.statementResult.adjustments[0].id, confirmed: true, amount: 1100, note: "厂家已确认实扣" }];
+  confirm(args);
+  const result = applyPayableDraftGeneration(args);
+  assert.equal(result.payableDraft.payableAmount, -100);
+  assert.equal(result.review.paymentEffect, "none");
+  args.workspace.rawMaterialSupplierStatementReviews = result.reviews;
+  assert.throws(() => applySupplierPaymentConfirmation({ ...args, expectedRevision: result.review.revision, paidAmount: 1, paymentReferenceNo: "NO-PAY" }),
+    { code: "RAW_MATERIAL_SUPPLIER_PAYMENT_BALANCE_INVALID" });
+}
 
 // M1. The supplier's own subtotal and final total are reconciliation evidence.
 for (const label of ["合计", "小计", "应付总计"]) {
@@ -90,6 +178,7 @@ for (const old of [false, true]) {
   }
   const resaved = applySupplierStatementPeriod({ ...linked, expectedRevision: before.revision });
   linked.workspace.rawMaterialSupplierStatementReviews = resaved.reviews;
+  linked.expectedRevision = resaved.review.revision;
   assert.deepEqual(resaved.review.linkedSupplierReturnIds, ["R1"]);
   assert.deepEqual(resaved.review.addedSupplierReturnIds, []);
   assert.equal(resaved.review.adjustments.filter(item => item.isCurrentPeriod).length, 1);

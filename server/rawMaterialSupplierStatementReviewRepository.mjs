@@ -1,4 +1,4 @@
-import { duplicateSupplierRollIssues, matchSupplierReceipt, statementControlKind, statementItemControlKind, suppliersAreEquivalent, verifyStatementControls } from "../shared/supplierStatementVerification.js";
+import { duplicateSupplierRollIssues, isMixedTubeDeduction, matchSupplierReceipt, needsTubeConfirmation, statementControlKind, statementItemControlKind, supplierReturnOptions, suppliersAreEquivalent, verifyStatementControls } from "../shared/supplierStatementVerification.js";
 import { resolveStoreMode } from "./storeMode.mjs";
 import { buildIdempotencyConflictError, buildIdempotencyRequestHash, buildPostgresIdempotencyRequest, normalizeIdempotencyKey, readPostgresIdempotencyReplay, resolveRepositoryIdempotencyKey } from "./idempotency.mjs";
 import { supplierSettlementState } from "../shared/reviewListSemantics.js";
@@ -435,6 +435,11 @@ export function createReviewDraftPayload(input = {}) {
     adjustments: sourceAdjustments.map(item => {
       if (statementItemControlKind(item, sourceRows, sourceAdjustments)) return { ...item, adjustmentType: "statement_control", isCurrentPeriod: false,
         typeLabel: "合计核对", calculationStatus: "not_calculated", requiresManualReview: false };
+      if (item.adjustmentType === "paper_tube_deduction") return {
+        ...item, isCurrentPeriod: true, confirmedAmountAt: "", confirmedAmountBy: "", confirmedAmountByUserId: "",
+        includedReturnKeys: [], noReturnIncluded: false,
+        calculationStatus: item.calculationStatus === "manual_confirmed" ? "not_calculated" : item.calculationStatus,
+      };
       if (item.adjustmentType !== "return_adjustment") return item;
       return { ...item, supplierName: owner, isCurrentPeriod: true, calculationStatus: "return_unconfirmed",
         confirmedAmountAt: "", confirmedAmountBy: "", confirmedAmountByUserId: "" };
@@ -445,7 +450,7 @@ export function createReviewDraftPayload(input = {}) {
       unmatchedRowCount: sourceRows.filter(row => row.matchingStatus === "unmatched").length,
     },
   };
-  const controls = verifyStatementControls(rawStatementResult.rows, rawStatementResult.adjustments);
+  const controls = verifyStatementControls(rawStatementResult.rows, rawStatementResult.adjustments, { precheck: true });
   if (controls.length) throw Object.assign(new Error(controls[0].message), {
     statusCode: 422, code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT", details: { issues: controls },
   });
@@ -548,7 +553,7 @@ export function applySupplierStatementPeriod(input = {}) {
   if (before.statementConfirmationId || before.supplierPayableId || !["draft", "reviewed"].includes(before.reviewStatus)) {
     throw Object.assign(new Error("已确认对账的历史记录不能修改账期。"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_FINALIZED" });
   }
-  if (Number(input.expectedRevision) !== before.revision) throw supplierReviewConflict();
+  if (input.expectedRevision !== before.revision) throw supplierReviewConflict();
   const period = confirmableSupplierPeriod(input.periodStart, input.periodEnd, before.rows, true);
   const addedByErp = (item) => item.returnMatchStatus === "erp_return_adjustment" || before.addedSupplierReturnIds.includes(item.sourceReturnInboundId);
   const excludedConfirmed = before.adjustments.find((item) => item.sourceReturnInboundId && item.calculationStatus === "manual_confirmed" &&
@@ -566,7 +571,11 @@ export function applySupplierStatementPeriod(input = {}) {
   }, input.workspace?.rawMaterialInbounds, { supplierName: before.supplierName, periodStart: period.from, periodEnd: period.through });
   const preserved = new Map(before.adjustments.filter((item) => item.sourceReturnInboundId && item.calculationStatus === "manual_confirmed")
     .map((item) => [item.sourceReturnInboundId, item]));
-  const resolvedAdjustments = updated.adjustments.map((item) => preserved.get(item.sourceReturnInboundId) ?? item);
+  // A changed period can add or remove credits. Keep the last split for
+  // reference, but require a fresh check against the reloaded return list.
+  const resolvedAdjustments = updated.adjustments.map((item) => isMixedTubeDeduction(item)
+    ? { ...item, calculationStatus: "split_required", requiresManualReview: true }
+    : preserved.get(item.sourceReturnInboundId) ?? item);
   if ([...preserved.keys()].some((id) => !resolvedAdjustments.some((item) => item.sourceReturnInboundId === id))) {
     throw Object.assign(new Error("已人工确认的退货扣项无法与原单重新关联，未保存新账期。请先核对原单。"), {
       statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_RETURN_LINK_CHANGED",
@@ -603,6 +612,7 @@ export function applyReviewConfirmation(input = {}) {
     });
   }
   const before = reviews[index];
+  if (input.expectedRevision !== before.revision) throw supplierReviewConflict();
   if (before.reviewStatus !== "draft" || before.statementConfirmationId || before.supplierPayableId || before.supplierPaymentConfirmationId) {
     throw Object.assign(new Error("这张月结单已复核，请刷新后查看。"), {
       statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_REVIEW_ALREADY_REVIEWED",
@@ -677,6 +687,13 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
     if (!submitted || isReferenceAdjustment(adjustment)) return adjustment;
     const submittedAmount = nullableNumber(submitted.amount);
     const isSupplierReturn = adjustment.adjustmentType === "return_adjustment";
+    const isTube = adjustment.adjustmentType === "paper_tube_deduction";
+    if (isTube && (submitted.confirmed !== true || !cleanText(submitted.note) || supplierAmountCents(submitted.amount) === null
+      || (!isMixedTubeDeduction(adjustment) && !submittedAmount))) {
+      throw Object.assign(new Error("请核实纸管扣款金额并填写依据。"), {
+        statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_TUBE_CONFIRMATION_REQUIRED",
+      });
+    }
     if (isSupplierReturn && (!submittedAmount || supplierAmountCents(submitted.amount) === null
         || (!adjustment.sourceReturnInboundId && (submitted.confirmed !== true || !cleanText(submitted.note))))) {
       throw Object.assign(new Error("请核实实际退货扣款，填写非零金额和退货依据。"), {
@@ -685,7 +702,7 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
     }
     const explicitlyResolved = (submitted.confirmed === true && supplierAmountCents(submitted.amount) !== null && Boolean(cleanText(submitted.note)))
       || (isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0);
-    const amount = isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0
+    const amount = (isSupplierReturn || isTube) && Number.isFinite(submittedAmount) && submittedAmount !== 0
       ? -Math.abs(submittedAmount)
       : Number.isFinite(submittedAmount)
         ? submittedAmount
@@ -693,6 +710,10 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
     return normalizeAdjustments([{
       ...adjustment,
       amount,
+      ...(isMixedTubeDeduction(adjustment) ? {
+        includedReturnKeys: submitted.includedReturnKeys,
+        noReturnIncluded: submitted.noReturnIncluded === true,
+      } : {}),
       calculationStatus: explicitlyResolved
         ? "manual_confirmed"
         : adjustment.calculationStatus,
@@ -726,6 +747,35 @@ function supplierReturnPeriodRequired() {
   });
 }
 
+function assertTubeDeductions(rows, adjustments) {
+  const returns = new Map(supplierReturnOptions(rows, adjustments).map(item => [item.key, supplierAmountCents(item.amount)]));
+  const used = new Set();
+  for (const item of adjustments) {
+    if (item.adjustmentType !== "paper_tube_deduction" || item.isCurrentPeriod === false) continue;
+    const tube = supplierAmountCents(item.amount);
+    if (needsTubeConfirmation(item) || tube === null || tube > 0 || (!isMixedTubeDeduction(item) && !tube)) {
+      throw Object.assign(new Error("请先核实纸管扣款的金额和依据。"), {
+        statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_TUBE_CONFIRMATION_REQUIRED",
+      });
+    }
+    if (!isMixedTubeDeduction(item)) continue;
+    const fail = () => Object.assign(new Error("纸管扣款与所选退货必须和票面合计一致，每笔退货只能选一次。请核对明细或请供应商分列。"), {
+      statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_MIXED_DEDUCTION_INVALID",
+    });
+    const total = supplierAmountCents(item.supplierReportedAmount);
+    if (!total || (!item.includedReturnKeys.length && !item.noReturnIncluded)
+      || (item.noReturnIncluded && (item.includedReturnKeys.length || returns.size))) throw fail();
+    let split = -tube;
+    for (const key of item.includedReturnKeys) {
+      const credit = returns.get(key);
+      if (!(credit < 0) || used.has(key)) throw fail();
+      used.add(key);
+      split -= credit;
+    }
+    if (!Number.isSafeInteger(split) || split !== Math.abs(total)) throw fail();
+  }
+}
+
 function assertSupplierStatementReady(review, inbounds = []) {
   // Do not reopen or silently recalculate a previously confirmed statement.
   const missingReturn = !review.statementConfirmationId
@@ -750,6 +800,7 @@ function assertSupplierStatementReady(review, inbounds = []) {
       || row.matchedInboundId !== match.matchedInboundId || (row.matchedRollId && row.matchedRollId !== match.matchedRollId);
   });
   assertUniqueStatementRolls(matchedShipments, inbounds);
+  assertTubeDeductions(rows, review.adjustments ?? []);
   const controls = verifyStatementControls(rows, review.adjustments ?? []);
   if (controls.length) throw Object.assign(new Error(controls[0].message), {
     statusCode: 422, code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT", details: { issues: controls },
@@ -812,6 +863,7 @@ export function applyStatementConfirmation(input = {}) {
     });
   }
   const before = reviews[index];
+  if (input.expectedRevision !== before.revision) throw supplierReviewConflict();
   if (before.reviewStatus === "statement_confirmed" || before.statementConfirmationId) {
     throw Object.assign(new Error("这张月结单已确认对账，请勿重复确认。"), {
       statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_ALREADY_CONFIRMED",
@@ -896,6 +948,7 @@ export function applyPayableDraftGeneration(input = {}) {
     });
   }
   const before = reviews[index];
+  if (input.expectedRevision !== before.revision) throw supplierReviewConflict();
   if (before.supplierPayableId || before.payableStatus) {
     throw Object.assign(new Error("这张月结单已生成应付，请勿重复生成。"), {
       statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_ALREADY_GENERATED",
@@ -970,6 +1023,7 @@ export function applySupplierPaymentConfirmation(input = {}) {
     });
   }
   const before = reviews[index];
+  if (input.expectedRevision !== before.revision) throw supplierReviewConflict();
   if (!before.supplierPayableId || !before.supplierPayableDraft) {
     throw Object.assign(new Error("请先生成应付，再登记付款。"), {
       statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_REQUIRED",
@@ -1190,6 +1244,7 @@ function normalizePrecheckRows(rows = []) {
     id: cleanText(row.id) || `row-${index + 1}`,
     sourceSheet: cleanText(row.sourceSheet),
     sourceRow: toNumber(row.sourceRow),
+    sourceRemark: cleanText(row.sourceRemark),
     supplierName: cleanText(row.supplierName),
     documentDate: cleanText(row.documentDate),
     documentNo: cleanText(row.documentNo),
@@ -1221,6 +1276,7 @@ function normalizeAdjustments(items = []) {
     supplierName: cleanText(item.supplierName),
     totalWeightKg: nullableNumber(item.totalWeightKg),
     sourceSheet: cleanText(item.sourceSheet), sourceRow: toNumber(item.sourceRow),
+    sourceRemark: cleanText(item.sourceRemark),
     label: cleanText(item.label),
     adjustmentType: cleanText(item.adjustmentType),
     typeLabel: cleanText(item.typeLabel),
@@ -1232,6 +1288,8 @@ function normalizeAdjustments(items = []) {
     calculationBasis: normalizeAdjustmentCalculationBasis(item.calculationBasis),
     configuredRule: normalizeAdjustmentRuleSummary(item.configuredRule),
     requiresManualReview: item.requiresManualReview !== false,
+    includedReturnKeys: Array.isArray(item.includedReturnKeys) ? item.includedReturnKeys.map(cleanText) : [],
+    noReturnIncluded: item.noReturnIncluded === true,
     note: cleanText(item.note),
     confirmedAmountBy: cleanText(item.confirmedAmountBy),
     confirmedAmountByUserId: cleanText(item.confirmedAmountByUserId),
@@ -1333,6 +1391,7 @@ function normalizePayableAdjustmentRefs(items = []) {
     supplierName: cleanText(item.supplierName),
     totalWeightKg: nullableNumber(item.totalWeightKg),
     sourceSheet: cleanText(item.sourceSheet), sourceRow: toNumber(item.sourceRow),
+    sourceRemark: cleanText(item.sourceRemark),
     label: cleanText(item.label),
     adjustmentType: cleanText(item.adjustmentType),
     typeLabel: cleanText(item.typeLabel),
@@ -1343,6 +1402,8 @@ function normalizePayableAdjustmentRefs(items = []) {
     calculationStatus: cleanText(item.calculationStatus),
     calculationBasis: normalizeAdjustmentCalculationBasis(item.calculationBasis),
     configuredRule: normalizeAdjustmentRuleSummary(item.configuredRule),
+    includedReturnKeys: Array.isArray(item.includedReturnKeys) ? item.includedReturnKeys.map(cleanText) : [],
+    noReturnIncluded: item.noReturnIncluded === true,
     note: cleanText(item.note),
     confirmedAmountBy: cleanText(item.confirmedAmountBy),
     confirmedAmountByUserId: cleanText(item.confirmedAmountByUserId),
@@ -1556,7 +1617,7 @@ function isReferenceAdjustment(adjustment = {}) {
   if (adjustment.adjustmentType === "return_adjustment") return false;
   if (statementControlKind(adjustment.label)) return true;
   if (adjustment.isCurrentPeriod === false || adjustment.adjustmentType === "reference_balance") return true;
-  return /历史|欠款|余额|总欠款|上期|期初/.test(`${adjustment.label || ""} ${adjustment.note || ""}`);
+  return !adjustment.adjustmentType && /历史|欠款|余额|总欠款|上期|期初/.test(adjustment.label || "");
 }
 
 function normalizeQuery(query) {

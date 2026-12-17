@@ -139,19 +139,19 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     for (const saved of oldAmounts) {
       const draftState = saved.reviewStatus === "draft";
       const failure = await request("office", path + "/" + saved.id + (draftState ? "/confirm-review" : "/confirm-statement"),
-        draftState ? { decision: "一致" } : {}, 422);
+        { expectedRevision: saved.revision, decision: draftState ? "一致" : undefined }, 422);
       assert.equal(failure.code, "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL");
       const persisted = await pool.query("SELECT payload_json FROM raw_material_supplier_statement_reviews WHERE id = $1", [saved.id]);
       assert.deepEqual(persisted.rows[0].payload_json, JSON.parse(JSON.stringify(saved)));
     }
     const singlePath = path + "/" + single.reviewId;
-    await request("office", singlePath + "/confirm-review", { decision: "一致" });
-    await request("office", singlePath + "/confirm-statement", {});
-    assert.equal((await request("finance", singlePath + "/generate-payable", {})).review.supplierPayableDraft.payableAmount, 200);
+    await request("office", singlePath + "/confirm-review", { expectedRevision: 1, decision: "一致" });
+    await request("office", singlePath + "/confirm-statement", { expectedRevision: 2 });
+    assert.equal((await request("finance", singlePath + "/generate-payable", { expectedRevision: 3 })).review.supplierPayableDraft.payableAmount, 200);
     const groupedPath = path + "/" + mixed.reviewId;
-    await request("office", groupedPath + "/confirm-review", { decision: "一致" });
-    await request("office", groupedPath + "/confirm-statement", {});
-    const groupedPayable = await request("finance", groupedPath + "/generate-payable", {});
+    await request("office", groupedPath + "/confirm-review", { expectedRevision: 1, decision: "一致" });
+    await request("office", groupedPath + "/confirm-statement", { expectedRevision: 2 });
+    const groupedPayable = await request("finance", groupedPath + "/generate-payable", { expectedRevision: 3 });
     assert.equal(groupedPayable.review.supplierPayableDraft.payableAmount, 1000);
     // A saved draft can predate the return. Cover both a stale API process
     // (transaction guard) and a restarted one (in-memory check).
@@ -160,12 +160,12 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     const pending = (await request("office", path, legacyFile)).review;
     const legacy = (await request("office", path, { ...legacyFile, fileName: "old-b.xlsx" })).review;
     const oldPath = path + "/" + legacy.reviewId;
-    const checked = (await request("office", oldPath + "/confirm-review", { decision: "一致" })).review;
+    const checked = (await request("office", oldPath + "/confirm-review", { expectedRevision: 1, decision: "一致" })).review;
     await seedSources([{ ...credit, id: "OLD-SEP", deliveryNoteNo: "OLD-SEP", supplierName: older.supplierName }]);
     const checkMissingPeriod = async () => {
-      const blocked = await request("office", path + "/" + pending.reviewId + "/confirm-review", { decision: "一致" }, 422);
+      const blocked = await request("office", path + "/" + pending.reviewId + "/confirm-review", { expectedRevision: 1, decision: "一致" }, 422);
       assert.equal(blocked.code, "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_REQUIRED");
-      assert.equal((await request("office", oldPath + "/confirm-statement", {}, 422)).code, blocked.code);
+      assert.equal((await request("office", oldPath + "/confirm-statement", { expectedRevision: 2 }, 422)).code, blocked.code);
     };
     await checkMissingPeriod();
     await closeTestServer(server);
@@ -173,9 +173,9 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     await checkMissingPeriod();
     const fixed = await request("office", oldPath + "/set-period", { ...period, expectedRevision: checked.revision });
     assert.deepEqual(fixed.review.addedSupplierReturnIds, ["OLD-SEP"]);
-    await request("office", oldPath + "/confirm-review", { decision: "一致" });
-    await request("office", oldPath + "/confirm-statement", {});
-    assert.equal((await request("finance", oldPath + "/generate-payable", {})).review.supplierPayableDraft.payableAmount, 75);
+    await request("office", oldPath + "/confirm-review", { expectedRevision: 3, decision: "一致" });
+    await request("office", oldPath + "/confirm-statement", { expectedRevision: 4 });
+    assert.equal((await request("finance", oldPath + "/generate-payable", { expectedRevision: 5 })).review.supplierPayableDraft.payableAmount, 75);
     const file = { ...period, fileName: "synthetic.xlsx", supplierName, statementResult: { rows: [row] } };
     const duplicate = await request("office", path, { ...file, statementResult: { rows: [row, { ...row, id: "ISO-2" }] } }, 422);
     assert.equal(duplicate.code, "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL");
@@ -188,26 +188,33 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     const reviewId = draft.review.reviewId;
     const route = path + "/" + reviewId;
     assert.deepEqual(draft.review.addedSupplierReturnIds, []);
-    const reviewed = await request("office", route + "/confirm-review", { decision: "一致" });
+    const reviewed = await request("office", route + "/confirm-review", { expectedRevision: 1, decision: "一致" });
     // The API process does not yet know that another workstation reviewed a return.
     await seedSources([credit]);
-    const changed = await request("office", route + "/confirm-statement", {}, 409);
+    const changed = await request("office", route + "/confirm-statement", { expectedRevision: 2 }, 409);
     assert.equal(changed.code, "RAW_MATERIAL_SUPPLIER_RETURNS_CHANGED");
     await closeTestServer(server);
     await start();
-    const refreshed = await request("office", route + "/confirm-statement", {}, 409);
+    const refreshed = await request("office", route + "/confirm-statement", { expectedRevision: 2 }, 409);
     assert.equal(refreshed.code, "RAW_MATERIAL_SUPPLIER_RETURNS_CHANGED");
     const corrected = await request("office", route + "/set-period", { ...period, expectedRevision: reviewed.review.revision });
     assert.deepEqual(corrected.review.addedSupplierReturnIds, [credit.id]);
-    await request("office", route + "/confirm-review", { decision: "一致" });
-    await request("office", route + "/confirm-statement", {});
-    await request("office", route + "/generate-payable", {}, 403);
-    const payable = await request("finance", route + "/generate-payable", {});
+    const conflict = "RAW_MATERIAL_SUPPLIER_REVIEW_CONFLICT";
+    for (const stale of [undefined, draft.review.revision, "3"]) {
+      assert.equal((await request("office", route + "/confirm-review", { expectedRevision: stale, decision: "一致" }, 409)).code, conflict);
+    }
+    assert.equal((await request("office", path)).items.find(item => item.reviewId === reviewId).revision, corrected.review.revision);
+    await request("office", route + "/confirm-review", { expectedRevision: 3, decision: "一致" });
+    assert.equal((await request("office", route + "/confirm-statement", { expectedRevision: 2 }, 409)).code, conflict);
+    await request("office", route + "/confirm-statement", { expectedRevision: 4 });
+    assert.equal((await request("finance", route + "/generate-payable", { expectedRevision: 4 }, 409)).code, conflict);
+    await request("office", route + "/generate-payable", { expectedRevision: 5 }, 403);
+    const payable = await request("finance", route + "/generate-payable", { expectedRevision: 5 });
     assert.equal(payable.review.supplierPayableDraft.payableAmount, 75);
     const pay = route + "/confirm-payment";
-    const partial = { paidAmount: 30, paymentReferenceNo: "ISO-REF-001", paymentMethod: "银行转账" };
+    const partial = { expectedRevision: payable.review.revision, paidAmount: 30, paymentReferenceNo: "ISO-REF-001", paymentMethod: "银行转账" };
     await request("office", pay, partial, 403);
-    await request("finance", pay, { paidAmount: 30 }, 422);
+    await request("finance", pay, { expectedRevision: payable.review.revision, paidAmount: 30 }, 422);
     const premature = await request("finance", pay, { ...partial, roundingAmount: 1 }, 409);
     assert.equal(premature.code, "RAW_MATERIAL_SUPPLIER_PAYMENT_ROUNDING_NOT_FINAL");
     assert.match(premature.message, /付清.*75[.]00 元/);
@@ -216,13 +223,14 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     assert.equal(first.review.supplierPayableRemaining, 45);
     const replay = await request("finance", pay, partial, 200, firstKey);
     assert.equal(replay.operationLogId, first.operationLogId);
-    assert.equal((await request("finance", pay, partial, 409)).code, "RAW_MATERIAL_SUPPLIER_PAYMENT_REFERENCE_USED");
-    const overpaid = await request("finance", pay, { paidAmount: 45.01, paymentVoucherNo: "ISO-REF-002" }, 409);
+    assert.equal((await request("finance", pay, { ...partial, paymentReferenceNo: "OLD-PAGE" }, 409)).code, conflict);
+    assert.equal((await request("finance", pay, { ...partial, expectedRevision: first.review.revision }, 409)).code, "RAW_MATERIAL_SUPPLIER_PAYMENT_REFERENCE_USED");
+    const overpaid = await request("finance", pay, { expectedRevision: first.review.revision, paidAmount: 45.01, paymentVoucherNo: "ISO-REF-002" }, 409);
     assert.equal(overpaid.code, "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING");
     assert.match(overpaid.message, /超过剩余应付 45[.]00 元/);
-    const final = await request("finance", pay, { paidAmount: 44.5, roundingAmount: 0.5, paymentVoucherNo: "ISO-REF-002" });
+    const final = await request("finance", pay, { expectedRevision: first.review.revision, paidAmount: 44.5, roundingAmount: 0.5, paymentVoucherNo: "ISO-REF-002" });
     assert.equal(final.review.paymentStatus, "已确认付款");
-    const closed = await request("finance", pay, partial, 409);
+    const closed = await request("finance", pay, { ...partial, expectedRevision: final.review.revision }, 409);
     assert.equal(closed.code, "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED");
     assert.match(closed.message, /已付清/);
     const after = (await request("finance", path)).items.find(item => item.reviewId === reviewId);

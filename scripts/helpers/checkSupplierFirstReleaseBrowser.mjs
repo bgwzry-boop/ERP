@@ -16,7 +16,7 @@ export async function checkSupplierFirstReleaseBrowser({ origin, password, dir }
       VITE_RAW_MATERIAL_FIRST_RELEASE: "true", VITE_ERP_STAGING_AUTH_BYPASS: "false" },
   });
   const browser = await chromium.launch();
-  const errors = [], payments = [];
+  const errors = [], payments = [], reviews = [];
   let page;
   const button = name => page.getByRole("button", { name, exact: true });
   const open = async role => {
@@ -26,6 +26,10 @@ export async function checkSupplierFirstReleaseBrowser({ origin, password, dir }
     page.on("pageerror", error => errors.push(error.message));
     page.on("response", response => {
       if (response.url().endsWith("/confirm-payment")) payments.push(response.status());
+      if (response.url().endsWith("/confirm-review")) {
+        reviews.push([response.request().postDataJSON().expectedRevision, response.status()]);
+        if (response.status() === 409) return;
+      }
       if (response.status() >= 400) errors.push(response.status() + " " + new URL(response.url()).pathname);
     });
     await context.route("**/*", async route => {
@@ -72,13 +76,35 @@ export async function checkSupplierFirstReleaseBrowser({ origin, password, dir }
       await expect(page.getByText(/合计 200 kg，超过原单 100 kg/)).toBeVisible();
       await expect(button("保存，开始核对")).toBeDisabled();
     }
-    await upload([row, other]);
+    const tubeAndReturn = ["减退货减纸管合计", "", "", "", "", "", "", "", 12, "", -30];
+    await upload([[...row.slice(0, -2), 1.5, 30], other, tubeAndReturn]);
     const dates = page.locator(".supplier-upload-preview input[type=date]");
     await dates.nth(0).fill("2026-09-01");
-    await dates.nth(1).fill("2026-09-15");
+    await dates.nth(1).fill("2026-09-14");
     await button("保存，开始核对").click();
+    await page.getByLabel(/纸管扣款（元/).fill("30");
+    await page.getByLabel("核对依据").fill("旧账期未列退货");
+    await page.getByLabel(/已核实本项没有退货/).check();
+    const oldPage = page;
+    await open("office");
+    await page.getByRole("button", { name: /北陈.*xlsx/ }).click();
+    await page.getByText("更正账期", { exact: true }).click();
+    await page.locator(".supplier-action-scope input[type=date]").nth(1).fill("2026-09-15");
+    await confirm("保存账期并重新核对");
+    await expect(page.getByLabel(/UI-02/)).toBeVisible();
+    const currentPage = page;
+    page = oldPage;
+    await confirm("核对一致");
+    await expect(page.getByText(/供应商对账或付款记录已被更新/).first()).toBeVisible();
+    assert.deepEqual(reviews, [[1, 409]]);
+    page = currentPage;
+    await page.getByLabel(/纸管扣款（元/).fill("10");
+    await page.getByLabel("核对依据").fill("已核实退货20元、纸管10元");
+    await expect(button("核对一致")).toBeDisabled();
+    await page.getByLabel(/UI-02/).check();
     await confirm("核对一致");
     await confirm("确认对账");
+    assert.deepEqual(reviews, [[1, 409], [2, 200]]);
     await expect(button("生成应付")).toBeDisabled();
     await open("finance");
     await page.getByRole("button", { name: /北陈.*xlsx/ }).click();
@@ -103,7 +129,7 @@ export async function checkSupplierFirstReleaseBrowser({ origin, password, dir }
     await expect(page.getByText("该月结已付清，无需操作。")).toBeVisible();
     assert.deepEqual(payments, [200, 200]);
     assert.deepEqual(errors, []);
-    console.log("PASS first-release Chromium + signed API + PostgreSQL: Excel, duplicate roll block, 100 - 20 = 80, office to finance, cancel, 30 + 49 + rounding 1.");
+    console.log("PASS first-release Chromium + signed API + PostgreSQL: Excel, duplicate roll block, stale tab rejected, 110 - return 20 - tubes 10 = 80, office to finance, cancel, 30 + 49 + rounding 1.");
   } catch (error) {
     console.error("First-release fixture diagnostics", errors, (await page?.locator("body").innerText())?.slice(-700));
     throw error;

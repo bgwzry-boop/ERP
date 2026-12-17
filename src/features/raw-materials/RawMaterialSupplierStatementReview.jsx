@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { readCompleteCollection } from "../../../shared/readCompleteCollection.js";
+import { supplierPayableHold } from "../../../shared/supplierSettlementMoney.js";
 import { listOfficeRawMaterialInbounds } from "../../services/officeRawMaterialLazyApi.js";
 import { precheckRawMaterialSupplierStatementWorkbook } from "../../domain/rawMaterialSupplierStatementImport.js";
 import { pendingSupplierAction, SupplierSettlementActionPanel, SupplierStatementUpload } from "./SupplierSettlementActions.jsx";
@@ -31,8 +32,8 @@ function settlementActions(props, isCurrent) {
     }),
     setSupplierStatementPeriod: (id, options) => onStatementPeriodSave(id, { ...receipt, ...options }),
     confirmSupplierStatementReview: (id, decision, options) => onStatementReviewConfirm(id, { ...receipt, decision, ...options }),
-    confirmSupplierStatement: (id, idempotencyKey) => onStatementConfirm(id, { ...receipt, idempotencyKey }),
-    generateSupplierPayable: (id, idempotencyKey) => onPayableDraftGenerate(id, { ...receipt, idempotencyKey }),
+    confirmSupplierStatement: (id, idempotencyKey, expectedRevision) => onStatementConfirm(id, { ...receipt, idempotencyKey, expectedRevision }),
+    generateSupplierPayable: (id, idempotencyKey, expectedRevision) => onPayableDraftGenerate(id, { ...receipt, idempotencyKey, expectedRevision }),
     confirmSupplierPayment: (id, options) => onPaymentConfirm(id, { ...receipt, ...options }),
   } };
 }
@@ -75,14 +76,14 @@ export function SupplierStatementWorkspace(props) {
           {rows.map((item) => <button type="button" key={item.reviewId} aria-pressed={selected?.reviewId === item.reviewId}
             onClick={() => setSelectedId(item.reviewId)}>
             <strong>{item.supplierName || "供应商待核对"}</strong>
-            <span>{item.paymentStatus || item.status} · {item.periodStart || "待补账期"} {item.periodEnd ? `至 ${item.periodEnd}` : ""}</span>
+            <span>{supplierPayableHold(item) || item.paymentStatus || item.status} · {item.periodStart || "待补账期"} {item.periodEnd ? `至 ${item.periodEnd}` : ""}</span>
             <small>{item.fileName} · {item.reviewId}</small>
           </button>)}
           {!rows.length ? <p>{keyword ? "没有匹配的账单。" : "暂无供应商月结单。"}</p> : null}
         </div>
       </aside>
       {selected ? <article aria-label="月结明细">
-        <h3>{selected.supplierName} · {selected.status}</h3>
+        <h3>{selected.supplierName} · {supplierPayableHold(selected) || selected.status}</h3>
         <p>{selected.reviewId} · {selected.fileName}</p>
         <p>{selected.periodStart ? `${selected.periodStart} 至 ${selected.periodEnd}` : "账期待核对"}</p>
         <p>{selected.summaryText}</p>

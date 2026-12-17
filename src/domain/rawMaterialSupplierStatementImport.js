@@ -83,7 +83,7 @@ export function normalizeRawMaterialSupplierStatementWorkbook(workbook, input = 
       note: getAdjustmentNote("statement_control"),
     });
   }
-  issues.push(...duplicateSupplierRollIssues(matchedRows, input.existingInbounds ?? []), ...verifyStatementControls(matchedRows, adjustments));
+  issues.push(...duplicateSupplierRollIssues(matchedRows, input.existingInbounds ?? []), ...verifyStatementControls(matchedRows, adjustments, { precheck: true }));
   const summary = buildSummary(matchedRows, adjustments, issues);
   return {
     version: RAW_MATERIAL_SUPPLIER_STATEMENT_IMPORT_VERSION,
@@ -138,10 +138,11 @@ function parseBaihouWorkbook(workbook, input, issues, adjustments) {
   for (const row of (sheet.rows ?? []).slice(headerIndex + 1)) {
     const cells = row.cells ?? [];
     if (isBlankRow(cells)) continue;
-    const rowText = cells.map(cleanText).filter(Boolean).join(" ");
+    const { rowText, sourceRemark } = statementRowText(cells, header);
     if (isAdjustmentRowText(rowText)) {
       adjustments.push(buildAdjustment(row, sheet.name, rowText, input, issues, {
         adapterKey: "baihou",
+        sourceRemark,
         columnIndexes,
       }));
       continue;
@@ -169,6 +170,7 @@ function parseBaihouWorkbook(workbook, input, issues, adjustments) {
         sourceSheet: sheet.name,
         sourceRow: row.rowNumber,
         adapterKey: "baihou",
+        sourceRemark,
         lineType,
         supplierName: cleanText(input.supplierName) || "白侯无纺布",
         documentDate: normalizeDateValue(fieldValue(cells, columnIndexes, "制单日期")),
@@ -192,6 +194,7 @@ function parseBaihouWorkbook(workbook, input, issues, adjustments) {
         sourceSheet: sheet.name,
         sourceRow: row.rowNumber,
         adapterKey: "baihou",
+        sourceRemark,
         lineType,
         supplierName: cleanText(input.supplierName) || "白侯无纺布",
         documentDate: normalizeDateValue(fieldValue(cells, columnIndexes, "制单日期")),
@@ -232,10 +235,11 @@ function parseGenericSupplierWorkbook(workbook, input, issues, adjustments, opti
       for (const row of dataRows) {
         const cells = row.cells ?? [];
         if (isBlankRow(cells)) continue;
-        const rowText = cells.map(cleanText).filter(Boolean).join(" ");
+        const { rowText, sourceRemark } = statementRowText(cells, sheet.rows[segment.headerIndex]?.cells);
         if (isAdjustmentRowText(rowText)) {
           adjustments.push(buildAdjustment(row, sheet.name, rowText, input, issues, {
             adapterKey: options.preferredAdapter || "generic",
+            sourceRemark,
             headerMap: segment.headerMap,
           }));
           continue;
@@ -245,6 +249,7 @@ function parseGenericSupplierWorkbook(workbook, input, issues, adjustments, opti
           sourceSheet: sheet.name,
           sourceRow: row.rowNumber,
           adapterKey: options.preferredAdapter || "generic",
+          sourceRemark,
           lineType: segment.lineType,
           supplierName: cleanText(input.supplierName) || inferSupplierNameFromSheet(sheet.name),
           documentDate: normalizeDateValue(valueByField(cells, segment.headerMap, "documentDate")),
@@ -277,6 +282,20 @@ function findBaihouHeaderIndex(rows = []) {
   });
 }
 
+function isRemarkHeader(value) {
+  return /备注|附注|^说明$/u.test(cleanText(value));
+}
+
+// A comment such as “与上期欠款无关” is source evidence, not a balance type.
+function statementRowText(cells, header = []) {
+  const text = [], remarks = [];
+  cells.forEach((cell, index) => {
+    const value = cleanText(cell);
+    if (value) (isRemarkHeader(header[index]) ? remarks : text).push(value);
+  });
+  return { rowText: text.join(" "), sourceRemark: remarks.join(" ") };
+}
+
 function findTableSegments(rows = []) {
   const segments = [];
   for (let index = 0; index < rows.length; index += 1) {
@@ -285,8 +304,7 @@ function findTableSegments(rows = []) {
     if (!isUsefulHeaderMap(headerMap)) continue;
     const previousText = rows
       .slice(Math.max(0, index - 2), index + 1)
-      .flatMap((row) => row.cells ?? [])
-      .map(cleanText)
+      .map((row) => statementRowText(row.cells ?? [], cells).rowText)
       .join(" ");
     const nextHeaderIndex = findNextUsefulHeaderIndex(rows, index + 1);
     segments.push({
@@ -310,7 +328,7 @@ function buildFuzzyHeaderMap(cells = []) {
   const map = {};
   cells.forEach((cell, index) => {
     const text = cleanText(cell);
-    if (!text) return;
+    if (!text || isRemarkHeader(text)) return;
     for (const [field, matchers] of Object.entries(fieldMatchers)) {
       if (map[field] != null) continue;
       if (matchers.some((matcher) => matcher.test(text))) map[field] = index;
@@ -370,6 +388,7 @@ function normalizeStatementRow(input) {
     id: cleanText(input.id),
     sourceSheet: cleanText(input.sourceSheet),
     sourceRow: Number(input.sourceRow) || 0,
+    sourceRemark: cleanText(input.sourceRemark),
     adapterKey: cleanText(input.adapterKey),
     lineType: isReturn ? "return" : "shipment",
     supplierName: cleanText(input.supplierName),
@@ -415,8 +434,8 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
   });
   const amountColumn = context.columnIndexes?.get("金额") ?? context.headerMap?.amount;
   const weightColumn = context.columnIndexes?.get("总重") ?? context.headerMap?.totalWeightKg;
-  const reportedAmount = ["statement_control", "return_adjustment"].includes(adjustmentType) && amountColumn != null
-    ? parseNumber(row.cells[amountColumn]) : findLastNumber(row.cells);
+  // Weight, unit price and roll count are never monetary evidence.
+  const reportedAmount = amountColumn == null ? null : parseNumber(row.cells[amountColumn]);
   const quantity = extractAdjustmentQuantity(row.cells, context, text);
   const unitRate = nullableNumber(rule?.unitRate);
   const calculatedAmount =
@@ -430,6 +449,7 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
         ? reportedAmount
         : calculatedAmount;
   const calculationStatus = adjustmentType === "return_adjustment" ? "return_unconfirmed"
+    : adjustmentType === "paper_tube_deduction" && reportedAmount === null ? "missing_amount"
     : getAdjustmentCalculationStatus(reportedAmount, calculatedAmount);
   if (calculationStatus === "different") {
     issues.push(createIssue(
@@ -445,6 +465,7 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
     supplierName,
     sourceSheet: cleanText(sheetName),
     sourceRow: Number(row.rowNumber) || 0,
+    sourceRemark: cleanText(context.sourceRemark),
     label: text.slice(0, 80),
     totalWeightKg: weightColumn == null ? null : nullableNumber(parseNumber(row.cells[weightColumn])),
     adjustmentType,
@@ -674,11 +695,6 @@ function nullableNumber(value) {
   if (value == null || value === "") return null;
   const number = Number(value);
   return Number.isFinite(number) ? round2(number) : null;
-}
-
-function findLastNumber(values = []) {
-  const numbers = values.map(parseNumber).filter((value) => Number.isFinite(value));
-  return numbers.length ? round2(numbers[numbers.length - 1]) : null;
 }
 
 function round2(value) {

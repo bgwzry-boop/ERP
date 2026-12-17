@@ -471,12 +471,13 @@ export function useFormalDesktopWorkspace() {
       note: "办公室上传供应商月结 Excel 并保存预检结果，等待核对。",
     }, readOptions)), [runSupplierStatementWrite]);
 
-  const confirmSupplierStatementReview = useCallback((reviewId, decision, { idempotencyKey, adjustments } = {}) => runSupplierStatementWrite((base) =>
+  const confirmSupplierStatementReview = useCallback((reviewId, decision, { idempotencyKey, adjustments, expectedRevision } = {}) => runSupplierStatementWrite((base) =>
     confirmOfficeRawMaterialSupplierStatementReview({
       ...base,
       reviewId,
       decision,
       adjustments,
+      expectedRevision,
       idempotencyKey,
       note: decision === "一致" ? "办公室核对：对账单与 ERP 入库一致。" : "办公室核对：对账单与 ERP 入库有差异，需与供应商核实。",
     }, readOptions)), [runSupplierStatementWrite]);
@@ -484,18 +485,20 @@ export function useFormalDesktopWorkspace() {
   const setSupplierStatementPeriod = useCallback((reviewId, period) => runSupplierStatementWrite((base) =>
     setOfficeRawMaterialSupplierStatementPeriod({ ...base, reviewId, ...period }, readOptions)), [runSupplierStatementWrite]);
 
-  const confirmSupplierStatement = useCallback((reviewId, idempotencyKey) => runSupplierStatementWrite((base) =>
+  const confirmSupplierStatement = useCallback((reviewId, idempotencyKey, expectedRevision) => runSupplierStatementWrite((base) =>
     confirmOfficeRawMaterialSupplierStatement({
       ...base,
       reviewId,
+      expectedRevision,
       idempotencyKey,
       note: "确认供应商月结对账一致；进入待付款，不直接付款。",
     }, readOptions)), [runSupplierStatementWrite]);
 
-  const generateSupplierPayable = useCallback((reviewId, idempotencyKey) => runSupplierStatementWrite((base) =>
+  const generateSupplierPayable = useCallback((reviewId, idempotencyKey, expectedRevision) => runSupplierStatementWrite((base) =>
     generateOfficeRawMaterialSupplierPayableDraft({
       ...base,
       reviewId,
+      expectedRevision,
       idempotencyKey,
       note: "基于已确认的供应商月结生成应付。",
     }, readOptions)), [runSupplierStatementWrite]);
@@ -505,6 +508,7 @@ export function useFormalDesktopWorkspace() {
       ...base,
       reviewId,
       paidAmount: payment.paidAmount,
+      expectedRevision: payment.expectedRevision,
       idempotencyKey: payment.idempotencyKey,
       roundingAmount: payment.roundingAmount,
       paymentMethod: payment.paymentMethod || "银行转账",

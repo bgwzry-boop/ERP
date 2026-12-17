@@ -24,7 +24,8 @@ function setup(review = initialReview) {
     return result;
   } };
   const service = createRawMaterialCommandService();
-  return { workspace, writes: () => writes, pay: body => service.confirmSupplierPayment({ workspace, reviewId: review.reviewId, body, operatorId }) };
+  return { workspace, writes: () => writes, pay: body => service.confirmSupplierPayment({ workspace, reviewId: review.reviewId,
+    body: { expectedRevision: workspace.rawMaterialSupplierStatementReviews[0].revision, ...body }, operatorId }) };
 }
 function snapshot(context) {
   return structuredClone({ reviews: context.workspace.rawMaterialSupplierStatementReviews, logs: context.workspace.operationLogs, writes: context.writes() });
@@ -62,6 +63,8 @@ assert.equal(partial.review.supplierPayableRemaining, 50);
 const installment = setup();
 const first = await installment.pay({ paidAmount: 6000, paymentReferenceNo: "BANK-INSTALLMENT" });
 assert.equal(first.review.supplierPayableRemaining, 4850);
+await rejected(installment, { expectedRevision: 1, paidAmount: 4800, paymentReferenceNo: "OLD-PAGE" },
+  { code: "RAW_MATERIAL_SUPPLIER_REVIEW_CONFLICT" });
 const final = await installment.pay({ paidAmount: 4800, roundingAmount: 50, paymentMethod: "现金", paymentVoucherNo: "CASH-RECEIPT-1" });
 assert.equal(final.review.paymentStatus, "已确认付款");
 assert.equal(final.review.supplierRoundingTotal, 50);

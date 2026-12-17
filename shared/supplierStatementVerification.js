@@ -264,6 +264,27 @@ export function duplicateSupplierRollIssues(rows, inbounds = []) {
   return issues;
 }
 
+export function isMixedTubeDeduction(item) {
+  return item.adjustmentType === "paper_tube_deduction" && /退货/u.test(item.label);
+}
+
+export function needsTubeConfirmation(item) {
+  if (item.adjustmentType !== "paper_tube_deduction" || item.isCurrentPeriod === false) return false;
+  if (item.calculationStatus === "manual_confirmed" && item.confirmedAmountAt && item.note) return false;
+  return isMixedTubeDeduction(item) || !(item.amount < 0) || supplierAmountCents(item.amount) !== supplierAmountCents(item.supplierReportedAmount)
+    || item.calculationStatus === "different" || item.calculationStatus === "missing_amount";
+}
+
+export function supplierReturnOptions(rows, adjustments) {
+  return [
+    ...rows.filter(item => item.lineType === "return").map(item => ({
+      key: "row:" + item.id, label: item.documentNo || item.sourceDocumentNo || item.id, amount: item.amount,
+    })),
+    ...adjustments.filter(item => item.adjustmentType === "return_adjustment" && item.isCurrentPeriod !== false)
+      .map(item => ({ key: "adjustment:" + item.id, label: item.label || item.id, amount: item.amount })),
+  ];
+}
+
 export function statementControlKind(label) {
   const text = cleanText(label).replace(/\s+/gu, "");
   if (/退货|纸管|扣|欠款|余额|历史|期初|上期/u.test(text)) return "";
@@ -278,7 +299,7 @@ export function statementItemControlKind(item, rows, adjustments = []) {
     && (Number(row.sourceRow) || 1) < (Number(item.sourceRow) || Infinity);
   // A standalone return amount has to be reconciled. A footer that repeats
   // the return detail on this sheet must not create a second deduction.
-  if (/退货(?:金额)?(?:合计|总计|小计)|(?:合计|总计|小计)退货/u.test(label)
+  if (!label.includes("纸管") && /退货(?:金额)?(?:合计|总计|小计)|(?:合计|总计|小计)退货/u.test(label)
     && !/欠款|余额|历史|期初|上期/u.test(label)
     && (rows.some(row => row.lineType === "return" && precedes(row))
       || adjustments.some(row => row.adjustmentType === "return_adjustment" && row.isCurrentPeriod !== false
@@ -290,7 +311,7 @@ export function statementItemControlKind(item, rows, adjustments = []) {
 
 // Check printed totals against lines on the same sheet. Subtotals restart
 // after the last subtotal. Neither kind of total creates a payable line.
-export function verifyStatementControls(rows, adjustments) {
+export function verifyStatementControls(rows, adjustments, { precheck = false } = {}) {
   const issues = [];
   const subtotals = new Map();
   const singleSheet = new Set(rows.map(row => row.sourceSheet)).size === 1;
@@ -310,6 +331,9 @@ export function verifyStatementControls(rows, adjustments) {
       !controls.includes(item) && item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
       && (!returnOnly || item.adjustmentType === "return_adjustment")
       && (inScope(item) || (kind === "payable" && singleSheet && item.returnMatchStatus === "erp_return_adjustment"))));
+    // A paper-tube footer can include a return that is only linked after
+    // selecting the period. Recheck the printed balance after manual splitting.
+    if (precheck && kind === "payable" && entries.some(needsTubeConfirmation)) continue;
     const cents = entries.map(item => {
       const value = supplierAmountCents(item.amount);
       return value !== null && (item.adjustmentType === "return_adjustment" || item.lineType === "return") ? -Math.abs(value) : value;

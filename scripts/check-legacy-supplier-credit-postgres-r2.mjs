@@ -42,12 +42,12 @@ try {
   const draftWorkspace = structuredClone(workspace);
   const reviewId = draft.review.reviewId;
   assert.equal(draft.review.revision, 1);
-  const reviewed = await repo.confirmReview({ ...base, reviewId, decision: "一致" });
+  const reviewed = await repo.confirmReview({ ...base, expectedRevision: draft.review.revision, reviewId, decision: "一致" });
   assert.equal(reviewed.review.revision, 2);
-  await repo.confirmStatement({ ...base, reviewId });
-  const payable = await repo.generatePayableDraft({ ...base, reviewId });
+  await repo.confirmStatement({ ...base, expectedRevision: reviewed.review.revision, reviewId });
+  const payable = await repo.generatePayableDraft({ ...base, expectedRevision: 3, reviewId });
   assert.equal(payable.review.revision, 4);
-  const paymentInputs = ["BANK-A", "BANK-B"].map((paymentReferenceNo) => ({ ...base, workspace: structuredClone(workspace), reviewId, paidAmount: 100, paymentReferenceNo }));
+  const paymentInputs = ["BANK-A", "BANK-B"].map((paymentReferenceNo) => ({ ...base, expectedRevision: payable.review.revision, workspace: structuredClone(workspace), reviewId, paidAmount: 100, paymentReferenceNo }));
   const payments = await Promise.allSettled(paymentInputs.map((input) => repo.confirmPayment(input)));
   assert.equal(payments.filter((item) => item.status === "fulfilled").length, 1);
   const rejectedPayment = payments.find((item) => item.status === "rejected").reason;
@@ -57,8 +57,8 @@ try {
   const persisted = (await pool.query("SELECT payload_json FROM raw_material_supplier_statement_reviews WHERE id=$1", [reviewId])).rows[0].payload_json;
   assert.equal(persisted.revision, 5);
   assert.equal(persisted.supplierPaymentRecord.paymentReferenceNo, winner.supplierPaymentRecord.paymentReferenceNo);
-  await assert.rejects(repo.confirmReview({ ...base, workspace: draftWorkspace, reviewId, decision: "一致" }), (error) => error.statusCode === 409);
-  await assert.rejects(repo.confirmReview({ ...base, workspace: { rawMaterialSupplierStatementReviews: [persisted] }, reviewId, decision: "一致" }), (error) => error.statusCode === 409);
+  await assert.rejects(repo.confirmReview({ ...base, expectedRevision: 1, workspace: draftWorkspace, reviewId, decision: "一致" }), (error) => error.statusCode === 409);
+  await assert.rejects(repo.confirmReview({ ...base, expectedRevision: 5, workspace: { rawMaterialSupplierStatementReviews: [persisted] }, reviewId, decision: "一致" }), (error) => error.statusCode === 409);
   const afterRejected = (await pool.query("SELECT payload_json FROM raw_material_supplier_statement_reviews WHERE id=$1", [reviewId])).rows[0].payload_json;
   assert.deepEqual(afterRejected, persisted);
   const paymentLogs = (await pool.query("SELECT count(*)::int count FROM operation_logs WHERE target_id=$1 AND action='confirm_raw_material_supplier_payment'", [reviewId])).rows[0].count;
@@ -84,9 +84,9 @@ try {
     const creditWorkspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: [{ id: "CREDIT-SHARED", supplierName: "same supplier", documentDirection: "supplier_return", status: "退货单已复核", receivedAt: "2026-09-01", amount: -10, totalWeightKg: -1, rollCount: -1 }] };
     await seedSources(creditWorkspace.rawMaterialInbounds);
     const creditDraft = await repo.createReviewDraft({ ...base, workspace: creditWorkspace, supplierName: "same supplier", fileName: `2026-09-credit-${suffix}.xlsx`, periodStart: "2026-09-01", periodEnd: "2026-09-30", statementResult: { summary: { totalAmount: 90 }, rows: [], adjustments: [], linkedSupplierReturnIds: ["CREDIT-SHARED"] } });
-    await repo.confirmReview({ ...base, workspace: creditWorkspace, reviewId: creditDraft.review.reviewId, decision: "一致" });
+    await repo.confirmReview({ ...base, expectedRevision: 1, workspace: creditWorkspace, reviewId: creditDraft.review.reviewId, decision: "一致" });
     assert.ok(creditWorkspace.rawMaterialSupplierStatementReviews[0].addedSupplierReturnIds.includes("CREDIT-SHARED"));
-    creditCases.push({ ...base, workspace: creditWorkspace, reviewId: creditDraft.review.reviewId });
+    creditCases.push({ ...base, expectedRevision: 2, workspace: creditWorkspace, reviewId: creditDraft.review.reviewId });
   }
   const creditResults = await Promise.allSettled(creditCases.map((input) => repo.confirmStatement(input)));
   assert.equal(creditResults.filter((item) => item.status === "fulfilled").length, 1, "same supplier return cannot be deducted by two distinct reviews");
@@ -106,8 +106,8 @@ try {
       status: "已入库", rolls: [{ id: row.documentNo + "-01", supplierRollNo: row.batchNo }] }]);
     const input = { ...base, workspace: { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds }, supplierName, fileName, sourceFileDigest };
     const { review } = await repo.createReviewDraft({ ...input, statementResult: { rows: [{ ...row, matchingStatus: "matched" }] } });
-    await repo.confirmReview({ ...input, reviewId: review.reviewId, decision: "一致" });
-    return { ...input, reviewId: review.reviewId };
+    await repo.confirmReview({ ...input, expectedRevision: 1, reviewId: review.reviewId, decision: "一致" });
+    return { ...input, expectedRevision: 2, reviewId: review.reviewId };
   }
   const sameDelivery = { documentNo: "SAME-DELIVERY", documentDate: "2026-09-01", batchNo: "SHARED-BATCH", amount: 1020, matchedInboundId: "UAT-SAME-INBOUND" };
   const left = await prepareReconciliation("白侯", "九月.xlsx", sameDelivery);
@@ -117,14 +117,14 @@ try {
   assert.equal(claimRace.find((item) => item.status === "rejected").reason.code, "RAW_MATERIAL_SUPPLIER_STATEMENT_SOURCE_USED");
   const claimWinner = claimRace[0].status === "fulfilled" ? left : right;
   const claimLoser = claimRace[0].status === "fulfilled" ? right : left;
-  await repo.generatePayableDraft(claimWinner);
-  await assert.rejects(repo.generatePayableDraft(claimLoser), (error) => error.statusCode === 409);
+  await repo.generatePayableDraft({ ...claimWinner, expectedRevision: 3 });
+  await assert.rejects(repo.generatePayableDraft({ ...claimLoser, expectedRevision: 2 }), (error) => error.statusCode === 409);
   assert.equal((await pool.query("SELECT count(*)::int AS count FROM operation_logs WHERE target_id=$1 AND action='confirm_raw_material_supplier_statement'", [claimLoser.reviewId])).rows[0].count, 0);
 
   const independent = await prepareReconciliation("白候", "九月二次供货.xlsx", { documentNo: "DIFFERENT-DELIVERY", documentDate: "2026-09-01", batchNo: "SHARED-BATCH", amount: 1020 });
   await repo.confirmStatement(independent);
-  await repo.generatePayableDraft(independent);
-  const firstInstallment = { ...claimWinner, paidAmount: 200, paymentReferenceNo: "BANK-REPLAY-ONE", idempotencyKey: "supplier-payment-replay-one" };
+  await repo.generatePayableDraft({ ...independent, expectedRevision: 3 });
+  const firstInstallment = { ...claimWinner, expectedRevision: 4, paidAmount: 200, paymentReferenceNo: "BANK-REPLAY-ONE", idempotencyKey: "supplier-payment-replay-one" };
   const sameCommand = await Promise.all([0, 1].map(() => repo.confirmPayment({ ...firstInstallment, workspace: structuredClone(claimWinner.workspace) })));
   assert.equal(sameCommand[0].operationLogId, sameCommand[1].operationLogId);
   assert.equal(sameCommand[0].paymentRecord.supplierPaymentConfirmationId, sameCommand[1].paymentRecord.supplierPaymentConfirmationId);
@@ -133,10 +133,10 @@ try {
   const replayed = await coldRepo.confirmPayment({ ...firstInstallment, workspace: coldState });
   assert.equal(replayed.operationLogId, sameCommand[0].operationLogId, "retry after a reload returns the originally committed receipt");
   await assert.rejects(coldRepo.confirmPayment({ ...firstInstallment, workspace: coldState, paidAmount: 201 }), (error) => error.code === "IDEMPOTENCY_KEY_REUSED");
-  await assert.rejects(repo.confirmPayment({ ...independent, paidAmount: 200, paymentReferenceNo: " ｂａｎｋ-replay-one ", idempotencyKey: "supplier-payment-new-command" }),
+  await assert.rejects(repo.confirmPayment({ ...independent, expectedRevision: 4, paidAmount: 200, paymentReferenceNo: " ｂａｎｋ-replay-one ", idempotencyKey: "supplier-payment-new-command" }),
     (error) => error.code === "RAW_MATERIAL_SUPPLIER_PAYMENT_REFERENCE_USED");
   const voucherRace = await Promise.allSettled([claimWinner, independent].map((input, index) => repo.confirmPayment({
-    ...input,
+    ...input, expectedRevision: index === 0 ? 5 : 4,
     workspace: { rawMaterialSupplierStatementReviews: [(coldState.rawMaterialSupplierStatementReviews ?? []).find((review) => review.reviewId === input.reviewId)] },
     paidAmount: 200,
     paymentReferenceNo: "SAME-SECOND-BANK",
@@ -175,18 +175,18 @@ try {
   assert.equal((await coldRepo.setPeriod({ ...firstHalfRange, workspace: coldPeriods })).operationLogId, firstHalfCorrected.operationLogId);
   await assert.rejects(coldRepo.setPeriod({ ...firstHalfRange, workspace: coldPeriods, idempotencyKey: "supplier-stale-period" }),
     (error) => error.code === "RAW_MATERIAL_SUPPLIER_REVIEW_CONFLICT");
-  await repo.confirmReview({ ...firstHalf, decision: "一致" });
-  await repo.confirmStatement(firstHalf);
-  assert.equal((await repo.generatePayableDraft(firstHalf)).payableDraft.payableAmount, 97.99);
+  await repo.confirmReview({ ...firstHalf, expectedRevision: 2, decision: "一致" });
+  await repo.confirmStatement({ ...firstHalf, expectedRevision: 3 });
+  assert.equal((await repo.generatePayableDraft({ ...firstHalf, expectedRevision: 4 })).payableDraft.payableAmount, 97.99);
   await assert.rejects(repo.setPeriod({ ...firstHalfRange, idempotencyKey: "supplier-closed-period" }),
     (error) => error.code === "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_FINALIZED");
 
   const secondHalf = await preparePeriodDraft("2026-09-16", "SECOND-HALF-RECEIPT", "2026-09下半月.xlsx");
   const secondHalfCorrected = await repo.setPeriod({ ...secondHalf, periodStart: "2026-09-16", periodEnd: "2026-09-30" });
   assert.deepEqual(secondHalfCorrected.review.addedSupplierReturnIds, ["RETURN-DAY-16"]);
-  await repo.confirmReview({ ...secondHalf, decision: "一致" });
-  await repo.confirmStatement(secondHalf);
-  assert.equal((await repo.generatePayableDraft(secondHalf)).payableDraft.payableAmount, 94.96);
+  await repo.confirmReview({ ...secondHalf, expectedRevision: 2, decision: "一致" });
+  await repo.confirmStatement({ ...secondHalf, expectedRevision: 3 });
+  assert.equal((await repo.generatePayableDraft({ ...secondHalf, expectedRevision: 4 })).payableDraft.payableAmount, 94.96);
 
   // A return footer and its matching ERP credit must survive a cold reload
   // and a repeated period save without becoming separate deductions.
@@ -214,9 +214,9 @@ try {
   assert.deepEqual(reloaded.linkedSupplierReturnIds, ["REPEAT-CREDIT"]);
   assert.deepEqual(reloaded.addedSupplierReturnIds, []);
   assert.equal(reloaded.adjustments[0].totalWeightKg, 10);
-  await coldRepo.confirmReview({ ...repeatInput, decision: "一致" });
-  await coldRepo.confirmStatement(repeatInput);
-  assert.equal((await coldRepo.generatePayableDraft(repeatInput)).payableDraft.payableAmount, 900);
+  await coldRepo.confirmReview({ ...repeatInput, expectedRevision: 2, decision: "一致" });
+  await coldRepo.confirmStatement({ ...repeatInput, expectedRevision: 3 });
+  assert.equal((await coldRepo.generatePayableDraft({ ...repeatInput, expectedRevision: 4 })).payableDraft.payableAmount, 900);
 
 
   await pool.query("INSERT INTO inventory_items(id,inventory_key,size,standard_color_id,handle_type,style,zone,inventory_state,on_hand_qty,reserved_qty,trust_level) VALUES('INV-EXPIRY','INV-EXPIRY','30*38*10','SC-WHITE','普通提','空白袋','EXPIRE','仓库已清点',100,3,'已清点')");

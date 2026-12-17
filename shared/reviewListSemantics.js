@@ -1,3 +1,5 @@
+import { supplierPayableHold } from "./supplierSettlementMoney.js";
+
 // Read-only workbench groupings, shared with server filtering before pagination.
 export const ORDER_STATUS_GROUPS = Object.freeze({ "待处理": "待|缺货|差异", "生产中": "制袋中|丝印中|生产中", "待出库": "待出库|已备货" });
 export function matchesOrderStatusGroup(status, group) {
@@ -27,11 +29,13 @@ export const SUPPLIER_SETTLEMENT_STAGES = Object.freeze(["待对账确认", "待
 export function supplierSettlementState(record = {}) {
   const statementConfirmed = Boolean(record.statementConfirmationId) || record.reviewStatus === "statement_confirmed";
   const payableReady = Boolean(record.supplierPayableId || record.supplierPayableDraft);
-  const paymentRegistered = Boolean(record.supplierPaymentRecord);
+  const paymentRegistered = Boolean(record.supplierPaymentRecord || record.supplierPaymentRecords?.length);
   // A partial installment has a confirmation id but is not settled yet.
   const paymentConfirmed = record.paymentStatus === "已确认付款" || (Boolean(record.supplierPaymentConfirmationId) && !record.paymentStatus);
   const completedCount = paymentConfirmed ? 4 : paymentRegistered ? 3 : payableReady ? 2 : statementConfirmed ? 1 : 0;
-  return { completedCount, label: SUPPLIER_SETTLEMENT_STAGES[completedCount] };
+  const hold = !paymentConfirmed && supplierPayableHold(record);
+  if (hold) return { completedCount, label: hold, paymentOnHold: true };
+  return { completedCount, label: record.paymentStatus === "部分付款" ? "部分付款" : SUPPLIER_SETTLEMENT_STAGES[completedCount] };
 }
 export function classifyFinishedInventory(stock) {
   if (stock.category && stock.goodsType) return stock;

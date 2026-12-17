@@ -63,6 +63,7 @@ import { completedBusinessWorkspaceIds } from "./workspaceCoverage.js";
 import { optionalFinancialAmount } from "../../../../src/services/officeStatementSelectors.js";
 import { getOrderProgress } from "./orderProgress.js";
 import { SupplierSettlementActionPanel, SupplierStatementUpload } from "./SupplierSettlementActions.jsx";
+import { supplierSettlementState } from "../../../../shared/reviewListSemantics.js";
 import { supplierPaymentTotals } from "./supplier-settlement-model.js";
 
 const OrderPrintGroupCorrectionDialog = lazy(() => import("./OrderPrintGroupCorrectionDialog.jsx").then(module => ({default:module.OrderPrintGroupCorrectionDialog})));
@@ -779,18 +780,6 @@ function supplierSettlementPeriod(record = {}) {
   return match ? `文件标记 ${match[1]}年${String(match[2]).padStart(2, "0")}月` : "账期待确认";
 }
 
-function supplierSettlementState(record = {}) {
-  const statementConfirmed = Boolean(record.statementConfirmationId) || record.reviewStatus === "statement_confirmed";
-  const payableReady = Boolean(record.supplierPayableId || record.supplierPayableDraft);
-  const paymentRegistered = Boolean(record.supplierPaymentRecord);
-  // A partial installment has a confirmation id but is not settled yet.
-  const paymentConfirmed = record.paymentStatus === "已确认付款" || (Boolean(record.supplierPaymentConfirmationId) && !record.paymentStatus);
-  const partiallyPaid = record.paymentStatus === "部分付款";
-  const completedCount = paymentConfirmed ? 4 : paymentRegistered ? 3 : payableReady ? 2 : statementConfirmed ? 1 : 0;
-  const label = paymentConfirmed ? "已付款" : partiallyPaid ? "部分付款" : paymentRegistered ? "付款待确认" : payableReady ? "待付款登记" : statementConfirmed ? "待生成应付" : "待对账确认";
-  return { completedCount, label };
-}
-
 function SettlementFlow({ completedCount }) {
   return <ol aria-label="供应商结算进度" className="supplier-settlement-flow">{supplierSettlementSteps.map((label, index) => {
     const done = completedCount > index;
@@ -841,8 +830,10 @@ function SupplierSettlementWorkspace({ formal }) {
     <aside className="business-detail-panel supplier-settlement-detail">
       <header><span>{selected?.id || "当前选中 · 供应商月结"}</span><h2>{selected?.supplierName || "暂无月结复核"}</h2>{selected ? <StateText>{selected.settlementState.label}</StateText> : null}</header>
       <div className="business-detail-scroll">{selected ? <>
-        <section className="business-detail-section"><h3>结算进度</h3><SettlementFlow completedCount={selected.settlementState.completedCount} /></section>
-        <section className="business-detail-section"><h3>对账事实</h3><dl className="business-facts"><div><dt>对账期间</dt><dd>{selected.period}</dd></div><div><dt>对账文件</dt><dd>{selected.fileName || "待确认"}</dd></div><div><dt>匹配结果</dt><dd>{selected.summaryText || `匹配 ${selected.summary?.matchedRowCount || 0}，差异 ${(selected.summary?.unmatchedRowCount || 0) + (selected.summary?.candidateRowCount || 0)}`}</dd></div><div><dt>当前状态</dt><dd>{selected.status || selected.reviewStatus || "待复核"}</dd></div></dl></section>
+        <section className="business-detail-section"><h3>结算进度</h3>{selected.settlementState.paymentOnHold
+          ? <p>{selected.settlementState.label}</p>
+          : <SettlementFlow completedCount={selected.settlementState.completedCount} />}</section>
+        <section className="business-detail-section"><h3>对账事实</h3><dl className="business-facts"><div><dt>对账期间</dt><dd>{selected.period}</dd></div><div><dt>对账文件</dt><dd>{selected.fileName || "待确认"}</dd></div><div><dt>匹配结果</dt><dd>{selected.summaryText || `匹配 ${selected.summary?.matchedRowCount || 0}，差异 ${(selected.summary?.unmatchedRowCount || 0) + (selected.summary?.candidateRowCount || 0)}`}</dd></div><div><dt>当前状态</dt><dd>{selected.settlementState.paymentOnHold ? selected.settlementState.label : selected.status || selected.reviewStatus || "待复核"}</dd></div></dl></section>
         <section className="business-detail-section"><h3>应付与付款</h3><dl className="business-facts"><div><dt>应付草稿</dt><dd>{selected.supplierPayableId || "尚未生成"}</dd></div><div><dt>应付金额</dt><dd>{moneyText(selected.payableAmount)}</dd></div><div><dt>已付合计</dt><dd>{moneyText(selected.paidAmount)}</dd></div><div><dt>付款凭证</dt><dd>{selected.supplierPaymentRecord?.paymentReferenceNo || selected.supplierPaymentRecord?.paymentVoucherNo || "尚未登记"}</dd></div></dl><div className="business-boundary"><InfoCircleOutlined /><div><strong>{selected.demoReadOnly ? "本地评审只读样例" : "一张月结单对应一个结算对象"}</strong><p>{selected.demoReadOnly ? "用于核对完整结算链路的显示效果；不会执行对账、应付或付款写入。" : "对账确认、生成应付、付款登记和付款确认是四个独立阶段；本页只展示服务器已有证据，不代替财务操作。"}</p></div></div></section>
         {formal.actions.confirmSupplierPayment ? <SupplierSettlementActionPanel key={`${formal.operatorId}:${selected.id}`} formal={formal} onNotice={setNotice} record={selected} /> : null}
         {notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}
