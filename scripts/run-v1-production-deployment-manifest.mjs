@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { frontendForReleaseTarget, readMeta } from "./release-line-lib.mjs";
 
 const defaultOutputDir = ".erp-local-storage/v1-production-deployment-manifest";
 
@@ -107,6 +108,7 @@ export function buildProductionDeploymentManifestReport(options = {}) {
   const rootDir = resolve(options.rootDir ?? process.cwd());
   const read = (relativePath) => readText(rootDir, relativePath);
   const packageJson = readJson(rootDir, "package.json");
+  const frontend = frontendForReleaseTarget("tencent-production");
   const gitState = options.gitState ?? { repository: false, remoteCount: 0, clean: false, commit: "" };
   const requireRemote = options.requireRemote !== false;
   const requireClean = options.requireClean !== false;
@@ -132,7 +134,7 @@ export function buildProductionDeploymentManifestReport(options = {}) {
     check("node", "Node 24 运行基线", nodeMajor === 24 && packageJson.engines?.node === ">=24 <25"),
     check("lockfile", "锁文件可重复安装", existsSync(join(rootDir, "package-lock.json"))),
     check("nvmrc", "Node 版本文件", read(".nvmrc").trim() === "24"),
-    check("build", "前端构建产物", existsSync(join(rootDir, "dist", "index.html"))),
+    check("build", "正式前端构建产物", Boolean(frontend && readMeta(read(join(frontend.directory, "index.html")), "erp-app-id") === frontend.appId)),
     check(
       "service",
       "systemd API 服务",

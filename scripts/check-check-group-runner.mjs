@@ -14,8 +14,8 @@ const batchBScripts = resolveCheckGroup("batch-b");
 
 assert.deepEqual(listCheckGroups(), ["pretest", "test", "core", "batch-a", "batch-b"]);
 assert.equal(pretestScripts.length, 6);
-assert.equal(coreScripts.length, 137);
-assert.equal(testScripts.length, 169);
+assert.equal(coreScripts.length, 138);
+assert.equal(testScripts.length, 170);
 assert.equal(batchAScripts.length, 7);
 assert.equal(batchBScripts.length, 19);
 assert.equal(pretestScripts[0], "order-parser:check");
@@ -23,6 +23,10 @@ assert.equal(pretestScripts.at(-1), "inventory-intent-api:check");
 assert.equal(coreScripts[0], "check-group-runner:check");
 assert.equal(coreScripts.at(-1), "v1-production-release-gate:check");
 assert.equal(testScripts[0], "lint");
+for (const group of [testScripts, coreScripts]) {
+  assert.ok(group.includes("build") && group.includes("build:formal"));
+  assert.ok(group.indexOf("build:formal") < group.indexOf("v1-production-deployment-manifest:check"));
+}
 assert.equal(testScripts.at(-1), "v1-production-release-gate:check");
 assert.equal(batchAScripts[0], "runtime-config:check");
 assert.equal(batchAScripts.at(-1), "v1-persistence-profile:check");
@@ -55,7 +59,7 @@ const dryRun = spawnSync(process.execPath, [runnerPath, "test", "--dry-run", "--
 assert.equal(dryRun.status, 0, dryRun.stderr);
 const dryRunSummary = JSON.parse(dryRun.stdout);
 assert.equal(dryRunSummary.ok, true);
-assert.equal(dryRunSummary.count, 169);
+assert.equal(dryRunSummary.count, 170);
 assert.deepEqual(dryRunSummary.scripts, testScripts);
 
 const unknown = spawnSync(process.execPath, [runnerPath, "missing-group"], { encoding: "utf8" });

@@ -69,8 +69,6 @@ jobs:
               npm audit --audit-level=high --prefix "$project"
             fi
           done
-      - run: npm run build:formal
-      - run: npm run build:staging:full
       - run: node --test docs/prototypes/raw-material-roll-inventory-review/tests/*.test.mjs
       - run: npm run db:postgres-live:check
       - run: npm run p1-postgres:check

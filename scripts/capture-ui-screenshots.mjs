@@ -5,6 +5,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, devices } from "playwright";
+import { navViewMap } from "../docs/prototypes/raw-material-roll-inventory-review/src/navigation.js";
 import { execFileSync } from "node:child_process";
 import { strict as assert } from "node:assert";
 
@@ -75,7 +76,11 @@ async function capture({ width, height, viewport, name }, hash, label, fullPage)
     // 应用会在后台轮询，不等 networkidle；等加载提示消失再截。
     await page.getByText("正在读取", { exact: false }).first().waitFor({ state: "hidden", timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(500);
-    await page.locator(viewport === "mobile" ? ".raw-material-mobile-capture-card" : ".pc-business-tree")
+    // Under 760px the desktop sidebar is a closed drawer. Check the actual
+    // business page, not the visibility of its menu.
+    const readySelector = viewport === "mobile" ? ".raw-material-mobile-capture-card"
+      : `.app-shell[data-active-view="${navViewMap[hash]}"]`;
+    await page.locator(readySelector)
       .first().waitFor({ state: "visible", timeout: 10_000 });
     const identity = await page.locator("html").evaluate(el => ({ ...el.dataset }));
     assert.equal(identity.erpAppId, "bagwin-complete-review-4174");
