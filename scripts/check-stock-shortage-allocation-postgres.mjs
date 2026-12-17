@@ -8,6 +8,7 @@ import { startLivePostgres, stopLivePostgres } from "./postgres-live/runtime.mjs
 import { mapApiOrderLineToLocal } from "../src/services/officeOrderPoolApiClient.js";
 import { mapApiFulfillmentToLocal } from "../src/services/officeFulfillmentSelectors.js";
 import { buildStockPickingSlip, selectConfirmedStockLines } from "../src/domain/stockPickingSlip.js";
+import { checkFinishedGoodsTrust } from "./helpers/checkFinishedGoodsTrust.mjs";
 
 const runtime = await startLivePostgres();
 let pool;
@@ -204,6 +205,8 @@ try {
   const ledger = await query(`SELECT qty_before,qty_after FROM inventory_ledger_entries WHERE inventory_item_id='BIN-G'
     ORDER BY occurred_at`);
   assert.deepEqual(ledger.map(row => [row.qty_before,row.qty_after]), [[0,120],[120,180]]);
+
+  await checkFinishedGoodsTrust({ pool, query, api, insertStock, quoteOrder, confirmBody, confirm });
 
   console.log("Formal signed API and isolated PostgreSQL: partial shortage 600/400, both picking-slip paths and ordinary pickup, independent packing, original price conservation, multi-bin reserves, ship-available cancellation, split-group competition, and concurrent rollback passed.");
 } finally {

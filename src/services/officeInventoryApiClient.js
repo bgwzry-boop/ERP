@@ -1,4 +1,5 @@
 import { normalizeInventoryHoldTimestamp } from "../../shared/inventoryHoldTime.js";
+import { isUnverifiedStock } from "../../shared/finishedGoodsAvailability.js";
 import { isOfficeApiServerRequired } from "./officeAuthService.js";
 import {
   buildOfficeServerRequiredWriteError as buildServerRequiredWriteError,
@@ -699,13 +700,8 @@ export function mapApiInventoryItemToLocal(item) {
   if (!id) return null;
   const quantities = item.quantities ?? {};
   const trustLevel = cleanText(item.trustLevel ?? item.trust_level);
-  const state = mapInventoryItemState(item.state, item.sourceSummary ?? item.source_summary);
-  const estimated =
-    item.estimated === true ||
-    trustLevel === "estimated" ||
-    trustLevel === "pending_review" ||
-    state.includes("估算") ||
-    state.includes("待复核");
+  const state = mapInventoryItemState(item.state ?? item.inventoryState ?? item.inventory_state, item.sourceSummary ?? item.source_summary);
+  const estimated = isUnverifiedStock({ ...item, state, trustLevel });
   return {
     id,
     category: cleanText(item.category),
@@ -719,10 +715,10 @@ export function mapApiInventoryItemToLocal(item) {
     style: cleanText(item.style),
     zone: cleanText(item.zone),
     state,
-    inStock: toNumber(item.inStock ?? item.onHand ?? item.on_hand ?? quantities.onHand ?? quantities.on_hand, 0),
+    inStock: toNumber(item.inStock ?? item.onHandQty ?? item.on_hand_qty ?? item.onHand ?? item.on_hand ?? quantities.onHand ?? quantities.on_hand, 0),
     reserved: toNumber(item.reserved ?? item.reservedQty ?? item.reserved_qty ?? quantities.reserved ?? quantities.reservedQty ?? quantities.reserved_qty, 0),
-    locked: toNumber(item.locked ?? item.waitingPickupLocked ?? item.waiting_pickup_locked ?? quantities.waitingPickupLocked ?? quantities.waiting_pickup_locked, 0),
-    pending: toNumber(item.pending ?? item.pendingHandling ?? item.pending_handling ?? quantities.pendingHandling ?? quantities.pending_handling, 0),
+    locked: toNumber(item.locked ?? item.waitingPickupLockedQty ?? item.waiting_pickup_locked_qty ?? item.waitingPickupLocked ?? item.waiting_pickup_locked ?? quantities.waitingPickupLocked ?? quantities.waiting_pickup_locked, 0),
+    pending: toNumber(item.pending ?? item.pendingHandlingQty ?? item.pending_handling_qty ?? item.pendingHandling ?? item.pending_handling ?? quantities.pendingHandling ?? quantities.pending_handling, 0),
     estimated,
     trustLevel,
     sourceSummary: cleanText(item.sourceSummary ?? item.source_summary),

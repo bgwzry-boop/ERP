@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from "react";
+import {isEligibleFinishedGoods} from "../../../../shared/finishedGoodsAvailability.js";
 import {listOfficeInventoryIntents,listOfficeTemporaryInventoryHolds,createOfficeTemporaryInventoryHold,extendOfficeTemporaryInventoryHold,releaseOfficeTemporaryInventoryHold} from "../../../../src/services/officeInventoryApiClient.js";
 import {recognizeOfficeDraft} from "../../../../src/services/officeOrderApiClient.js";
 import {createOfficeIdempotencyKey} from "../../../../src/services/officeApiClientCore.js";
@@ -15,7 +16,8 @@ function HoldsForm({item,formal,onNavigate}) {
   const [rows,setRows]=useState([]),[intents,setIntents]=useState([]),[loading,setLoading]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [selected,setSelected]=useState(null),[expiry,setExpiry]=useState(""),[reason,setReason]=useState(""),[review,setReview]=useState(null),[uncertain,setUncertain]=useState(false);
   const live=useRef(false),pending=useRef(false),attempt=useRef(null),version=useRef(0),uncertainRef=useRef(false);
-  const createAllowed=hasFinancePermission(authState,"inventory.reservation.create"),releaseAllowed=hasFinancePermission(authState,"inventory.reservation.release"),convertAllowed=hasFinancePermission(authState,"order.draft.recognize");
+  const eligible=isEligibleFinishedGoods(item);
+  const createAllowed=hasFinancePermission(authState,"inventory.reservation.create"),releaseAllowed=hasFinancePermission(authState,"inventory.reservation.release"),convertAllowed=eligible&&hasFinancePermission(authState,"order.draft.recognize");
   async function refresh(){
     const generation=++version.current;setLoading(true);setError("");
     const [a,b]=await Promise.all([listOfficeTemporaryInventoryHolds({authState,filters:{inventoryItemId:item.id}},opts),listOfficeInventoryIntents({authState,filters:{intentType:"temporary_hold"}},opts)]);
@@ -31,6 +33,7 @@ function HoldsForm({item,formal,onNavigate}) {
   function prepare(event){
     event.preventDefault();if(!selected||pending.current)return;
     const {kind,hold,intent,candidate,candidateIndex}=selected;
+    if(!eligible&&["create","convert"].includes(kind)){setError("该库位库存尚不可用，请先核实。");return;}
     if(kind!=="convert"&&!reason.trim()){setError("请填写实际原因。");return;}
     const expiresAt=toShanghaiExpiryIso(expiry);
     if(["create","extend"].includes(kind)&&(!expiresAt||Date.parse(expiresAt)<=Date.now()||(kind==="extend"&&Date.parse(expiresAt)<=Date.parse(hold.expiresAt)))){setError("请选择有效的工厂时间；续期须晚于原到期时间。");return;}
@@ -78,7 +81,8 @@ function HoldsForm({item,formal,onNavigate}) {
   return <section className="inventory-holds-workbench" aria-label="留货与转单">
     <header className="finished-inventory-section-heading"><h3>留货与转单</h3><button className="secondary-button" type="button" onClick={()=>void refresh()} disabled={loading||busy||Boolean(review)}>刷新留货</button></header>
     {loading?<p role="status">正在读取留货申请与占用…</p>:null}
-    {intents.length?<><h4>待处理留货申请</h4>{intents.map(row=><div className="hold-record" key={`${row.intent.id}:${row.candidateIndex}`}><strong>{row.intent.customerName||row.intent.customerId} · {row.candidate.qty} 个</strong><p>{row.intent.sourceText}</p><button className="secondary-button" disabled={!createAllowed||busy||Boolean(review)} onClick={()=>choose("create",row)}>核对并留货</button></div>)}</>:null}
+    {!eligible?<p role="status">该库位库存尚不可用，核实后再留货或转单。</p>:null}
+    {intents.length?<><h4>待处理留货申请</h4>{intents.map(row=><div className="hold-record" key={`${row.intent.id}:${row.candidateIndex}`}><strong>{row.intent.customerName||row.intent.customerId} · {row.candidate.qty} 个</strong><p>{row.intent.sourceText}</p><button className="secondary-button" disabled={!eligible||!createAllowed||busy||Boolean(review)} onClick={()=>choose("create",row)}>核对并留货</button></div>)}</>:null}
     <h4>本库存的留货记录</h4>
     {rows.length?rows.map(hold=><div className="hold-record" key={hold.reservationId??hold.id}><strong>{hold.customerName||hold.customerId} · {hold.reservedQty} 个 · {hold.status}</strong><p>到期：{formatInventoryLedgerTime(hold.expiresAt)}</p>{hold.status==="生效"?<div className="hold-record-actions"><button disabled={!createAllowed||busy||Boolean(review)} onClick={()=>choose("extend",{hold})}>续期</button><button disabled={!releaseAllowed||busy||Boolean(review)} onClick={()=>choose("release",{hold})}>释放</button><button disabled={!convertAllowed||busy||Boolean(review)} onClick={()=>choose("convert",{hold,candidate:resolveTemporaryHoldCandidate(hold)})}>转订单草稿</button></div>:null}</div>):!loading?<p>本库存暂无留货。客户询价不占库存；明确留货申请经办公室核对后才建立占用。</p>:null}
     {selected?<form className="hold-edit-form" onSubmit={prepare}><h4>{labels[selected.kind]}</h4>{["create","extend"].includes(selected.kind)?<label>到期时间（中国工厂时间）<input aria-label="留货到期时间" type="datetime-local" value={expiry} required onChange={e=>setExpiry(e.target.value)} disabled={Boolean(review)||busy}/></label>:null}{selected.kind!=="convert"?<label>实际原因<textarea aria-label="留货操作原因" maxLength={500} value={reason} required onChange={e=>setReason(e.target.value)} disabled={Boolean(review)||busy}/></label>:<p>只建立关联草稿；仍须在订单录入核对价格、保存并确认正式订单。</p>}<div className="hold-record-actions"><button type="button" disabled={Boolean(review)||busy} onClick={()=>setSelected(null)}>取消</button><button className="primary" type="submit" disabled={Boolean(review)||busy}>核对{labels[selected.kind]}</button></div></form>:null}

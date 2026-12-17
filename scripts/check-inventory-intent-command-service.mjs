@@ -11,6 +11,19 @@ import {
 const clock = { value: new Date("2026-07-12T02:00:00.000Z") };
 const service = createInventoryIntentCommandService({ now: () => new Date(clock.value) });
 
+for (const evidence of [{ trustLevel: "估算" }, { trustLevel: "待复核" }, { trustLevel: "estimated" },
+  { trustLevel: "pending_review" }, { state: "估算/待复核" }, { estimated: true }, { state: "报废" }]) {
+  const workspace = buildWorkspace();
+  Object.assign(workspace.inventories[0], evidence);
+  const before = JSON.stringify(workspace);
+  const blocked = await service.createTemporaryHold({ workspace, intentId: "INT-HOLD", operatorId: "U-OFFICE-A",
+    body: { expectedRevision: 1, inventoryItemId: "INV-001", qty: 10, idempotencyKey: "unverified-hold" } });
+  assert.equal(blocked.code, "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED");
+  assert.throws(() => workspace.inventoryIntentTransactionRepository.createTemporaryHold({ ...buildSqlInput(), workspace }),
+    error => error.code === "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED");
+  assert.equal(JSON.stringify(workspace), before);
+}
+
 const workspace = buildWorkspace();
 const inquiry = await service.createTemporaryHold({
   workspace,

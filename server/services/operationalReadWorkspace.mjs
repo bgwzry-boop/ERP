@@ -22,6 +22,7 @@ export async function operationalReadWorkspace(workspace, pathname, method = 'GE
   const fulfillmentWrite = method === 'POST' && (isFulfillmentPath || isDriverTaskPath)
     && /\/(?:print|stock-preparation|quantity-variance-resolution|note-correction|paper-handoff|warehouse-execution|cancel|complete|pickup-confirm|dispatch|exception|delivery-exception-resolution|delivery-evidence-review|load-confirm)$/.test(pathname);
   const noteVoid = method === 'POST' && /^\/api\/print-records\/[^/]+\/void$/.test(pathname);
+  const holdWrite = method === 'POST' && /^\/api\/inventory\/(?:intents\/[^/]+\/hold|holds\/(?:expire-due|[^/]+\/(?:extend|release)))$/.test(pathname);
   const noteRead = method === 'GET' && pathname === '/api/print-jobs/note.pdf';
   const noteWrite = method === 'POST' && (pathname === '/api/print-jobs/status-poll'
     || /^\/api\/print-jobs\/[^/]+\/(?:browser-printed|dispatch|driver-status|poll-status|status|retry)$/.test(pathname));
@@ -31,6 +32,7 @@ export async function operationalReadWorkspace(workspace, pathname, method = 'GE
   const operationalRead = method === 'GET' && (pathname === '/api/todos'
     || pathname === '/api/operation-logs'
     || pathname === '/api/inventory/items'
+    || pathname === '/api/inventory/intents' || pathname === '/api/inventory/holds'
     || /^\/api\/inventory\/items\/[^/]+$/.test(pathname)
     || isDriverTaskPath
     || pathname === '/api/fulfillments'
@@ -38,7 +40,7 @@ export async function operationalReadWorkspace(workspace, pathname, method = 'GE
     || pathname === '/api/statements/customers'
     || /^\/api\/statements\/[^/]+$/.test(pathname));
   const repository = workspace.coreWorkspaceReadRepository;
-  if (!(operationalRead || statementWrite || fulfillmentWrite || noteRead || noteWrite || noteVoid) || repository?.kind !== 'postgres') return workspace;
+  if (!(operationalRead || holdWrite || statementWrite || fulfillmentWrite || noteRead || noteWrite || noteVoid) || repository?.kind !== 'postgres') return workspace;
   const decisionRepository = workspace.businessDecisionEvidenceRepository;
   const printJobRepository = workspace.printJobRepository;
   const dispatchRepository = workspace.driverDeliveryDispatchRepository;

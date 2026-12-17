@@ -18,6 +18,10 @@ export function planDraftStockAllocations(lines, inventory = [], holdsById = new
       || !Number.isSafeInteger(row.qty) || row.qty <= 0) continue;
     const hold = holdsById.get(row.sourceHoldId);
     if (hold) {
+      if (!remaining.has(hold.inventoryItemId)) {
+        plans.set(row.id, { inventory: "需复核", stockQty: 0, shortageQty: row.qty, allocations: [] });
+        continue;
+      }
       plans.set(row.id, { inventory: "可用", stockQty: row.qty, shortageQty: 0, allocations: [{ inventoryItemId: hold.inventoryItemId, qty: row.qty }] });
       continue;
     }

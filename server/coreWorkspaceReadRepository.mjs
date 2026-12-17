@@ -1,4 +1,5 @@
 import { resolveStoreMode } from "./storeMode.mjs";
+import { usableFinishedGoodsQty } from "../shared/finishedGoodsAvailability.js";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 
 export const coreWorkspaceCollectionKeys = Object.freeze([
@@ -654,7 +655,7 @@ function toInventory(row, colorRow) {
     waitingPickupLockedQty: locked,
     pending,
     pendingHandlingQty: pending,
-    available: Math.max(0, inStock - reserved - locked - pending),
+    available: usableFinishedGoodsQty({ inStock, reserved, locked, pending, state: row.inventory_state, trustLevel: row.trust_level }),
     trustLevel: clean(row.trust_level),
     revision: integer(row.revision, 1),
     createdAt: timestamp(row.created_at),

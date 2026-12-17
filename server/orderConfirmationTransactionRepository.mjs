@@ -1,5 +1,7 @@
 import { assertLocalOfficePricingQuote, buildOfficePricingConfirmationCtes } from "./orderPricingConfirmation.mjs";
 import { normalizeInventoryHoldTimestamp } from "../shared/inventoryHoldTime.js";
+import { eligibleFinishedGoodsSql } from "./finishedGoodsAvailabilitySql.mjs";
+import { availableFinishedGoodsQty, isEligibleFinishedGoods } from "../shared/finishedGoodsAvailability.js";
 import { isDeepStrictEqual } from "node:util";
 import { buildMiniappConfirmationSourceGuard, validateMiniappConfirmationSource } from "./miniapp/miniappConfirmationSource.mjs";
 import { resolveStoreMode } from "./storeMode.mjs";
@@ -374,6 +376,7 @@ locked_temporary_holds AS MATERIALIZED (
 ),
 locked_inventory_items AS MATERIALIZED (
   SELECT item.id, item.on_hand_qty, item.reserved_qty, item.revision,
+    ${eligibleFinishedGoodsSql("item")} AS eligible,
     COALESCE(item.waiting_pickup_locked_qty, 0) AS waiting_pickup_locked_qty,
     COALESCE(item.pending_handling_qty, 0) AS pending_handling_qty,
     delta.reserved_qty AS requested_qty, delta.expected_revision
@@ -390,6 +393,7 @@ inventory_write_guard AS MATERIALIZED (
         FROM locked_inventory_items
         -- 与库存意向/页面可用量同一口径：待提货锁定和待处理量都不是可用库存。
         WHERE on_hand_qty - reserved_qty - waiting_pickup_locked_qty - pending_handling_qty < requested_qty
+          OR NOT eligible
           OR (expected_revision IS NOT NULL AND revision <> expected_revision)
       ),
     'ERP_INVENTORY_CONCURRENCY_CONFLICT'
@@ -982,14 +986,14 @@ function applyWorkspaceInventoryReservations(workspace, inventoryReservations) {
 }
 
 function validateLocalInventoryAllocations(workspace, reservations) {
-  const itemIds = new Set(reservations.filter(row => row.expectedInventoryRevision !== undefined).map(row => row.inventoryItemId));
+  const itemIds = new Set(reservations.map(row => row.inventoryItemId));
   for (const id of itemIds) {
     const item = (workspace.inventories ?? []).find(row => (row.id ?? row.inventoryItemId) === id);
     const selected = reservations.filter(row => row.inventoryItemId === id);
     const needed = selected.reduce((sum, row) => sum + row.inventoryDeltaQty, 0);
-    const available = Number(item?.inStock ?? item?.onHandQty ?? 0) - Number(item?.reserved ?? item?.reservedQty ?? 0)
-      - Number(item?.locked ?? item?.waitingPickupLockedQty ?? 0) - Number(item?.pending ?? item?.pendingHandlingQty ?? 0);
-    if (!item || needed > available || selected.some(row => row.expectedInventoryRevision !== undefined && row.expectedInventoryRevision !== item.revision)) {
+    const available = item && availableFinishedGoodsQty(item);
+    if (!item || !isEligibleFinishedGoods(item) || !Number.isSafeInteger(available) || needed > available
+      || selected.some(row => row.expectedInventoryRevision !== undefined && row.expectedInventoryRevision !== item.revision)) {
       throw Object.assign(new Error("库存已变化，请刷新库存后再确认。"), { statusCode: 409, code: "ERP_INVENTORY_CONCURRENCY_CONFLICT" });
     }
   }
@@ -1562,7 +1566,7 @@ SET
   revision = item.revision + 1,
   updated_at = now()
 FROM inventory_deltas AS delta, inventory_write_guard AS guard
-WHERE item.id = delta.inventory_item_id AND guard.inventory_ok AND guard.hold_ok
+WHERE item.id = delta.inventory_item_id AND delta.reserved_qty <> 0 AND guard.inventory_ok AND guard.hold_ok
 RETURNING json_build_object(
   'inventoryItemId', item.id,
   'reservedQty', item.reserved_qty,
@@ -1577,12 +1581,12 @@ function buildInventoryReservationDeltasSql(records, parameters) {
   const values = records
     .map((record) => `(${parameters.text(record.inventoryItemId)}, ${parameters.integer(record.inventoryDeltaQty)}, ${parameters.nullableInteger(record.expectedInventoryRevision)})`)
     .join(",\n");
+  // 临时留货转订单不增加占用，但仍须锁定并复核原库位。零增量仅排除在 UPDATE 之外。
   return `SELECT inventory_item_id, SUM(reserved_qty)::integer AS reserved_qty, MAX(expected_revision) AS expected_revision
 FROM (VALUES
 ${values}
 ) AS raw(inventory_item_id, reserved_qty, expected_revision)
-GROUP BY inventory_item_id
-HAVING SUM(reserved_qty) <> 0`;
+GROUP BY inventory_item_id`;
 }
 
 function buildTemporaryHoldConversionsSql(records, parameters) {

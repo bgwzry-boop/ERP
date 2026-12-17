@@ -1,4 +1,5 @@
 import { normalizeInventoryHoldTimestamp } from "../../shared/inventoryHoldTime.js";
+import { isEligibleFinishedGoods } from "../../shared/finishedGoodsAvailability.js";
 import { createHash } from "node:crypto";
 
 export function createInventoryIntentCommandService(options = {}) {
@@ -70,6 +71,9 @@ export function createInventoryIntentCommandService(options = {}) {
     const timestamp = new Date(now()).toISOString();
     const reservationId = buildStableId("HOLD", intent.id);
     const inventoryItem = inventoryResult.inventoryItem;
+    if (!isEligibleFinishedGoods(inventoryItem)) {
+      return businessError(409, "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED", "该库位库存尚不可用，请先核对库存或选择已清点的库位再留货。");
+    }
     const reservedBefore = number(inventoryItem.reserved ?? inventoryItem.reservedQty);
     const reservation = {
       reservationId,

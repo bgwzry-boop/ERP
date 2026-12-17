@@ -1,4 +1,5 @@
 import { normalizeInventoryHoldTimestamp } from "../../shared/inventoryHoldTime.js";
+import { isEligibleFinishedGoods } from "../../shared/finishedGoodsAvailability.js";
 import { createHash } from "node:crypto";
 import { loadMiniappDraftLockedPricing, applyMiniappDraftLockedPricing } from "../miniapp/miniappDraftLockedPricing.mjs";
 import { buildInventoryIntentsFromRecognition } from "../inventoryIntentDomain.mjs";
@@ -19,7 +20,9 @@ import { planDraftStockAllocations, stockAllocationCheck, materializeStockAlloca
 async function readRecognitionCustomerWorkspace(workspace) {
   if (!workspace.coreWorkspaceReadRepository?.loadState) return workspace;
   const state = await workspace.coreWorkspaceReadRepository.loadState();
-  return Array.isArray(state?.customers) ? { ...workspace, customers: state.customers } : workspace;
+  return { ...workspace, customers: state?.customers ?? workspace.customers,
+    inventories: state?.inventories ?? workspace.inventories,
+    inventoryReservations: state?.inventoryReservations ?? workspace.inventoryReservations };
 }
 
 export function createOrderDraftCommandService(dependencies = {}) {
@@ -98,7 +101,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
       Array.isArray(body.sourceMessages) && body.sourceMessages.length ? body.sourceMessages : sourceText,
       {
         customers: customerWorkspace.customers,
-        inventories: workspace.inventories,
+        inventories: customerWorkspace.inventories,
         standardColors: workspace.standardColors,
         colorAliases: workspace.colorAliases,
         customerId: body.customerId,
@@ -128,7 +131,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
         return businessError(422, "TEMPORARY_HOLD_SOURCE_REQUIRED", "留货转单必须提供完整来源，并且只对应一条商品明细。");
       }
       lines = lines.map(line => ({ ...line, sourceHoldId, sourceIntentId }));
-      const conversions = resolveTemporaryHoldConversions(workspace, lines);
+      const conversions = resolveTemporaryHoldConversions(customerWorkspace, lines);
       if (conversions.error) return conversions.error;
       sourceHoldGuard = structuredClone(conversions.byHoldId.get(sourceHoldId));
     }
@@ -203,7 +206,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
       Array.isArray(body.sourceMessages) && body.sourceMessages.length ? body.sourceMessages : sourceText,
       {
         customers: customerWorkspace.customers,
-        inventories: workspace.inventories,
+        inventories: customerWorkspace.inventories,
         standardColors: workspace.standardColors,
         colorAliases: workspace.colorAliases,
         customerId: body.customerId,
@@ -1715,6 +1718,9 @@ export function createOrderDraftCommandService(dependencies = {}) {
       if (!inventoryItem || !doesInventoryItemMatchLine(inventoryItem, line)) {
         return { error: businessError(409, "TEMPORARY_HOLD_SPEC_MISMATCH", "The order specification does not match the held inventory item.") };
       }
+      if (!isEligibleFinishedGoods(inventoryItem)) {
+        return { error: businessError(409, "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED", "留货所在库位的库存需要复核，请先核对后再转订单。") };
+      }
       byHoldId.set(holdId, reservation);
     }
     return { byHoldId };
@@ -1846,6 +1852,9 @@ export function createOrderDraftCommandService(dependencies = {}) {
     // A hold problem is reported by the confirmation itself; a whole-order cancel does not need stock.
     if (holds.error && choice !== "cancel_whole") return { error: holds.error };
     const plans = holds.error ? new Map() : planDraftStockAllocations(activeLines, workspace.inventories ?? [], holds.byHoldId, { allowPartial: Boolean(rawDecision) });
+    if (choice !== "cancel_whole" && [...plans.values()].some(plan => plan.inventory === "需复核")) {
+      return { error: businessError(409, "ORDER_STOCK_REVIEW_REQUIRED", "只有估算或待复核库存。请先核实库存，再确认下单。") };
+    }
     const shortageLineIds = [...plans].filter(([, plan]) => plan.inventory.startsWith("缺货")).map(([id]) => id);
     const note = cleanCommandText(rawDecision?.note).slice(0, 500);
     if (choice && !Object.hasOwn(SHORTAGE_DECISION_LABELS, choice)) {

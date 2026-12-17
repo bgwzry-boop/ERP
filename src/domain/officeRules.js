@@ -1,4 +1,5 @@
 import { getFulfillmentMethodLabel } from "../shared/labels.js";
+import { isUnverifiedStock, usableFinishedGoodsQty } from "../../shared/finishedGoodsAvailability.js";
 import { optionalFinancialAmount } from "../../shared/financialAmount.js";
 import { isVoidedStatement } from "../../shared/statementPaymentPolicy.js";
 import { getPendingDraftFieldReviews } from "../../shared/orderDraftFieldReview.mjs";
@@ -33,7 +34,7 @@ export function findOrderLine(orderLines, id) {
 }
 
 export function availableQty(stock) {
-  return stock.inStock - stock.reserved - stock.locked - stock.pending;
+  return usableFinishedGoodsQty(stock);
 }
 
 export function isPendingStock(stock) {
@@ -42,6 +43,7 @@ export function isPendingStock(stock) {
 
 export function getStockStateGroup(stock) {
   if (isPendingStock(stock)) return "待处理";
+  if (isUnverifiedStock(stock)) return "待复核";
   if (stock.locked > 0 || stock.state.includes("待提货")) return "待提货锁定";
   if (stock.reserved > 0 || stock.state.includes("占用")) return "已占用";
   if (availableQty(stock) <= 0) return "缺货";
@@ -49,7 +51,7 @@ export function getStockStateGroup(stock) {
 }
 
 export function getStockTrustLabel(stock) {
-  if (stock.estimated) return "估算/待复核";
+  if (isUnverifiedStock(stock)) return "估算/待复核";
   if (stock.state.includes("车间")) return "车间报数";
   if (stock.state.includes("打包")) return "打包清点";
   if (stock.state.includes("待提货")) return "待提货锁定";
@@ -58,14 +60,15 @@ export function getStockTrustLabel(stock) {
 }
 
 export function getStockTone(stock) {
+  if (isUnverifiedStock(stock) && !isPendingStock(stock)) return "medium";
   if (isPendingStock(stock) || availableQty(stock) <= 0) return "danger";
-  if (stock.estimated || stock.locked > 0 || stock.reserved > 0) return "medium";
+  if (stock.locked > 0 || stock.reserved > 0) return "medium";
   return "success";
 }
 
 export function getStockStateTone(group) {
   if (group === "缺货" || group === "待处理") return "danger";
-  if (group === "已占用" || group === "待提货锁定") return "warning";
+  if (group === "已占用" || group === "待提货锁定" || group === "待复核") return "warning";
   if (group === "可用") return "success";
   return "neutral";
 }

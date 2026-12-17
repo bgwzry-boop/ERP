@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import { nextId } from "../src/domain/officeRules.js";
-import { confirmDraftOrder } from "../src/state/officeOrderActions.js";
+import { applyDraftInventoryReservations, confirmDraftOrder } from "../src/state/officeOrderActions.js";
 import { updateDraftRowsField } from "../src/state/officeDraftActions.js";
 
 const sparseFulfillments = [
@@ -69,6 +69,17 @@ assert.equal(result.blocked, false);
 assert.equal(result.orderNo, "ORD-P0-010");
 assert.equal(result.newLines[0].id, "ORD-P0-010-01");
 assert.equal(result.newFulfillments[0].id, "F009");
+
+const red = { size: "30*38*10", color: "红色", handle: "普通提", style: "空白袋", inStock: 500,
+  reserved: 0, pending: 0, locked: 0, state: "仓库已清点" };
+const estimate = { ...red, id: "INV-EST", trustLevel: "待复核" };
+const counted = { ...red, id: "INV-COUNTED", trustLevel: "已清点" };
+const draftRows = [{ ...result.checkedRows[0], orderType: "stock" }];
+const confirmStock = inventoryRecords => confirmDraftOrder({ draftRows, inventoryRecords, orderLines: [], fulfillments: [] });
+assert.equal(confirmStock([estimate]).blocked, true);
+const verified = confirmStock([estimate, counted]);
+assert.equal(verified.blocked, false);
+assert.deepEqual(applyDraftInventoryReservations([estimate, counted], verified.checkedRows).map(item => item.reserved), [0, 10]);
 
 const customPrintResult = confirmDraftOrder({
   draftRows: [{
