@@ -1,6 +1,6 @@
 import { enrichDraftRow } from "../lib/orderDraftProjection.js";
 import { isArtworkReady, joinUniqueNotes } from "../domain/officeRules.js";
-import { confirmDraftFieldReview, confirmDraftFieldReviewsForEdit } from "../../shared/orderDraftFieldReview.mjs";
+import { confirmDraftFieldReview, reopenChangedDraftFieldReviews } from "../../shared/orderDraftFieldReview.mjs";
 
 export function updateDraftRowsField(rows, { id, field, value, customers, inventoryRecords }) {
   return rows.map((row) => {
@@ -9,10 +9,15 @@ export function updateDraftRowsField(rows, { id, field, value, customers, invent
       return enrichDraftRow(confirmDraftFieldReview(row, value, { method: "accepted" }), inventoryRecords);
     }
     let next = { ...row, [field]: field === "qty" ? Number(value || 0) : value };
-    next = confirmDraftFieldReviewsForEdit(next, field, value);
+    next = reopenChangedDraftFieldReviews(next);
+    if (field === "note") next.customerNote = value;
     if (field === "customerId") {
       const customer = value ? customers.find((item) => item.id === value) : null;
       next.customer = customer?.name ?? "待确认客户";
+      if (row.customerId !== value) {
+        next.deliveryAddress = "";
+        next.deliveryAddressId = "";
+      }
     }
     if (field === "print") {
       if (value === "否") {
@@ -58,6 +63,11 @@ export function splitDraftRow(rows, selectedId, inventoryRecords, splitId) {
   const secondQty = qty - firstQty;
   const first = enrichDraftRow({ ...row, qty: firstQty, source: `${row.source}（手动拆分）` }, inventoryRecords);
   const second = enrichDraftRow({ ...row, id: splitId, qty: secondQty, source: `${row.source}（手动拆分）` }, inventoryRecords);
+  if (second.artworkStatus === "已上传") {
+    // The uploaded file belongs only to the original draft line.
+    second.artworkStatus = "待上传";
+    second.artworkAttachment = undefined;
+  }
   const nextRows = [...rows];
   nextRows.splice(selectedIndex, 1, first, second);
 
@@ -97,6 +107,8 @@ export function mergeDraftRowWithNext(rows, selectedId, inventoryRecords) {
       printSide: row.printSide === next.printSide ? row.printSide : "待确认",
       handleColor: row.handleColor === next.handleColor ? row.handleColor : "待确认",
       note: joinUniqueNotes([row.note, next.note, row.handle !== "普通提" ? row.handle : "", next.handle !== "普通提" ? next.handle : ""]),
+      customerNote: joinUniqueNotes([row.customerNote ?? row.note, next.customerNote ?? next.note, row.handle !== "普通提" ? row.handle : "", next.handle !== "普通提" ? next.handle : ""]),
+      officeNote: joinUniqueNotes([row.officeNote, next.officeNote]),
       artworkStatus: isArtworkReady(row.artworkStatus) || isArtworkReady(next.artworkStatus) ? "已有稿件" : row.artworkStatus === "客户待补" || next.artworkStatus === "客户待补" ? "客户待补" : "待上传",
       source: `${row.source}；${next.source}（手动合并）`,
     },

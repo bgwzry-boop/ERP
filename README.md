@@ -1,24 +1,20 @@
-# ERP Production Board Prototype
+# 袋袋赢 ERP
 
-This repository contains a Vite + React prototype for a packaging factory ERP production board.
+## 本地查看
 
-The current prototype focuses on production scheduling for:
-
-- 4 silk-screen machines
-- 9 bag-making machines
-- short-queue small-batch orders
-- batching recommendations
-- rush order insertion
-- transfer between machines
-- completion registration with leftover-material tracking
-
-## Scripts
+统一从仓库根目录启动完整 ERP，电脑和手机使用同一入口。首次准备或依赖变化时，分别安装根目录和完整评审应用的依赖。
 
 ```bash
 npm ci
-npm run dev
-npm run build
+npm ci --prefix docs/prototypes/raw-material-roll-inventory-review
+npm run review:dev
 ```
+
+在同一个工作区的另一个终端运行 `npm run review:check`。通过后打开 [本地完整 ERP](http://127.0.0.1:4174/)。页面右上角标明「本地修改稿 · 未部署」及来源提交。手机界面按真实手机设备和宽度选择，缩窄电脑窗口仍然显示电脑版。
+
+- `npm run dev` 和 `npm run preview` 都启动上述同一套前后端。端口占用时先核对原任务，不能沿用其他目录的预览。
+- 旧根工作台仅供内部调试。测试站和评审站使用完整 ERP，正式站保持真实账号登录，按已批准的业务范围开放。
+- 普通 `npm run build` 默认检查完整评审产物，不能把本地打包文件当成已部署版本。请按[版本与发布规则](docs/development/controlled-release-governance.zh-CN.md)交接给【部署-更新】。
 
 ## Project Notes
 

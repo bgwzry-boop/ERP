@@ -1,3 +1,4 @@
+import { requiresPackingQuantityReview } from "../../shared/quantityTolerance.js";
 import { isStockOrderType } from "../../shared/orderRouting.js";
 import { createInventoryReservationPolicyService } from "./inventoryReservationPolicyService.mjs";
 
@@ -49,6 +50,14 @@ export function createPackingCommandService({
       }
       const packageError = validatePackageInput(body, actualPackedQty, orderLineId, fulfillment?.id ?? fulfillment?.fulfillmentId ?? "");
       if (packageError) return packageError;
+      if (beforeOrderLine.orderType && !isStockOrderType(beforeOrderLine.orderType)) {
+        if (!body.packages?.length || body.packages.some(item => !Number.isSafeInteger(item.packedQty ?? item.qty) || item.confirmed !== true)) {
+          return businessError(422, "PACKING_PHYSICAL_CHECK_REQUIRED", "请逐包填写实际数量并核对实物，不能按总数分摊。");
+        }
+        if (typeof body.remark !== "string" || !body.remark.trim()) {
+          return businessError(422, "PACKING_BASIS_REQUIRED", "请填写逐包核对的依据。");
+        }
+      }
       if (body.inventoryItemId && !(workspace.inventoryReservations ?? []).some((r) => r.orderLineId === orderLineId && r.inventoryItemId === body.inventoryItemId && isReleasableInventoryReservation(r))) return businessError(409, "PACKING_INVENTORY_BINDING_MISMATCH", "库存追溯必须来自该订单的有效占用。");
       const completedAt = nowIso(now);
       const packages = buildPackageRecordsForPacking({
@@ -64,6 +73,7 @@ export function createPackingCommandService({
         distributeIntegerQty,
       });
       if (packages.some((p) => (workspace.packages ?? []).some((old) => (old.packageId ?? old.id) === p.packageId && old.orderLineId !== orderLineId))) return businessError(409, "PACKING_PACKAGE_BINDING_MISMATCH", "包裹编号已属于其他订单。");
+      const needsReview = requiresPackingQuantityReview(workspace, fulfillment, beforeOrderLine, actualPackedQty);
       const nextStatus = getPackingCompletionStatus({
         fulfillment,
         orderLine: beforeOrderLine,
@@ -91,7 +101,7 @@ export function createPackingCommandService({
             orderLineId,
             expectedQty: Number(fulfillment.expectedQty ?? fulfillment.qty ?? actualPackedQty),
             actualQty: actualPackedQty,
-            status: nextStatus.fulfillmentStatus,
+            status: needsReview ? "数量差异待处理" : nextStatus.fulfillmentStatus,
             confirmedBy: operatorId,
           }
         : null;
@@ -105,7 +115,15 @@ export function createPackingCommandService({
         findInventoryItem,
         isReleasableInventoryReservation,
       });
-      const todo = nextStatus.orderLineStatus === "待打印标签"
+      const todo = needsReview
+        ? buildTodo(workspace, {
+            id: nextPlainId("T-PACK-DIFF", packingTaskId), type: "数量差异待处理", urgency: "异常", priority: "异常", status: "未处理",
+            customerId: updatedFulfillment.customerId ?? beforeOrderLine.customerId ?? "",
+            ref: updatedFulfillment.fulfillmentId, refId: updatedFulfillment.fulfillmentId, refType: "fulfillment",
+            summary: `本批应交 ${updatedFulfillment.expectedQty} 个，实包 ${actualPackedQty} 个，请办公室确认数量差异。`,
+            impact: "确认差异后才能打单", createdBy: operatorId, createdAt: completedAt, updatedAt: completedAt,
+          })
+        : nextStatus.orderLineStatus === "待打印标签"
         ? buildTodo(workspace, {
             id: nextPlainId("T-PACK", packingTaskId),
             type: updatedFulfillment ? "待打印标签" : "出库交付待补建",
@@ -126,6 +144,13 @@ export function createPackingCommandService({
             updatedAt: completedAt,
           })
         : null;
+      const exceptionId = nextPlainId("FEX-PACK", packingTaskId);
+      const fulfillmentException = needsReview ? {
+        id: exceptionId, exceptionId, fulfillmentId: updatedFulfillment.fulfillmentId, exceptionType: "quantity_mismatch",
+        expectedQty: updatedFulfillment.expectedQty, actualQty: actualPackedQty, reasonCode: "packing_physical_difference",
+        reason: body.remark.trim(), status: "待办公室处理", todoId: todo.id, reportedBy: operatorId,
+        occurredAt: completedAt, createdAt: completedAt, updatedAt: completedAt,
+      } : null;
       const todoEvent = todo
         ? {
             eventId: nextPlainId("TE-PACK", packingTaskId),
@@ -147,6 +172,10 @@ export function createPackingCommandService({
           packingTask,
           packageIds: packages.map((record) => record.packageId),
           fulfillment: updatedFulfillment,
+          ...(fulfillmentException ? { fulfillmentException } : {}),
+          ...(body.packages?.length ? { packageChecks: body.packages.map((row, index) => ({
+            packageId: packages[index].packageId, packedQty: packages[index].packedQty, confirmed: row.confirmed === true,
+          })) } : {}),
           todoId: todo?.id ?? "",
           inventoryDeducted: false,
           ignoredLegacyLabelsPrinted: body.labelsPrinted === true,
@@ -159,6 +188,7 @@ export function createPackingCommandService({
         createForStock: beforeTask.createForStock === true,
         packages,
         fulfillment: updatedFulfillment,
+        fulfillmentException,
         orderLine,
         inventoryLedgerEntries: inventoryTrace.inventoryLedgerEntries,
         todo,

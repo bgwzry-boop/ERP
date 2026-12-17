@@ -4,5 +4,6 @@
   "remote": "origin",
   "canonicalBranch": "codex/staging-current",
   "stagingUrl": "https://erp-staging.luxingpack.com/",
+  "productionAppId": "bagwin-formal-workbench-root",
   "previewAppId": "bagwin-complete-review-4174"
 }

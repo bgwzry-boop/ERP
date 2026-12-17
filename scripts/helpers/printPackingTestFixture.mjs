@@ -27,7 +27,7 @@ export function createPrintPackingTestFixture() {
       assert.equal(fulfillmentId,fulfillment.id,'Packing and printing must target the same fulfillment');
       const result=await postJson(baseUrl,`/api/packing-tasks/${packingTaskId}/complete`,{
         orderLineId:orderLine.id,actualPackedQty:quantity,packageCount:2,
-        packages:[{packedQty:Math.ceil(quantity/2)},{packedQty:Math.floor(quantity/2)}],
+        packages:[{packedQty:Math.ceil(quantity/2),confirmed:true},{packedQty:Math.floor(quantity/2),confirmed:true}],
         remark:'隔离打印回归：经正式打包接口建立当前包裹',
       },{headers:{'x-erp-user-id':'U-WAREHOUSE-A'}});
       assert.equal(result.fulfillmentId,fulfillment.id);

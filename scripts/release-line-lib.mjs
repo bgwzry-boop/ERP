@@ -4,6 +4,20 @@ import { execFileSync } from "node:child_process";
 import { inspectControlledGitState, isValidStagingRecovery } from "./controlled-release-lock-lib.mjs";
 
 export const releasePolicy = Object.freeze(JSON.parse(readFileSync(new URL("../deploy/release-policy.json", import.meta.url), "utf8")));
+// The signed review shell and the account-authenticated production shell are
+// different artifacts, even when their Git commit and release lock agree.
+export function frontendForReleaseTarget(target) {
+  const { previewAppId, productionAppId } = releasePolicy;
+  if (!previewAppId || !productionAppId || previewAppId === productionAppId) return null;
+  if (target === "tencent-production") {
+    return { appId: productionAppId, script: "build:formal", directory: "dist" };
+  }
+  if (target === "staging" || target === "review-site") {
+    return { appId: previewAppId, script: "build:staging:full", directory: "docs/prototypes/raw-material-roll-inventory-review/dist/client" };
+  }
+  return null;
+}
+
 export const fullCommit = (value) => /^[a-f0-9]{40}$/.test(value ?? "");
 export const check = (key, label, ready) => ({ key, label, ready: ready === true, status: ready === true ? "passed" : "blocked" });
 export function reportFromChecks(scope, checks, extra = {}) {
@@ -97,7 +111,11 @@ export async function fetchReleaseIdentity(baseUrl, { requireApi = true, fetchIm
   const prefix = base.pathname.replace(/\/+$/, "");
   const [html, health] = await Promise.all([read(prefix || "/", "text/html"), requireApi ? read(`${prefix}/api/health`, "application/json", healthBaseUrl || base) : Promise.resolve(null)]);
   return { pageOk: typeof html === "string", healthOk: health !== null, html: html ?? "", health,
-    release: { target: readMeta(html, "erp-release-target"), version: readMeta(html, "erp-release-version"), commit: readMeta(html, "erp-release-commit"), digest: readMeta(html, "erp-release-lock") } };
+    release: readFrontendRelease(html) };
+}
+export function readFrontendRelease(html) {
+  return { target: readMeta(html, "erp-release-target"), version: readMeta(html, "erp-release-version"),
+    commit: readMeta(html, "erp-release-commit"), digest: readMeta(html, "erp-release-lock") };
 }
 export function readMeta(html, name) {
   const values = [...String(html ?? "").matchAll(/<meta\s+[^>]*>/gi)].flatMap(([tag]) => {
@@ -108,7 +126,12 @@ export function readMeta(html, name) {
 }
 export function checkLiveIdentity(observed, expected, { requireApi = true } = {}) {
   const checks = [check("page", "页面可访问", observed.pageOk)];
-  if (expected.target === "staging") checks.push(check("page-app-id", "Staging 入口为完整 ERP 评审应用", readMeta(observed.html, "erp-app-id") === releasePolicy.previewAppId));
+  const frontend = frontendForReleaseTarget(expected.target);
+  const htmlRoot = String(observed.html ?? "").match(/<html\s+[^>]*>/i)?.[0] ?? "";
+  const appMarkers = [...htmlRoot.matchAll(/\sdata-erp-app-id\s*=\s*["']([^"']*)["']/gi)];
+  checks.push(check("page-app-id", "页面应用与发布目标一致",
+    Boolean(frontend && readMeta(observed.html, "erp-app-id") === frontend.appId
+      && (appMarkers.length === 0 || (appMarkers.length === 1 && appMarkers[0][1] === frontend.appId)))));
   for (const [key, label] of [["target", "目标"], ["version", "版本"], ["commit", "提交"], ["digest", "发布锁"]]) {
     checks.push(check(`page-${key === "digest" ? "lock" : key}`, `页面${label}一致`, Boolean(expected[key]) && observed.release?.[key] === expected[key]));
   }

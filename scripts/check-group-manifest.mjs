@@ -176,6 +176,7 @@ export const CHECK_GROUPS = Object.freeze({
     "attendance-payroll:check",
     "runtime-identity:check",
     "build",
+    "build:formal",
     "controlled-release:check",
     "release:line:check",
     "v1-production-deployment-manifest:check",

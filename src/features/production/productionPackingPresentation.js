@@ -2,7 +2,7 @@ import { formatOperationalError } from "../../shared/ui/errorPresentation.js";
 
 export function isProductionReportCandidate(line) {
   const status = String(line?.status ?? line?.lineStatus ?? "");
-  if (!line || String(line.orderType ?? "").includes("外加工")) return false;
+  if (!line) return false;
   return (
     status.includes("制袋") ||
     status.includes("丝印") ||
@@ -318,7 +318,9 @@ export function buildPackingTaskRows({ orderLines, packingTasks, includeLocalPro
   for (const task of packingTasks ?? []) {
     const packingTaskId = String(task?.packingTaskId ?? "").trim();
     if (!packingTaskId) continue;
-    const line = orderLines.find((item) => item.id === task.orderLineId || item.orderLineId === task.orderLineId) ?? task.orderLine;
+    const line = task.source === "api_list" && task.orderLine
+      ? task.orderLine
+      : orderLines.find((item) => item.id === task.orderLineId || item.orderLineId === task.orderLineId) ?? task.orderLine;
     if (!line) continue;
     rows.push({
       ...task,

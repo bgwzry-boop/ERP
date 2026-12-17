@@ -77,10 +77,12 @@ export function createRuntimeAuthActions(dependencies = {}) {
 
   async function logoutRuntimeUserSession() {
     if (runtimeLoginLoading) return;
-    nextRuntimeLoginRequestId(runtimeLoginRequestRef);
+    const requestId = nextRuntimeLoginRequestId(runtimeLoginRequestRef);
     setRuntimeLoginLoading(true);
     const result = await logoutRuntimeUser({ authState });
+    if (requestId !== runtimeLoginRequestRef.current) return;
     setRuntimeLoginLoading(false);
+    if (result.stale) return;
     if (!result.loggedOut) {
       setToast(`退出登录失败：${result.error?.message ?? "请稍后重试。"}`);
       return;
@@ -98,7 +100,12 @@ export function createRuntimeAuthActions(dependencies = {}) {
   }
 
   function invalidateRuntimeUserSession(decision = {}) {
+    if (decision.matchesSession) {
+      const stored = readStoredSeedSession();
+      if (!decision.matchesSession(authState?.session) || (stored && !decision.matchesSession(stored))) return;
+    }
     nextRuntimeLoginRequestId(runtimeLoginRequestRef);
+    setRuntimeLoginLoading?.(false);
     clearStoredSeedSession();
     setAuthState(createServerRequiredAuthState(
       decision.reason ?? "runtime_session_expired",
@@ -115,9 +122,13 @@ export function createRuntimeAuthActions(dependencies = {}) {
   async function revalidateRuntimeUserSession() {
     const expectedAuthState = authState;
     const expectedSession = authState?.session ?? null;
+    const requestId = runtimeLoginRequestRef.current;
     const result = await revalidateRuntimeSession({ authState });
+    if (requestId !== runtimeLoginRequestRef.current || !isCurrentRuntimeSession(expectedSession, readStoredSeedSession())) {
+      return { ...result, applied: false, stale: true };
+    }
     if (result.valid) {
-      if (!isCurrentRuntimeSession(expectedSession, result.session) || !isCurrentRuntimeSession(expectedSession, readStoredSeedSession())) {
+      if (!isCurrentRuntimeSession(expectedSession, result.session)) {
         return { ...result, applied: false, stale: true };
       }
       writeStoredSeedSession(result.session);

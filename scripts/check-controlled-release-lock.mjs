@@ -74,6 +74,7 @@ const postdeploy = await buildControlledReleasePostdeployReport({
     return {
       ok: true,
       text: async () => `<!doctype html><html><head>
+        <meta name="erp-app-id" content="bagwin-complete-review-4174">
         <meta name="erp-release-target" content="${verified.release.target}">
         <meta name="erp-release-version" content="${verified.release.version}">
         <meta name="erp-release-commit" content="${verified.release.commit}">
@@ -83,7 +84,7 @@ const postdeploy = await buildControlledReleasePostdeployReport({
   },
 });
 assert.equal(postdeploy.ready, true);
-assert.equal(postdeploy.summary.passedCount, 6);
+assert.equal(postdeploy.summary.passedCount, 7);
 assert.doesNotMatch(JSON.stringify(postdeploy), /erp\.example\.test|must-not-leak/);
 
 const stagingLock = buildControlledReleaseLockReport({
@@ -112,7 +113,7 @@ function responseFor(release, url, overrides = {}) {
   }
   return {
     ok: true,
-    text: async () => (release.target === "staging" ? '<meta name="erp-app-id" content="bagwin-complete-review-4174">\n' : "") + ["target", "version", "commit", "lock"].map((key) =>
+    text: async () => `<meta name="erp-app-id" content="${release.target === "tencent-production" ? "bagwin-formal-workbench-root" : "bagwin-complete-review-4174"}">\n` + ["target", "version", "commit", "lock"].map((key) =>
       `<meta name="erp-release-${key}" content="${key === "lock" ? release.digest : release[key]}">`,
     ).join("\n"),
   };
@@ -156,21 +157,35 @@ const staleFrontend = await buildControlledReleasePostdeployReport({
   fetchImpl: async (url) => responseFor({ ...stagingVerification.release, commit: otherCommit }, url, { commit }),
 });
 assert.equal(staleFrontend.ready, false, "a current API must not hide a stale frontend");
-for (const appId of ["", "bagwin-legacy-workbench"]) {
-  const wrongApp = await buildControlledReleasePostdeployReport({
-    baseUrl: "https://erp.example.test/",
-    lockVerification: stagingVerification,
-    fetchImpl: async (url) => {
-      const response = responseFor(stagingVerification.release, url);
-      if (!new URL(url).pathname.endsWith("/api/health")) {
-        const html = await response.text();
-        response.text = async () => html.replace('<meta name="erp-app-id" content="bagwin-complete-review-4174">', appId ? `<meta name="erp-app-id" content="${appId}">` : "");
-      }
-      return response;
-    },
-  });
-  assert.equal(wrongApp.ready, false, "same release metadata cannot make a legacy or unidentified frontend valid staging");
-  assert.equal(wrongApp.checks.find((item) => item.key === "page-app-id")?.ready, false);
+for (const target of ["staging", "review-site", "tencent-production"]) {
+  const { lock } = buildControlledReleaseLockReport({ target, expectedCommit: commit, version: "front-door-r1", gitState: cleanGitState });
+  const lockVerification = verifyControlledReleaseLock({ lock, expectedCommit: commit, expectedTarget: target, gitState: cleanGitState });
+  assert.equal(lockVerification.ready, true);
+  const formal = target === "tencent-production";
+  const right = formal ? "bagwin-formal-workbench-root" : "bagwin-complete-review-4174";
+  const wrong = formal ? "bagwin-complete-review-4174" : "bagwin-formal-workbench-root";
+  const tag = `<meta name="erp-app-id" content="${right}">`;
+  for (const [marker, valid] of [
+    [`<html data-erp-app-id="${right}">${tag}`, true],
+    ["", false], [tag.replace(right, wrong), false], [tag + tag, false],
+    [`<html data-erp-app-id="${wrong}">${tag}`, false],
+  ]) {
+    const observed = await buildControlledReleasePostdeployReport({
+      baseUrl: "https://erp.example.test/",
+      lockVerification,
+      fetchImpl: async (url) => {
+        const response = responseFor(lockVerification.release, url);
+        if (response.text) {
+          const html = await response.text();
+          response.text = async () => html.replace(tag, marker);
+        }
+        return response;
+      },
+    });
+    assert.equal(observed.ready, valid, `${target} must serve only its expected application despite identical release metadata: ${marker}`);
+    assert.equal(observed.checks.find((item) => item.key === "page-app-id")?.ready, valid);
+    assert.equal(observed.safeguards.apiRequired, target !== "review-site");
+  }
 }
 const cannotSkipStagingApi = await buildControlledReleasePostdeployReport({
   baseUrl: "https://erp.example.test/",

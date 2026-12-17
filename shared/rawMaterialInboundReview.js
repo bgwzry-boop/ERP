@@ -1,4 +1,4 @@
-import { enrichRawMaterialSpecValues, parseRawMaterialSpec } from "./rawMaterialSpec.js";
+import { enrichRawMaterialSpecValues, rawMaterialRollWidthCm } from "./rawMaterialSpec.js";
 import { isRawMaterialFactoryColor } from "./rawMaterialFactoryColors.js";
 import { hasStrongRawMaterialSupplierReturnEvidence, hasAmbiguousRawMaterialSupplierReturnEvidence, RAW_MATERIAL_MIXED_DIRECTION_MESSAGE } from "./rawMaterialSupplierReturn.js";
 import { applyRawMaterialOcrLineReviews, buildRawMaterialOcrReviewedRolls, validateRawMaterialOcrLineReviewSummary } from "./rawMaterialOcrLineReview.js";
@@ -133,7 +133,7 @@ function validateManualRollReview(before, values, { documentDirection, standardC
     const factoryColor = cleanText(roll.factoryColor), supplierColor = cleanText(roll.supplierColor);
     if (!factoryColor && !supplierColor) missing.push("厂家票面颜色或厂内标准色");
     if (factoryColor && !isRawMaterialFactoryColor(factoryColor, standardColors)) missing.push("有效的厂内标准色");
-    const width = Number(roll.widthCm) || parseRawMaterialSpec(roll.spec || values.spec).widthCm || Number(before.widthCm);
+    const width = rawMaterialRollWidthCm(roll, { ...before, spec: values.spec });
     if (!(width > 0)) missing.push("宽幅");
     if (!Number.isFinite(Number(roll.weightKg)) || !(Number(roll.weightKg) > 0)) missing.push("本卷独立重量");
     if (missing.length) throw reviewError("RAW_MATERIAL_INBOUND_REVIEW_ROLL_REQUIRED_FIELDS_MISSING", `第 ${index + 1} 卷还需确认：${missing.join("、")}。`);

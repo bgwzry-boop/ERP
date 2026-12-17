@@ -32,6 +32,9 @@ try {
     let current = [draft("RMI-CAPTURE-EXISTING")], failed = true, requests = [], uploads = [], releaseStart;
     let holdStart = new Promise(resolve => { releaseStart = resolve; });
     let nextReturn = width === 1440;
+    let supplierRead;
+    const retries = [];
+    let jobState = "failed";
     page.on("pageerror", error => report.pageErrors.push(error.message));
     await page.addInitScript(() => {
       const media = navigator.mediaDevices;
@@ -48,6 +51,7 @@ try {
     });
     await page.route("**/api/**", async route => {
       const request = route.request(), url = new URL(request.url()), path = url.pathname;
+      if (supplierRead && request.method() === "GET" && path === "/api/raw-material-inbounds") await supplierRead;
       if (await fulfillReceiptRead(route, current)) return;
       if (request.method() === "POST" && path === "/api/attachments/binary") {
         uploads.push({ bytes: request.postDataBuffer(), metadata: JSON.parse(url.searchParams.get("metadata")), name: url.searchParams.get("fileName") });
@@ -59,7 +63,18 @@ try {
         if (failed) return route.fulfill({ status: 503, json: { code: "ANONYMOUS_RETRY", message: "测试：识别失败，页面保留" } });
         return route.fulfill({ json: { job: { jobId: "JOB-ANONYMOUS" } } });
       }
+      if (request.method() === "POST" && path === "/api/raw-material-inbounds/ocr-jobs/JOB-ANONYMOUS/retry") {
+        retries.push(request.postDataJSON());
+        jobState = jobState === "failed" ? "needs_confirmation" : "completed";
+        return route.fulfill({ json: { job: { jobId: "JOB-ANONYMOUS", status: "queued" } } });
+      }
       if (request.method() === "POST" && path === "/api/raw-material-inbounds/ocr-jobs/JOB-ANONYMOUS/status") {
+        if (jobState !== "completed") {
+          const error = jobState === "failed"
+            ? { code: "RAW_MATERIAL_DELIVERY_NOTE_PAGE_OCR_FAILED", message: "测试：第 2 页识别失败。" }
+            : { code: "RAW_MATERIAL_DELIVERY_NOTE_DUPLICATE_CONFIRMATION_REQUIRED", message: "测试：疑似重复。", details: { confirmationToken: "confirm-anonymous" } };
+          return route.fulfill({ json: { job: { jobId: "JOB-ANONYMOUS", status: jobState, pageCount: 2, error } } });
+        }
         const inbound = draft(`RMI-CAPTURE-${nextReturn ? "RETURN" : "DELIVERY"}-${width}`, nextReturn);
         current = [inbound, ...current];
         return route.fulfill({ json: { job: { status: "completed", pageCount: requests.at(-1).pages.length, result: { inbound, operationLogId: "AUDIT-ANONYMOUS" } } } });
@@ -72,13 +87,26 @@ try {
     });
     try {
       await page.goto(`http://127.0.0.1:4174/?receiveCapture=${width}&erpViewport=desktop#material-receiving`);
+      let allowRead;
+      supplierRead = new Promise(resolve => { allowRead = resolve; });
       await page.getByRole("button", { name: "录入送货/退货单", exact: true }).click();
       const dialog = page.locator(".raw-material-receive-dialog");
-      await dialog.waitFor();
+      const upload = dialog.getByRole("button", { name: "上传照片 / PDF", exact: true });
+      await page.locator('.raw-material-receive-dialog[aria-busy="true"]').waitFor();
+      assert.equal(await upload.isDisabled(), true, "no file selection before supplier data is ready");
+      allowRead();
+      supplierRead = null;
+      await page.locator('.raw-material-receive-dialog[aria-busy="false"]').waitFor();
+      await dialog.getByRole("button", { name: "原料退货单", exact: true }).click();
+      await dialog.getByLabel("退货供应商", { exact: true }).selectOption("测试原料厂");
+      await dialog.getByRole("button", { name: "送货单", exact: true }).click();
+      const chooseFiles = async files => {
+        const [picker] = await Promise.all([page.waitForEvent("filechooser"), upload.click()]);
+        await picker.setFiles(files);
+      };
       const png = Buffer.from(await page.evaluate(() => { const canvas = document.createElement("canvas"); canvas.width = 200; canvas.height = 260; const ctx = canvas.getContext("2d"); ctx.fillStyle = "white"; ctx.fillRect(0, 0, 200, 260); ctx.fillStyle = "black"; ctx.fillText("Anonymous delivery receipt", 10, 60); return canvas.toDataURL("image/png").split(",")[1]; }), "base64");
       const file = index => ({ name: `anonymous-page-${index}.png`, mimeType: "image/png", buffer: png });
-      const input = dialog.getByLabel("添加单据照片或PDF", { exact: true });
-      await input.setInputFiles([file(1), file(2)]);
+      await chooseFiles([file(1), file(2)]);
       await dialog.getByRole("list", { name: "单据逐页预览" }).locator("li").nth(1).waitFor();
       assert.equal(uploads.length, 0, "adding pages must not upload before explicit recognition");
       assert.equal(requests.length, 0);
@@ -87,7 +115,7 @@ try {
       await page.getByRole("button", { name: "关闭大图", exact: true }).click();
       await dialog.getByRole("button", { name: "删除第 1 页", exact: true }).click();
       assert.equal(await dialog.locator(".raw-material-receive-pages li").count(), 1);
-      await input.setInputFiles([file(3), file(4)]);
+      await chooseFiles([file(3), file(4)]);
       await dialog.locator(".raw-material-receive-pages li").nth(2).waitFor();
       await dialog.getByRole("button", { name: "摄像头 / 高拍仪", exact: true }).click();
       const camera = page.getByRole("dialog", { name: "摄像头 / 高拍仪拍送货单", exact: true });
@@ -114,6 +142,7 @@ try {
       for (let attempt = 0; !requests.length && attempt < 500; attempt++) await page.waitForTimeout(20);
       assert.equal(requests.length, 1, "double start must produce one recognition job");
       assert.equal(requests[0].pages.length, 2);
+      assert.equal(requests[0].supplierNameHint, "", "switching to delivery clears the hidden return supplier");
       assert.deepEqual(uploads.map(upload => upload.name), ["anonymous-page-2.png", "anonymous-page-3.png"], "deleted page is not uploaded; original order remains");
       for (const [index, upload] of uploads.entries()) {
         assert.equal(upload.bytes.equals(png), true, "the exact original image bytes are uploaded");
@@ -128,7 +157,18 @@ try {
       assert.equal(await dialog.locator(".raw-material-receive-pages li").count(), 2, "failed recognition keeps pages for retry");
       failed = false;
       await dialog.getByRole("button", { name: "开始识别", exact: true }).click();
+      await dialog.getByRole("button", { name: "重试失败页", exact: true }).waitFor();
+      const uploadCount = uploads.length;
+      await dialog.getByRole("button", { name: "重试失败页", exact: true }).click();
+      const confirmation = page.getByRole("alertdialog", { name: "核对疑似重复单" });
+      await confirmation.getByRole("button", { name: "返回核对" }).click();
+      assert.deepEqual(retries, [{ duplicateConfirmationToken: "" }], "cancelling must not authorize a duplicate");
+      await dialog.getByRole("button", { name: "核对疑似重复单", exact: true }).click();
+      await confirmation.getByRole("button", { name: "确认是另一张单" }).click();
       await dialog.waitFor({ state: "hidden" });
+      assert.deepEqual(retries[1], { duplicateConfirmationToken: "confirm-anonymous" });
+      assert.equal(requests.length, 2, "once a job exists both retries target the original job");
+      assert.equal(uploads.length, uploadCount, "no file is uploaded again for a known job");
       await page.locator("button.receipt-queue-item.selected").filter({ hasText: `RMI-CAPTURE-${nextReturn ? "RETURN" : "DELIVERY"}-${width}` }).waitFor({ state: "attached" });
       await page.locator(".formal-receiving-workspace .raw-material-detail-facts").getByText(`RMI-CAPTURE-${nextReturn ? "RETURN" : "DELIVERY"}-${width}`, { exact: true }).waitFor();
       assert.equal(requests.at(-1).documentDirectionHint, "supplier_delivery");
@@ -143,7 +183,8 @@ try {
       await dialog.getByRole("button", { name: "原料退货单", exact: true }).click();
       assert.equal(await dialog.getByRole("button", { name: "上传照片 / PDF", exact: true }).isDisabled(), true);
       await dialog.getByLabel("退货供应商", { exact: true }).selectOption("测试原料厂");
-      await input.setInputFiles({ name: "anonymous-two-pages.pdf", mimeType: "application/pdf", buffer: twoPagePdf() });
+      const pdf = twoPagePdf();
+      await chooseFiles({ name: "anonymous-two-pages.pdf", mimeType: "application/pdf", buffer: pdf });
       await dialog.locator(".raw-material-receive-pages li").nth(1).waitFor();
       assert.equal(await dialog.locator(".raw-material-receive-pages li").count(), 2, "PDF is expanded into ordered pages");
       assert.equal(await dialog.getByLabel("退货供应商", { exact: true }).isDisabled(), true);
@@ -154,6 +195,12 @@ try {
       assert.equal(requests.at(-1).supplierNameHint, "测试原料厂");
       assert.equal(requests.at(-1).documentDirectionHint, "supplier_return");
       assert.deepEqual(requests.at(-1).pages.map(item => item.pdfPageNumber), [1, 2]);
+      const originals = uploads.filter(upload => upload.metadata.captureKind === "document_original");
+      assert.equal(originals.length, 1);
+      assert.equal(originals[0].bytes.equals(pdf), true, "preserve the original document bytes");
+      assert.equal(originals[0].metadata.documentPageCount, 2);
+      const pdfId = `ATT-ANONYMOUS-${uploads.indexOf(originals[0]) + 1}`;
+      assert.deepEqual(requests.at(-1).pages.map(item => item.pdfAttachmentId), [pdfId, pdfId]);
       report.checks.push({ width, scope: "pdf-and-explicit-material-return", passed: true, pages: 2, supplierRequired: true });
     } catch (error) {
       await page.screenshot({ path: `${output}/failed-${width}.png`, fullPage: true });

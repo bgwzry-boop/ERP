@@ -3,6 +3,8 @@ import {
   RAW_MATERIAL_STANDARD_FABRIC_GSM,
   RAW_MATERIAL_STANDARD_HANDLE_GSM,
   parseRawMaterialSpec,
+  rawMaterialRollSpecHeader,
+  rawMaterialRollWidthCm,
   resolveRawMaterialUsage,
 } from "./rawMaterialSpec.js";
 
@@ -28,11 +30,6 @@ function positiveNumber(value) {
   return Number.isFinite(number) && number > 0 ? number : 0;
 }
 
-function widthNumberFromLabel(value) {
-  const match = cleanText(value).match(/\d+(?:\.\d+)?/u);
-  return match ? positiveNumber(match[0]) : 0;
-}
-
 function formatWidthNumber(value) {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
 }
@@ -54,25 +51,15 @@ export function resolveRollWidth(inbound = {}, roll = {}) {
 }
 
 export function resolveRollSpecification(inbound = {}, roll = {}) {
+  const header = rawMaterialRollSpecHeader(roll, inbound);
   const evidence = [
-    roll.materialCategory,
-    roll.productName,
-    roll.materialType,
-    roll.specDisplay,
-    roll.spec,
-    inbound.materialCategory,
-    inbound.productName,
-    inbound.materialType,
-    inbound.specDisplay,
-    inbound.spec,
+    roll.materialCategory, roll.productName, roll.materialType, roll.specDisplay, roll.spec,
+    header.materialCategory, header.productName, header.materialType, header.specDisplay, header.spec,
   ].map(cleanText).filter(Boolean);
-  const explicitWidthCm = positiveNumber(roll.widthCm)
-    || positiveNumber(inbound.widthCm)
-    || widthNumberFromLabel(roll.width);
   const parsedSpec = parseRawMaterialSpec(
-    cleanText(roll.specDisplay || roll.spec || inbound.specDisplay || inbound.spec),
+    roll.spec || roll.specRaw || roll.specDisplay || header.spec || header.specRaw || header.specDisplay,
   );
-  const confirmedWidthCm = explicitWidthCm || positiveNumber(parsedSpec.widthCm);
+  const confirmedWidthCm = rawMaterialRollWidthCm(roll, inbound);
   const resolvedUsage = resolveRawMaterialUsage({ widthCm: confirmedWidthCm, texts: evidence });
   const widthCm = confirmedWidthCm || (resolvedUsage.materialCategory === "提手条" ? RAW_MATERIAL_HANDLE_WIDTH_CM : 0);
   const materialUsage = resolveRawMaterialUsage({ widthCm, texts: evidence });
@@ -83,8 +70,8 @@ export function resolveRollSpecification(inbound = {}, roll = {}) {
     || evidence.some((value) => value === "布料" || value.includes("无纺布"))
   );
   const gramWeightGsm = positiveNumber(roll.gramWeightGsm)
-    || positiveNumber(inbound.gramWeightGsm)
     || positiveNumber(parsedSpec.gramWeightGsm)
+    || positiveNumber(header.gramWeightGsm)
     || (handleStrip ? RAW_MATERIAL_STANDARD_HANDLE_GSM : isKnownFabric ? RAW_MATERIAL_STANDARD_FABRIC_GSM : 0);
   const widthLabel = widthCm
     ? `${formatWidthNumber(widthCm)}cm${handleStrip ? " 提手条" : ""}`
@@ -101,7 +88,7 @@ export function resolveRollSpecification(inbound = {}, roll = {}) {
     gramWeightLabel,
     fullLabel: parsedFullLabel || (widthCm && gramWeightGsm
       ? `${gramWeightLabel} × ${formatWidthNumber(widthCm)}cm`
-      : cleanText(roll.specDisplay || roll.spec || inbound.specDisplay || inbound.spec) || "规格待确认"),
+      : cleanText(roll.specDisplay || roll.spec || header.specDisplay || header.spec) || "规格待确认"),
     isHandleStrip: handleStrip,
   };
 }

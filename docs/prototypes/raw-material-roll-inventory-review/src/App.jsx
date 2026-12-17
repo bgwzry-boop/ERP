@@ -32,6 +32,7 @@ import { BusinessWorkspace } from "./BusinessWorkspaces.jsx";
 import { RawMaterialCostWorkspace } from "./RawMaterialCostWorkspace.jsx";
 import { MoldChangeWorkspace } from "./MoldChangeWorkspace.jsx";
 import { RawMaterialStockOperationsDialog } from "./RawMaterialStockOperationsDialog.jsx";
+import { RawMaterialSupplierReturnEntry } from "../../../../src/features/raw-materials/RawMaterialSupplierReturnEntry.jsx";
 import { RawMaterialPurchasePanel } from "../../../../src/features/raw-materials/RawMaterialPurchasePanel.jsx";
 import { getUiActionState } from "../../../../src/auth/seedPermissions.js";
 import { RawMaterialReceiveDialog } from "../../../../src/features/raw-materials/RawMaterialReceiveDialog.jsx";
@@ -56,7 +57,7 @@ import { GlobalSearch } from "./GlobalSearch.jsx";
 // 那个弹窗出现在浏览器最上面、很容易看漏；挂上后改为屏幕正中间、背景变暗的确认框。
 import { ConfirmDialogHost } from "../../../../src/shared/ui/ConfirmDialogHost.jsx";
 import { SignedPreviewSessionNotice } from "../../../../src/app/SignedPreviewSessionNotice.jsx";
-import { confirmInApp } from "../../../../src/shared/ui/confirmDialog.js";
+import { getAuthWorkspaceIdentity } from "../../../../src/app/useSignedPreviewSessionRenewal.js";
 
 function buildInventoryRolls(inbounds = []) {
   return inbounds.flatMap((inbound) => (inbound.rolls || []).map((roll) => {
@@ -538,16 +539,12 @@ export function App({ permissionContext = defaultPermissionContext }) {
     setReceiveError("");
     try {
       const result = await formal.actions.recognizeRawMaterialPages(request);
-      if (result.source !== "api" || !result.inbound?.id) {
-        setReceiveError(result.error?.message || "正式 OCR 接口没有生成草稿。");
-        return;
-      }
+      if (result.source !== "api" || !result.inbound?.id) return result;
       formal.actions.setReceiptQuery({ keyword: "", receiptStage: receivingReceiptTab(result.inbound) || "全部" });
       setReceiptFocusId(result.inbound.id);
       setReceiveOpen(false);
       navigate("material-receiving");
-    } catch (error) {
-      setReceiveError(error?.message || "送货单文件读取失败。");
+      return result;
     } finally {
       receiveBusyRef.current = false;
       setReceiveBusy(false);
@@ -564,6 +561,7 @@ export function App({ permissionContext = defaultPermissionContext }) {
       {isRawMaterialView && activeView !== "收货录入" ? <header className="workbench-dock">
         <div className="dock-primary">{visibleRawMaterialViews.includes("卷料库存") ? <InventoryStatusCards summary={currentInventorySummary} /> : null}</div>
         <div className="dock-actions">
+          {activeNavId === "roll-inventory" ? <RawMaterialSupplierReturnEntry authState={formal.authState} className="factory-color-entry" onChanged={() => void formal.actions.refreshAll()} /> : null}
           {canManageSupplierColors ? <button className="factory-color-entry" onClick={() => setColorMappingOpen(true)} type="button">厂家颜色资料</button> : null}
           <button className="page-refresh" onClick={() => void formal.actions.refreshAll()} type="button"><ReloadOutlined />刷新</button>
           {isRawMaterialView && activeView !== "收货录入" && visibleRawMaterialViews.includes("收货录入") ? <button className="receive-entry" onClick={openReceive} type="button"><PlusOutlined />收货录入</button> : null}
@@ -580,7 +578,7 @@ export function App({ permissionContext = defaultPermissionContext }) {
       </>}
       </WorkspaceErrorBoundary>
     </main>
-    {receiveOpen ? <RawMaterialReceiveDialog busy={receiveBusy} error={receiveError} inbounds={formal.data.rawMaterialInbounds} onClose={() => { if (!receiveBusyRef.current) setReceiveOpen(false); }} onRecognize={recognizeReceiptPages} /> : null}
+    {receiveOpen ? <RawMaterialReceiveDialog key={getAuthWorkspaceIdentity(formal.authState)} busy={receiveBusy} error={receiveError} inbounds={formal.data.rawMaterialInbounds} onClose={() => { if (!receiveBusyRef.current) setReceiveOpen(false); }} onRecognize={recognizeReceiptPages} /> : null}
     {sourceRoll ? <SourceDialog onClose={() => setSourceRoll(null)} roll={sourceRoll} /> : null}
     {stockOperation ? <RawMaterialStockOperationsDialog key={`${stockOperation.source}:${stockOperation.id}`} formal={formal} inboundId={stockOperation.source} rollId={stockOperation.id} onClose={() => setStockOperation(null)} /> : null}
     {colorMappingOpen ? <RawMaterialSupplierColorMappingDialog

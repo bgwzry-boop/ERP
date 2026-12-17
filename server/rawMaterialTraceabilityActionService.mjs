@@ -6,7 +6,7 @@ import { requireRawMaterialIssueAssignment } from "../shared/rawMaterialIssueAss
 import { rawMaterialRecordIdentitySuffix } from "../shared/rawMaterialRecordIdentity.js";
 import { rawMaterialRollFacts } from "../shared/rawMaterialRollFacts.js";
 import { normalizeRawMaterialMachineId, resolveRawMaterialProductionTaskMatch } from "./rawMaterialInboundRecordService.mjs";
-import { assertWholeRollIssue } from "../src/domain/rawMaterialWholeRollPolicy.js";
+import { assertWholeRollIssue, rawMaterialRollWidthCm } from "../src/domain/rawMaterialWholeRollPolicy.js";
 import {
   normalizeRawMaterialConsumptionRecords,
   normalizeRawMaterialIssueRecords,
@@ -73,10 +73,11 @@ export function applyRawMaterialTraceabilityAction(input = {}) {
         ...before,
         ...rawMaterialRollFacts(before, selectedRoll),
         materialCategory: selectedRoll?.materialCategory || (selectedRoll?.ocrLineId ? "" : before.materialCategory),
-        widthCm: Number(selectedRoll?.widthCm) > 0 ? Number(selectedRoll.widthCm) : selectedRoll?.ocrLineId ? 0 : before.widthCm,
+        widthCm: rawMaterialRollWidthCm(selectedRoll, before),
       },
       machineId,
       productionTaskId,
+      requirePublishedTask: true,
     });
     const issuePurpose = cleanText(input.body?.issuePurpose) || "生产领料";
     const requestedWeightKg = Number(input.body?.issuedWeightKg ?? input.body?.weightKg);
@@ -442,7 +443,9 @@ export function applyRawMaterialIssueReassignment({ before, workspace, body = {}
   // 卷还在原机台就保持原机台；新订单排在别的机台，就跟着订单换到那台机。
   const rollMachineId = cleanText(roll.machineId);
   const taskMachineId = cleanText(task.machineId ?? task.machine_id);
+  const printPool = !taskMachineId && /丝印|印刷/u.test(cleanText(task.taskType ?? task.task_type));
   const machineId = cleanText(body.machineId)
+    || (printPool ? "丝印车间" : "")
     || (taskMachineId && normalizeRawMaterialMachineId(taskMachineId) !== normalizeRawMaterialMachineId(rollMachineId) ? taskMachineId : rollMachineId)
     || "机边待分配";
   const match = resolveRawMaterialProductionTaskMatch({
@@ -451,10 +454,11 @@ export function applyRawMaterialIssueReassignment({ before, workspace, body = {}
       ...before,
       ...rawMaterialRollFacts(before, roll),
       materialCategory: roll.materialCategory || (roll.ocrLineId ? "" : before.materialCategory),
-      widthCm: Number(roll.widthCm) > 0 ? Number(roll.widthCm) : roll.ocrLineId ? 0 : before.widthCm,
+      widthCm: rawMaterialRollWidthCm(roll, before),
     },
     machineId,
     productionTaskId,
+    requirePublishedTask: true,
   });
   const weightKg = roundWeight(Number(roll.weightKg));
   const newIssueRecordId = `RMI-ISS-${now.slice(0, 10).replaceAll("-", "")}-${rawMaterialRecordIdentitySuffix()}-01`;

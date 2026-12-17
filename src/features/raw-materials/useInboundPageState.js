@@ -1,14 +1,14 @@
 import { getAuthWorkspaceIdentity } from "../../app/useSignedPreviewSessionRenewal.js";
+import { useMobileLabelPrinters } from "./useMobileLabelPrinters.js";
 import { useRawMaterialMeasurement } from "./RawMaterialMeasurementDialog.jsx";
 import { canApplySupplierColorToReview } from "./supplierColorReviewScope.js";
 import { submitInboundAction } from "./submitInbound.js";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { precheckRawMaterialSupplierStatementWorkbook } from "../../domain/rawMaterialSupplierStatementImport.js";
 import { prepareRawMaterialDeliveryNotePages } from "../../services/rawMaterialDeliveryNoteImageClient.js";
 import { buildRawMaterialStockLookup, evaluateRawMaterialOrderSupport } from "../../../shared/rawMaterialInventorySupport.js";
 import { normalizeRawMaterialSupplierColor } from "../../../shared/rawMaterialFactoryColors.js";
-import { buildRawMaterialInboundMetrics, canPrintRawMaterialLabels, canReviewRawMaterialInbound, filterRawMaterialInboundsByKeyword, filterRawMaterialInboundsByTab, formatSupplierPayableAmount } from "../../domain/rawMaterialInboundListState.js";
+import { buildRawMaterialInboundMetrics, canPrintRawMaterialLabels, canReviewRawMaterialInbound, filterRawMaterialInboundsByKeyword, filterRawMaterialInboundsByTab } from "../../domain/rawMaterialInboundListState.js";
 import { RAW_MATERIAL_INBOUND_TABS, selectRawMaterialInboundMetrics } from "./RawMaterialInboundWorkbench.jsx";
 import { listRawMaterialCaptureSupplierOptions } from "../../../shared/rawMaterialSupplierProfiles.js";
 import { buildOcrLineReviewDraft } from "./rawMaterialInboundOcrDraft.js";
@@ -48,12 +48,6 @@ export function useInboundPageState({
   setSelectedId,
   onAction: serverAction,
   onDeliveryNoteRecognize,
-  onStatementReviewDraftCreate,
-  onStatementReviewConfirm,
-  onStatementConfirm,
-  onPayableDraftGenerate,
-  onPaymentConfirm,
-  printerDeviceQa = {},
   firstReleaseMode = false,
   initialDesktopView = "卷料库存",
   authoritativeSelectedId = false,
@@ -63,9 +57,6 @@ export function useInboundPageState({
   const [activeTab, setActiveTab] = useState(RAW_MATERIAL_INBOUND_TABS[0]);
   const [detailTab, setDetailTab] = useState("入库标签");
   const [keyword, setKeyword] = useState("");
-  const [statementImport, setStatementImport] = useState(null);
-  const [statementImportLoading, setStatementImportLoading] = useState(false);
-  const [statementReviewSaving, setStatementReviewSaving] = useState(false);
   const [deliveryNoteOcrLoading, setDeliveryNoteOcrLoading] = useState(false);
   const [deliveryNoteOcrError, setDeliveryNoteOcrError] = useState("");
   const [deliveryNoteOcrProgress, setDeliveryNoteOcrProgress] = useState("");
@@ -108,6 +99,13 @@ export function useInboundPageState({
   const selected = authoritativeSelectedId || mobileStage !== "home" || mobileDetailOpen
     ? inbounds.find((item) => item.id === selectedId && item.status !== "已作废") ?? null
     : visibleRecords.find((item) => item.id === selectedId) ?? visibleRecords[0] ?? null;
+  // The first visible receipt may differ from the workspace's last selection
+  // after filtering. Align them before review, or review itself retires the
+  // selection-bound callback needed to acknowledge this receipt's labels.
+  useEffect(() => {
+    if (!authoritativeSelectedId && desktopView === "收货录入" && mobileStage === "home" && !mobileDetailOpen
+      && selected?.id && selected.id !== selectedId) setSelectedId(selected.id);
+  }, [authoritativeSelectedId, desktopView, mobileStage, mobileDetailOpen, selected?.id, selectedId, setSelectedId]);
   const { handleMeasuredAction: onAction, measurementDialog } = useRawMaterialMeasurement({
     inbounds, selectedId: selected?.id, scope: JSON.stringify([currentUser?.userId, getAuthWorkspaceIdentity(authState), authState?.permissions?.actionPermissions]),
     getUiActionState, onAction: serverAction,
@@ -144,6 +142,7 @@ export function useInboundPageState({
   const mobileOcrReviewActive = selected?.ocrProvider === "tencent_cloud_table_v3" && canReviewRawMaterialInbound(selected);
   const mobileOcrReviewOpen = mobileDetailOpen && mobileOcrReviewActive;
   const mobileSelected = mobileRecordSnapshot?.id === selected?.id ? mobileRecordSnapshot : selected;
+  const printerDeviceQa = useMobileLabelPrinters({ authState, inboundId: mobileSelected?.id, stage: mobileStage });
 
   useEffect(() => {
     if (selected?.id) prepareOcrReviewDraft(selected);
@@ -189,11 +188,17 @@ export function useInboundPageState({
     closeSupplierColorMapping();
   }
 
+  function resetMobileReceiptStep() {
+    setMobileStage("home");
+    setMobileMessage(null);
+    setMobileDetailOpen(false);
+    setMobileRecordSnapshot(null);
+  }
+
   function handleSelectInbound(inboundId) {
     setSelectedId(inboundId);
-    setMobileDetailOpen(false);
+    resetMobileReceiptStep();
     const inbound = inbounds.find((item) => item.id === inboundId);
-    setMobileRecordSnapshot(inbound ?? null);
     prepareOcrReviewDraft(inbound);
   }
 
@@ -388,21 +393,24 @@ export function useInboundPageState({
     setDeliveryNoteOcrResult("");
   }
 
-  async function handleDesktopDeliveryNoteRecognize(event) {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = "";
-    if (!files.length) return;
-    setDeliveryNoteOcrLoading(true);
-    setDeliveryNoteOcrError("");
+  async function handleDesktopDeliveryNoteRecognize(request) {
+    if (!request?.pages?.length || reviewState.disabled || deliveryNoteOcrAbortRef.current) return null;
+    const controller = new AbortController();
+    deliveryNoteOcrAbortRef.current = controller;
     try {
-      const preparedPages = await prepareRawMaterialCapturePages({
-        files,
-        prepareFilePages: prepareRawMaterialDeliveryNotePages,
+      const inbound = await onDeliveryNoteRecognize?.({
+        ...request, dialogHandlesRetry: true, signal: controller.signal,
       });
-      await handleDeliveryNoteRecognize(preparedPages);
+      if (!mountedRef.current || controller.signal.aborted || !inbound?.id) return null;
+      changeTab(inbound.documentDirection === "supplier_return" ? "退货单" : "入库单");
+      setSelectedId(inbound.id);
+      prepareOcrReviewDraft(inbound);
+      resetMobileReceiptStep();
+      return { inbound };
     } catch (error) {
-      setDeliveryNoteOcrError(error?.message || "送货单文件读取失败，请重新选择。");
-      setDeliveryNoteOcrLoading(false);
+      return { error };
+    } finally {
+      if (deliveryNoteOcrAbortRef.current === controller) deliveryNoteOcrAbortRef.current = null;
     }
   }
 
@@ -424,21 +432,13 @@ export function useInboundPageState({
         setOcrReviewSubmitError(getRawMaterialOcrReviewSaveFailureMessage(isSupplierReturn));
         return;
       }
-      let completedInbound = updatedInbound;
-      if (!isSupplierReturn) {
-        const deferredInbound = await onAction?.("暂缓打印卷标", updatedInbound.id, {
-          expectedRevision: updatedInbound.revision,
-          reason: "当前试运行阶段略过现场打印；逐卷卷码已经生成，先保存到原料待补标区。",
-        });
-        if (deferredInbound?.id) completedInbound = deferredInbound;
-      }
-      const completion = resolveRawMaterialOcrReviewCompletion({ isSupplierReturn, completedInbound });
-      setMobileRecordSnapshot(completedInbound);
+      const completion = resolveRawMaterialOcrReviewCompletion({ isSupplierReturn, completedInbound: updatedInbound });
+      setMobileRecordSnapshot(updatedInbound);
       setMobileStage(completion.stage);
       setMobileMessage(completion.message);
       setMobileDetailOpen(false);
       scrollRawMaterialMobileToTop();
-      return completedInbound;
+      return updatedInbound;
     } finally {
       setOcrReviewSubmitting(false);
     }
@@ -492,13 +492,13 @@ export function useInboundPageState({
     }
   }
 
-  async function handlePrintLabels(inboundOverride, preparedFrame) {
+  async function handlePrintLabels(inboundOverride, preparedFrame, mobilePrinter) {
     // 「这批都对，去打印」passes the freshly reviewed inbound; a click passes an event.
     // The print frame is created in that same click, before the review await.
     const frame = isRawMaterialLabelPrintFrame(inboundOverride)
       ? inboundOverride
       : isRawMaterialLabelPrintFrame(preparedFrame) ? preparedFrame : createRawMaterialLabelPrintFrame();
-    const activeInbound = inboundOverride?.id && Array.isArray(inboundOverride.rolls) ? inboundOverride : mobileSelected ?? selected;
+    const activeInbound = inboundOverride?.id && Array.isArray(inboundOverride.rolls) ? inboundOverride : mobilePrinter ? mobileSelected : selected;
     if (!activeInbound || printState.disabled || !canPrintRawMaterialLabels(activeInbound)) {
       frame?.remove();
       return null;
@@ -510,12 +510,17 @@ export function useInboundPageState({
     if (!opened) {
       setPrintSheetInbound(null);
       setOcrReviewSubmitError("打印窗口没有打开。请再点一次打印。");
+      if (mobilePrinter) setMobileMessage({
+        tone: "danger", title: "打印窗口未打开", body: "请检查手机的打印服务，或回办公室电脑打印。",
+      });
       return null;
     }
     setOcrReviewSubmitError("");
     const labelCount = activeInbound.rolls?.filter((roll) => roll.inventoryStatus !== "可用").length || 0;
-    if (!(await confirmInApp({ title: "确认打印结果", message: `请看打印机：${labelCount} 张 76×130 面单都出来了吗？\n没出来就点取消，系统不会记成已打印。`, confirmLabel: "都已打印" }))) {
+    const printerName = mobilePrinter ? `${mobilePrinter.name}（${mobilePrinter.id}）` : "打印机";
+    if (!(await confirmInApp({ title: "确认打印结果", message: `请看${printerName}，${labelCount} 张 76×130 面单都出来了吗？\n没出来就点取消，系统不会记成已打印。`, confirmLabel: "都已打印" }))) {
       setPrintSheetInbound(null);
+      if (!mobilePrinter) return null;
       setMobileMessage({
         tone: "warning",
         title: "没有确认打印成功",
@@ -525,18 +530,32 @@ export function useInboundPageState({
       scrollRawMaterialMobileToTop();
       return null;
     }
-    const result = await onAction?.("打印卷标", activeInbound.id);
+    const result = await onAction?.("打印卷标", activeInbound.id, {
+      expectedRevision: activeInbound.revision,
+      ...(mobilePrinter ? { reason: `手机人工确认 ${mobilePrinter.name}（${mobilePrinter.id}）已出纸 ${labelCount} 张，待贴标核对。` } : {}),
+    });
     setPrintSheetInbound(null);
-    if (!result?.id) {
+    const confirmedRollIds = new Set((result?.rolls ?? [])
+      .filter(roll => roll.labelStatus === "已打印待贴标").map(roll => roll.id));
+    if (result?.id !== activeInbound.id || result.status !== "已打印待贴标"
+      || activeInbound.rolls.some(roll => roll.inventoryStatus !== "可用" && !confirmedRollIds.has(roll.id))) {
+      if (!mobilePrinter) {
+        setOcrReviewSubmitError("打印回执待核对，请刷新本单后再操作。");
+        return null;
+      }
       setMobileMessage({
         tone: "danger",
-        title: "后台没有记录打印结果",
-        body: "卷标状态没有改变。请检查页面提示后重试，不要直接进入贴标。",
+        title: "打印记录待核对",
+        body: "没有收到完整回执。请先刷新核对这张收货单，避免重复打印。",
+        receiptPending: true,
       });
       setMobileStage("print-result");
       scrollRawMaterialMobileToTop();
       return null;
     }
+    // The phone view is mounted even on desktop. Never carry a desktop print
+    // step over to the next receipt (a supplier return has no labels).
+    if (!mobilePrinter) return result;
     setMobileRecordSnapshot(result);
     setMobileMessage(null);
     setMobileStage("print-success");
@@ -548,9 +567,10 @@ export function useInboundPageState({
     const activeInbound = mobileSelected ?? selected;
     if (!activeInbound || activeInbound.status !== "已复核待打印标签" || printState.disabled || !canPrintRawMaterialLabels(activeInbound)) return null;
     const result = await onAction?.("暂缓打印卷标", activeInbound.id, {
-      reason: "现场打印设备暂不可用；逐卷卷码已经生成，先保存到原料待补标区。",
+      expectedRevision: activeInbound.revision,
+      reason: "经手人选择暂不打印，先保存到原料待补标区。",
     });
-    if (!result?.id) {
+    if (result?.id !== activeInbound.id || result.status !== "已入库待补打标签") {
       setMobileMessage({
         tone: "danger",
         title: "待补标状态没有保存",
@@ -580,9 +600,11 @@ export function useInboundPageState({
       setPrintSheetInbound(null);
       return null;
     }
-    const result = await onAction?.("重打卷标", selected.id, { rollId: roll.id, reason: "异常卷重新打印标签。" });
-    if (result) setPrintSheetInbound(null);
-    return result ?? null;
+    try {
+      return await submitInboundAction(onAction, selected, "重打卷标", { rollId: roll.id, reason: "异常卷重新打印标签。" }) ?? null;
+    } finally {
+      setPrintSheetInbound(null);
+    }
   }
 
   async function handleMobileAttach(options) {
@@ -605,10 +627,7 @@ export function useInboundPageState({
     const result = await submitInboundAction(onAction, activeInbound, "本单已贴齐/一键入库", options);
     if (!result?.id) return null;
     setMobileRecordSnapshot(result);
-    const rolls = result.rolls ?? [];
-    const mismatchCount = rolls.filter((roll) => roll.labelStatus === "标签或实物不符/待确认").length;
-    const availableCount = rolls.filter((roll) => roll.inventoryStatus === "可用").length;
-    setMobileStage(mismatchCount > 0 || availableCount !== rolls.length ? "receive-partial" : "receive-complete");
+    setMobileStage(resolveRawMaterialAttachStage(result) ?? "attach");
     scrollRawMaterialMobileToTop();
     return result;
   }
@@ -617,104 +636,6 @@ export function useInboundPageState({
     setActiveTab(tab);
     setKeyword("");
     setDetailTab(tab === "供应商对账" ? "供应商账" : tab === "机边领料" ? (firstReleaseMode ? "扫码出库" : "领料成本") : "入库标签");
-  }
-
-  async function handleSupplierStatementImport(event) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    setStatementImportLoading(true);
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const result = await precheckRawMaterialSupplierStatementWorkbook({
-        bytes,
-        fileName: file.name,
-        supplierName: selected?.supplierName,
-        existingInbounds: inbounds,
-      });
-      setStatementImport(result);
-    } catch (error) {
-      setStatementImport({
-        summary: {
-          status: "blocked",
-          statusLabel: "无法识别",
-          rowCount: 0,
-          matchedRowCount: 0,
-          candidateRowCount: 0,
-          unmatchedRowCount: 0,
-          adjustmentCount: 0,
-          totalWeightKg: 0,
-          totalAmount: 0,
-        },
-        adapter: { label: "供应商 Excel" },
-        fileName: file.name,
-        recommendedAction: "Excel 无法读取，请确认是 .xlsx 文件，或先另存后重新上传。",
-        rows: [],
-        adjustments: [],
-        issues: [{
-          severity: "error",
-          severityLabel: "阻断",
-          message: error?.message || String(error),
-        }],
-      });
-    } finally {
-      setStatementImportLoading(false);
-    }
-  }
-
-  async function handleSaveSupplierStatementReviewDraft() {
-    if (!statementImport || statementReviewSaving) return;
-    setStatementReviewSaving(true);
-    try {
-      const saved = await onStatementReviewDraftCreate?.(statementImport, {
-        supplierName: selected?.supplierName || statementImport.supplierName,
-        fileName: statementImport.fileName,
-        note: "办公室保存供应商月结 Excel 预检结果，等待人工复核。",
-      });
-      if (saved?.reviewId) {
-        setStatementImport((current) => ({
-          ...(current ?? {}),
-          savedReviewId: saved.reviewId,
-        }));
-      }
-    } finally {
-      setStatementReviewSaving(false);
-    }
-  }
-
-  function handleConfirmSupplierStatementReview(reviewId, decision) {
-    onStatementReviewConfirm?.(reviewId, {
-      decision,
-      note: "办公室在原材料页标记月结复核草稿状态；不生成应付或付款。",
-    });
-  }
-
-  function handleConfirmSupplierStatement(reviewId) {
-    onStatementConfirm?.(reviewId, {
-      note: "办公室确认供应商月结对账一致；只进入待财务付款确认，不直接付款。",
-    });
-  }
-
-  function handleGenerateSupplierPayableDraft(reviewId) {
-    onPayableDraftGenerate?.(reviewId, {
-      note: "财务基于已确认供应商月结生成应付草稿；付款仍需另行确认。",
-    });
-  }
-
-  async function handleConfirmSupplierPayment(review) {
-    const payableAmount = Number(review?.supplierPayableDraft?.payableAmount);
-    if (!Number.isFinite(payableAmount) || payableAmount <= 0) return;
-    const supplierName = review?.supplierName || "当前供应商";
-    const payableId = review?.supplierPayableId || "应付草稿待确认";
-    const confirmed = await confirmInApp(
-      `确认已实际向${supplierName}付款？\n应付单：${payableId}\n付款金额：${formatSupplierPayableAmount(payableAmount, money)}\n确认后将写入付款确认和操作日志；不会影响原材料库存。`,
-    );
-    if (!confirmed) return;
-    onPaymentConfirm?.(review.reviewId, {
-      paidAmount: payableAmount,
-      paymentMethod: "银行转账",
-      note: "财务确认供应商应付草稿已实际付款；只记录付款确认，不写原材料库存。",
-    });
   }
 
   return {
@@ -735,9 +656,6 @@ export function useInboundPageState({
     setDetailTab,
     keyword,
     setKeyword,
-    statementImport,
-    statementImportLoading,
-    statementReviewSaving,
     deliveryNoteOcrLoading,
     deliveryNoteOcrError,
     deliveryNoteOcrProgress,
@@ -819,12 +737,6 @@ export function useInboundPageState({
     handleMobileAttach,
     handleMobileOneClickInbound,
     changeTab,
-    handleSupplierStatementImport,
-    handleSaveSupplierStatementReviewDraft,
-    handleConfirmSupplierStatementReview,
-    handleConfirmSupplierStatement,
-    handleGenerateSupplierPayableDraft,
-    handleConfirmSupplierPayment
   };
 }
 

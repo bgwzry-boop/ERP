@@ -424,7 +424,13 @@ export function EmployeeProfileEditor({ review, actionState, onSave }) {
   }, [review?.employeeId, review?.updatedAt]);
 
   function update(field, value) {
-    setDraft((current) => ({ ...current, [field]: value }));
+    setDraft((current) => ({
+      ...current,
+      ...(field === "payrollPositionKey" && review.payrollPositionKey
+        ? { wageEffectiveFrom: value === review.payrollPositionKey ? review.wageEffectiveFrom || "" : "" }
+        : {}),
+      [field]: value,
+    }));
   }
 
   async function save() {
@@ -483,6 +489,10 @@ export function EmployeeProfileEditor({ review, actionState, onSave }) {
             <option value="">待负责人复核</option>
             {PAYROLL_POSITION_CATALOG.map((position) => <option key={position.key} value={position.key}>{position.name} · {position.key}</option>)}
           </select>
+        </label>
+        <label>
+          <span>工资岗位生效日期</span>
+          <input type="date" value={draft.wageEffectiveFrom} min={draft.hireDate || undefined} onChange={(event) => update("wageEffectiveFrom", event.target.value)} />
         </label>
         <label>
           <span>考勤来源</span>

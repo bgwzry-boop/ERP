@@ -53,8 +53,19 @@ try {
   };
   const revision = async (id) => (await pool.query("SELECT revision FROM fulfillment_records WHERE id = $1", [id])).rows[0].revision;
   const printAndConfirm = async (id, key, extra = {}) => {
-    const printed = await services.fulfillmentPrintCommandService.printFulfillment({ workspace: await prepare(), fulfillmentId: id, operatorId: "U-OFFICE-A",
-      body: { documentType: "pickup_note", idempotencyKey: `${key}-print`, ...extra } });
+    let workspace = await prepare();
+    const row = workspace.fulfillments.find((entry) => entry.id === id);
+    const previous = workspace.printRecords.filter((entry) => entry.targetId === id && entry.documentType === "pickup_note" && entry.status === "voided")
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+    if (!row.physicalOutboundAt) {
+      const prep = await services.fulfillmentActionCommandService.recordStockPreparation({ workspace, fulfillmentId: id, operatorId: "U-OFFICE-A",
+        body: { expectedRevision: row.revision, employeeId: "EMP-LIVE-MANAGER-001", preparedQty: row.expectedQty, idempotencyKey: `${key}-prep` } });
+      assert.ok(prep.response, JSON.stringify(prep));
+      workspace = await prepare();
+    }
+    const reprint = previous ? { printAction: "reprint", previousPrintRecordId: previous.printRecordId ?? previous.id, reprintReason: "已作废单据重新打印" } : {};
+    const printed = await services.fulfillmentPrintCommandService.printFulfillment({ workspace, fulfillmentId: id, operatorId: "U-OFFICE-A",
+      body: { documentType: "pickup_note", idempotencyKey: `${key}-print`, ...reprint, ...extra } });
     assert.ok(printed.printJob, JSON.stringify(printed));
     const confirmed = await services.printJobLifecycleService.confirmBrowserPrint({ workspace: await prepare(), printJobId: printed.printJob.printJobId, operatorId: "U-OFFICE-A", body: { confirmed: true, idempotencyKey: `${key}-confirm` } });
     assert.ok(confirmed.printJob, JSON.stringify(confirmed));
@@ -68,6 +79,7 @@ try {
   // 1) 已入对账单（F001：500 个 180 元），对账单已发给客户
   await pool.query("UPDATE statements SET last_sent_at = now() - interval '1 day' WHERE id = 'ST-0629-001'");
   const first = await printAndConfirm("F001", "fix-f001");
+  await pool.query("UPDATE fulfillment_records SET physical_outbound_at = now(), final_delivery_at = now(), status = '已交付' WHERE id = 'F001'");
   assert.equal((await correct("F001", { reason: "", idempotencyKey: "fix-noreason" })).code, "NOTE_CORRECTION_REASON_REQUIRED");
   assert.equal((await correct("F001", { reason: "没改", idempotencyKey: "fix-nothing" })).code, "NOTE_CORRECTION_NOTHING_CHANGED");
   const stale = await services.fulfillmentPrintCommandService.correctFulfillmentNote({ workspace: await prepare(), fulfillmentId: "F001", operatorId: "U-OFFICE-A",
@@ -115,6 +127,30 @@ try {
   assert.equal((await correct("F001", { correctedQty: 470, reason: "再改", idempotencyKey: "fix-settled" })).code, "NOTE_CORRECTION_STATEMENT_SETTLED");
   await pool.query("UPDATE statements SET received_amount = 0 WHERE id = 'ST-0629-001'");
 
+  // 未启用打单扣库：整张作废同时释放本单占用，保留另两单的 500 个。
+  await pool.query(`
+    INSERT INTO order_lines (id, biz_no, order_id, customer_id, product_name, order_type, size, bag_color, handle_type, style, original_qty, fulfillment_method, line_status, created_by)
+    VALUES ('ORD-UNPAID', 'ORD-UNPAID', 'ORD-0629-001', 'C001', '空白袋', '现货有货', '40*30*10', '红色', '普通提', '空白袋', 100, '自提', '待出库', 'U-OFFICE-A');
+    INSERT INTO fulfillment_records (id, biz_no, order_line_id, customer_id, customer_snapshot, method, expected_qty, actual_qty, status, created_by)
+    VALUES ('F-UNPAID', 'F-UNPAID', 'ORD-UNPAID', 'C001', '{"name":"合成客户"}'::jsonb, '自提', 100, 100, '待出库', 'U-OFFICE-A');
+    INSERT INTO inventory_reservations (id, order_line_id, inventory_item_id, reserved_qty, status, created_by)
+    VALUES ('RSV-UNPAID', 'ORD-UNPAID', 'INV-FIX-1', 100, '生效', 'U-OFFICE-A');
+    UPDATE inventory_items SET reserved_qty = reserved_qty + 100 WHERE id = 'INV-FIX-1';
+    INSERT INTO price_snapshots (id, order_line_id, snapshot_type, version_no, bag_price, chargeable_qty, final_amount, created_by)
+    VALUES ('PRICE-UNPAID', 'ORD-UNPAID', 'confirmation', 1, 0.43, 100, 43, 'U-OFFICE-A');
+  `);
+  await printAndConfirm("F-UNPAID", "without-debit");
+  const voidRequest = { voidWhole: true, reason: "整单取消", expectedRevision: await revision("F-UNPAID"), idempotencyKey: "cancel-no-debit" };
+  const voidReceipt = await correct("F-UNPAID", voidRequest);
+  assert.ok(voidReceipt.response?.operationLogId, JSON.stringify(voidReceipt));
+  assert.equal((await correct("F-UNPAID", voidRequest)).response.operationLogId, voidReceipt.response.operationLogId);
+  assert.deepEqual((await pool.query("SELECT reserved_qty, on_hand_qty FROM inventory_items WHERE id='INV-FIX-1'")).rows[0],
+    { reserved_qty: 500, on_hand_qty: 1000 });
+  assert.deepEqual((await pool.query("SELECT reserved_qty, status FROM inventory_reservations WHERE id='RSV-UNPAID'")).rows[0],
+    { reserved_qty: 0, status: "已释放" });
+  assert.deepEqual((await pool.query("SELECT qty_change FROM inventory_ledger_entries WHERE source_id='F-UNPAID' AND source_type='fulfillment_cancel'")).rows,
+    [{ qty_change: -100 }]);
+
   // 4) 打单扣过库存的：整张作废退回库存；改数量按差额退
   const profileWorkspace = { printDeviceRepository: createPostgresPrintDeviceRepository({ postgresClient: client }) };
   const profile = await readCompanyPrintProfile(profileWorkspace);
@@ -129,9 +165,11 @@ try {
 
   await printAndConfirm("F-FIX-1", "fix-f1");
   assert.equal(await stock(), 700, "打单扣 300");
-  assert.equal((await correct("F-FIX-1", { correctedQty: 280, reason: "还没拉走", idempotencyKey: "fix-unbilled" })).code, "NOTE_CORRECTION_NOT_BILLED_YET", "还没入账的改数量去订单里改");
+  assert.equal((await correct("F-FIX-1", { correctedQty: 280, reason: "还没拉走", idempotencyKey: "fix-unbilled" })).code,
+    "NOTE_CORRECTION_VARIANCE_APPROVAL_REQUIRED", "还没交货的预扣单要先登记并批准实数");
   // 模拟拉走入账：对账单一行 300 个 129 元
-  await pool.query(`INSERT INTO statements (id, biz_no, customer_id, period_start, period_end, status, receivable_amount, received_amount, variance_amount, created_by)
+  await pool.query(`UPDATE fulfillment_records SET physical_outbound_at = now(), final_delivery_at = now(), status = '已交付' WHERE id = 'F-FIX-1';
+    INSERT INTO statements (id, biz_no, customer_id, period_start, period_end, status, receivable_amount, received_amount, variance_amount, created_by)
       VALUES ('ST-FIX', 'ST-FIX', 'C001', '2026-11-01', '2026-11-30', '待生成', 129, 0, 129, 'U-OFFICE-A');
     INSERT INTO statement_lines (id, statement_id, order_line_id, fulfillment_id, delivered_qty, chargeable_qty, free_qty, amount, adjustment_amount, final_amount)
       VALUES ('ST-FIX-1', 'ST-FIX', 'ORD-FIX-01', 'F-FIX-1', 300, 300, 0, 129, 0, 129);`);
@@ -201,6 +239,23 @@ try {
     body: { expectedRevision: await revision("F-FIX-1"), correctedQty: 20, reason: "试", idempotencyKey: "chain-stale-1" } }).catch((error) => error);
   assert.equal(staleNet.code ?? staleNet.error?.code, "NOTE_CORRECTION_CHANGED", JSON.stringify(staleNet));
   assert.equal(await stock(), 30, "被拒绝时库存不动");
+  // 已交付纠正增量时，可用库存突然归零，提交时必须重验。重读后仍按实际数量入账并提示盘点。
+  const beforeLock = await prepare();
+  await pool.query("UPDATE inventory_items SET reserved_qty=20, waiting_pickup_locked_qty=5, pending_handling_qty=5 WHERE id='INV-FIX-1'");
+  const quantityChange = { expectedRevision: await revision("F-FIX-1"), correctedQty: 130, reason: "实数 130", idempotencyKey: "stale-available" };
+  const staleAvailable = await services.fulfillmentPrintCommandService.correctFulfillmentNote({
+    workspace: beforeLock, fulfillmentId: "F-FIX-1", operatorId: "U-OFFICE-A", body: quantityChange,
+  });
+  assert.equal(staleAvailable.code, "NOTE_CORRECTION_CHANGED");
+  assert.equal(await stock(), 30);
+  assert.deepEqual(await fixLine(), { delivered_qty: 100, amount: 43 });
+  const shortage = await correct("F-FIX-1", { ...quantityChange, idempotencyKey: "refresh-available" });
+  assert.equal(shortage.response.stockShortfallQty, 30);
+  assert.deepEqual(await fixLine(), { delivered_qty: 130, amount: 55.9 });
+  assert.equal(await stock(), 30);
+  assert.equal(await net(), 100);
+  await printAndConfirm("F-FIX-1", "chain-7");
+
   // 整张作废：把净扣的 100 全部退回
   const voided = await correct("F-FIX-1", { voidWhole: true, reason: "客户不要了", idempotencyKey: "chain-void-01" });
   assert.ok(voided.response, JSON.stringify(voided));
@@ -213,3 +268,5 @@ try {
   if (pool) await pool.end();
   spawnSync("docker", ["rm", "-f", name], { encoding: "utf8" });
 }
+
+await import("./check-stock-paper-workflow-postgres.mjs");

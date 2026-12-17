@@ -61,14 +61,70 @@ jobs:
           node-version: 24
           cache: npm
 
-      - name: Install locked dependencies
-        run: npm ci
+      - name: Install locked dependencies and Chromium before browser checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm ci --prefix docs/prototypes/raw-material-roll-inventory-review
+          npx playwright install chromium
+
+      - name: Run full tests against a task-owned local review
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This runner can persist across jobs. Never attach to a previous preview.
+          for port in 4174 8787; do
+            listeners=$(ss -H -ltn "sport = :$port")
+            if [[ -n "$listeners" ]]; then
+              echo "Local review port $port is already occupied." >&2
+              exit 1
+            fi
+          done
+          umask 077
+          review_dir=$(mktemp -d "$RUNNER_TEMP/erp-release-review.XXXXXXXX")
+          review_pid=
+          stop_review() {
+            if [[ -n "$review_pid" ]] && jobs -pr | grep -Fxq "$review_pid"; then
+              kill -TERM -- "-$review_pid" 2>/dev/null || true
+              wait "$review_pid" 2>/dev/null || true
+            fi
+            rm -rf -- "$review_dir"
+          }
+          trap stop_review EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          setsid env -i PATH="$PATH" CI=true RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" \
+            ERP_OFFICE_SEED_SOURCE=synthetic \
+            ERP_LOCAL_STORAGE_DIR="$review_dir/runtime" npm run review:dev > "$review_dir/review.log" 2>&1 &
+          review_pid=$!
+          check_review_owner() {
+            kill -0 "$review_pid" || return 1
+            local port listener owner
+            for port in 4174 8787; do
+              listener=$(ss -H -ltnp "sport = :$port") || return 1
+              [[ "$listener" =~ pid=([0-9]+), ]] || return 1
+              owner=$(ps -o pgid= -p "${BASH_REMATCH[1]}") || return 1
+              [[ "$owner" -eq "$review_pid" ]] || return 1
+            done
+          }
+          for attempt in {1..60}; do
+            kill -0 "$review_pid"
+            if check_review_owner && curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:4174/ >/dev/null \
+              && curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8787/api/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          check_review_owner
+          node scripts/check-complete-review-preview.mjs
+          npm test
+          check_review_owner
 
       - name: Run code and infrastructure gates
         shell: bash
         run: |
           set -euo pipefail
-          npm test
           npm audit --audit-level=high
           npm run api:validate-openapi
           npm run db:postgres-live:check
@@ -79,7 +135,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx playwright install chromium
           npm run e2e:core
 
       - name: Materialize protected release inputs

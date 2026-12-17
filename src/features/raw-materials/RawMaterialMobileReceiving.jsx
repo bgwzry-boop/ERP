@@ -1,3 +1,5 @@
+import { hasConfirmedRawMaterialAttachment } from "../../../shared/rawMaterialReceiptStage.js";
+import { rawMaterialLabelColor } from "../../../shared/rawMaterialLabelVerification.js";
 import {
   ArrowLeftOutlined,
   CameraOutlined,
@@ -8,7 +10,7 @@ import {
   PrinterOutlined,
   TagOutlined,
 } from "@ant-design/icons";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   canConfirmRawMaterialAttachment,
   canPrintRawMaterialLabels,
@@ -16,7 +18,7 @@ import {
   formatRawMaterialDeliveryNoteNo,
 } from "../../domain/rawMaterialInboundListState.js";
 import { RawMaterialCode39 } from "./RawMaterialLabelPrintSheet.jsx";
-import { formatRawMaterialMobileSpec } from "../../../shared/rawMaterialSpec.js";
+import { formatRawMaterialMobileSpec, rawMaterialRollSpecHeader, rawMaterialRollWidthCm } from "../../../shared/rawMaterialSpec.js";
 import { evaluateRawMaterialOneClickInbound } from "../../domain/rawMaterialWholeRollPolicy.js";
 
 export const RAW_MATERIAL_RECEIVING_STEPS = [
@@ -75,8 +77,9 @@ export function RawMaterialMobileReceiving({
     [records],
   );
   const resumableRecord = pendingRecords[0] ?? null;
-  const stage = selected || mobileStage === "home" ? mobileStage : "home";
   const isSupplierReturn = selected?.documentDirection === "supplier_return";
+  const needsRolls = ["print", "print-success", "print-result", "attach", "receive-partial", "receive-complete", "label-deferred"].includes(mobileStage);
+  const stage = !selected || (needsRolls && (isSupplierReturn || !selected.rolls?.length)) ? "home" : mobileStage;
   const currentStep = getStageStep(stage);
 
   function openRecord(record) {
@@ -316,6 +319,7 @@ function CaptureDeliveryNote({
             <div>
               <strong>已拍 {capturedPages.length} 页</strong>
               <span>请确认同一张{isSupplierReturn ? "退货单" : "送货单"}的页面没有遗漏</span>
+              {capturedPages.some(page => page.documentSourceFile) ? <span>原 PDF 整份留档，只识别预览中保留的页面。</span> : null}
             </div>
             <button disabled={disabled} onClick={onDeliveryNotePagesClear} type="button">清空重拍</button>
           </section>
@@ -465,6 +469,19 @@ function MobilePrintStage({
   showSuccess = false,
 }) {
   const printer = getMobilePrinter(printerDeviceQa);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  async function runPrintAction(action) {
+    if (inFlight.current || printState.disabled) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      await action();
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
   const rolls = selected?.rolls ?? [];
   const pendingRolls = rolls.filter((roll) => (
     roll.inventoryStatus !== "可用" && !String(roll.labelStatus || "").includes("已打印")
@@ -504,14 +521,16 @@ function MobilePrintStage({
         ))}
       </section>
 
-      <MobilePrinterFacts printer={printer} />
+      <MobilePrinterFacts printer={printer} printerDeviceQa={printerDeviceQa} busy={busy || showSuccess} />
 
       {mobileMessage ? <MobileActionMessage message={mobileMessage} /> : null}
-      {!printer.ready ? <p className="raw-material-mobile-stage-note">当前打印机不可用，可更换设备或回办公室电脑打印。</p> : null}
+      {!printerDeviceQa.loading && !printerDeviceQa.devices?.length ? (
+        <p className="raw-material-mobile-stage-note" role="status">{printerDeviceQa.error || "暂无已验收的 76×130 标签机，可回办公室电脑打印。"}</p>
+      ) : null}
       <button
         className="raw-material-mobile-next"
-        disabled={printState.disabled || printerDeviceQa.loading || !printer.ready || pendingRolls.length === 0}
-        onClick={onPrint}
+        disabled={busy || printState.disabled || printerDeviceQa.loading || !printer.ready || pendingRolls.length === 0}
+        onClick={() => printer.ready && pendingRolls.length > 0 && runPrintAction(() => onPrint(undefined, undefined, printer))}
         type="button"
       >
         <PrinterOutlined aria-hidden="true" /> {pendingRolls.length ? `打印 ${pendingRolls.length} 张卷标` : "卷标已打印"}
@@ -519,8 +538,8 @@ function MobilePrintStage({
       {pendingRolls.length && selected?.status === "已复核待打印标签" ? (
         <button
           className="raw-material-mobile-defer-print"
-          disabled={printState.disabled}
-          onClick={onDeferPrint}
+          disabled={busy || printState.disabled}
+          onClick={() => runPrintAction(onDeferPrint)}
           type="button"
         >暂不打印，保存为待补标</button>
       ) : null}
@@ -540,16 +559,20 @@ function MobilePrintStage({
   );
 }
 
-function MobilePrinterFacts({ printer }) {
+function MobilePrinterFacts({ printer, printerDeviceQa, busy }) {
+  const devices = printerDeviceQa.devices ?? [];
   return (
     <section className="raw-material-mobile-printer-facts" aria-label="打印设备">
       <i><PrinterOutlined aria-hidden="true" /></i>
       <div>
-        <small>型号</small>
-        <strong>{printer.name}</strong>
-        <span>{printer.connection}</span>
+        <select aria-label="选择已验收的卷标打印机" disabled={busy || printerDeviceQa.loading || !devices.length}
+          value={printer.id} onChange={event => printerDeviceQa.select?.(event.target.value)}>
+          <option value="">{printerDeviceQa.loading ? "正在读取标签机…" : "请选择标签机"}</option>
+          {devices.map(device => <option key={device.printDeviceId} value={device.printDeviceId}>{device.name} · {device.printDeviceId}</option>)}
+        </select>
+        {printer.ready ? <span>请在系统打印窗口选择同一台标签机。</span> : null}
       </div>
-      <button type="button">更换</button>
+      <button type="button" disabled={busy || printerDeviceQa.loading} onClick={printerDeviceQa.refresh}>刷新</button>
     </section>
   );
 }
@@ -573,11 +596,11 @@ function MobilePrintResult({ message, onHome, onNext, printerDeviceQa, selected,
         <div><dt>收货单</dt><dd>{formatRawMaterialDeliveryNoteNo(selected)}</dd></div>
         <div><dt>打印机</dt><dd>{printer.name}</dd></div>
         <div><dt>标签数</dt><dd>{count} 张不同卷标</dd></div>
-        <div><dt>下一步</dt><dd>{success ? "到实物旁逐卷贴标" : "检查连接后重新打印"}</dd></div>
+        <div><dt>下一步</dt><dd>{success ? "到实物旁逐卷贴标" : message?.receiptPending ? "刷新核对打印记录" : "检查连接后重新打印"}</dd></div>
       </dl>
       <div className="raw-material-mobile-result-actions">
         <button onClick={onHome} type="button">返回首页</button>
-        <button onClick={onNext} type="button">{success ? "开始逐卷贴标" : "重新打印"}</button>
+        {!message?.receiptPending ? <button onClick={onNext} type="button">{success ? "开始逐卷贴标" : "重新打印"}</button> : null}
       </div>
     </section>
   );
@@ -600,7 +623,7 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
         expectedLabelVersion: draft.expectedLabelVersion ?? Math.max(1, Number(roll.labelVersion) || 1),
         matchResult,
         checkedWeightKg: draft.checkedWeightKg ?? roll.weightKg ?? "",
-        checkedColor: draft.checkedColor ?? roll.factoryColor ?? selected?.factoryColor ?? selected?.supplierColor ?? "",
+        checkedColor: draft.checkedColor ?? rawMaterialLabelColor(roll, selected),
         checkedSpec: draft.checkedSpec ?? roll.spec ?? selected?.spec ?? "",
         location: matchResult === "mismatched" ? "原料隔离区" : location,
         verificationNote: draft.verificationNote ?? "",
@@ -619,7 +642,7 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
       [roll.id]: current[roll.id] ?? {
         expectedLabelVersion: Math.max(1, Number(roll.labelVersion) || 1),
         checkedWeightKg: roll.weightKg ?? "",
-        checkedColor: roll.factoryColor ?? selected?.factoryColor ?? selected?.supplierColor ?? "",
+        checkedColor: rawMaterialLabelColor(roll, selected),
         checkedSpec: roll.spec ?? selected?.spec ?? "",
         verificationNote: "",
       },
@@ -671,9 +694,10 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
       {oneClickGate.blocker ? <p className="raw-material-mobile-error" role="status">{oneClickGate.blocker}</p> : null}
       <div className="raw-material-mobile-roll-list">
         {rolls.map((roll, index) => {
-          const completed = roll.inventoryStatus === "可用";
+          const completed = hasConfirmedRawMaterialAttachment(roll);
           const mismatch = roll.labelStatus === "标签或实物不符/待确认";
           const pending = roll.labelStatus === "已打印待贴标" && !completed;
+          const missingWidth = !rawMaterialRollWidthCm(roll, selected);
           const draft = mismatchDrafts[roll.id] ?? {};
           const editingMismatch = mismatchRollId === roll.id;
           const submitting = submittingRollId === roll.id;
@@ -684,13 +708,13 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
                   <span>第 {index + 1} 卷</span>
                   <strong>{roll.id}</strong>
                 </div>
-                <em>{completed ? "已确认" : mismatch ? "异常已隔离" : pending ? "待贴标" : roll.labelStatus || "待处理"}</em>
+                <em>{completed ? "已确认" : mismatch ? "异常已隔离" : pending ? (missingWidth ? "宽幅待核对" : "待贴标") : roll.labelStatus || "待处理"}</em>
               </header>
               <p>{getRollColor(roll, selected)} · {getRollSpec(roll, selected)} · {roll.weightKg ? `${roll.weightKg} kg` : "重量待补"}</p>
               {mismatch ? <small className="raw-material-mobile-roll-warning">这一卷已隔离，不影响其他正确卷继续入库。</small> : null}
               {!completed && pending ? (
                 <div className="raw-material-mobile-roll-actions">
-                  <button disabled={attachState.disabled || Boolean(submittingRollId)} onClick={() => submitRoll(roll, "matched")} type="button">
+                  <button disabled={missingWidth || attachState.disabled || Boolean(submittingRollId)} onClick={() => submitRoll(roll, "matched")} type="button">
                     <CheckCircleOutlined aria-hidden="true" /> {submitting ? "提交中…" : "确认已贴"}
                   </button>
                   <button disabled={attachState.disabled || Boolean(submittingRollId)} onClick={() => openMismatch(roll)} type="button">
@@ -723,6 +747,7 @@ function MobileLabelVerification({ attachState, onAttach, onOneClickInbound, sel
 
 function MobileReceiveResult({ onHome, onReview, partial, selected }) {
   const rolls = selected?.rolls ?? [];
+  const confirmedCount = rolls.filter(hasConfirmedRawMaterialAttachment).length;
   const availableCount = rolls.filter((roll) => roll.inventoryStatus === "可用").length;
   const mismatchCount = rolls.filter((roll) => roll.labelStatus === "标签或实物不符/待确认").length;
   return (
@@ -730,8 +755,8 @@ function MobileReceiveResult({ onHome, onReview, partial, selected }) {
       <div className={`raw-material-mobile-result-banner ${partial ? "is-warning" : "is-success"}`}>
         {partial ? <ExclamationCircleOutlined aria-hidden="true" /> : <CheckCircleOutlined aria-hidden="true" />}
         <div>
-          <strong>{partial ? `${availableCount} 卷已入库，${mismatchCount} 卷已隔离` : `${availableCount} 卷全部入库完成`}</strong>
-          <span>{partial ? "异常卷单独等待处理，已确认的正确卷可以正常使用。" : "标签、实物、操作人和时间均已由后台留痕。"}</span>
+          <strong>{partial ? `${confirmedCount} 卷已入库，${mismatchCount} 卷已隔离` : `${confirmedCount} 卷全部入库完成`}</strong>
+          <span>{partial ? "异常卷单独等待处理，其他卷的收货确认已保留。" : "标签、实物、操作人和时间均已由后台留痕。"}</span>
         </div>
       </div>
       <dl className="raw-material-mobile-result-facts">
@@ -822,26 +847,19 @@ function getMobilePrinter(printerDeviceQa = {}) {
     && record?.summary?.acceptance?.ready === true);
   const mobilePrinterReady = Boolean(selectedDevice?.status === "active" && accepted
     && !printerDeviceQa.loading && !printerDeviceQa.error);
-  // The device projection contains a connection method, not a live connection probe.
-  const connection = printerDeviceQa.loading ? "正在读取设备"
-    : printerDeviceQa.error ? "设备读取失败"
-    : !selectedDevice ? "未选择有效设备"
-    : selectedDevice.status !== "active" ? "设备已停用"
-    : "连接状态待确认";
   return {
-    connection,
+    id: selectedDevice?.printDeviceId || "",
     name: selectedDevice?.name || "未选择打印机",
     ready: mobilePrinterReady,
-    status: !selectedDevice ? "未选择设备" : accepted ? "已有现场验收记录" : "待现场验收",
   };
 }
 
 function getRollColor(roll = {}, selected = {}) {
-  return roll.factoryColor || roll.supplierColor || selected.factoryColor || selected.supplierColor || "颜色待补";
+  return rawMaterialLabelColor(roll, selected) || "颜色待补";
 }
 
 function getRollSpec(roll = {}, selected = {}) {
-  const value = roll.spec || selected.spec || "";
+  const value = roll.spec || roll.specRaw || roll.specDisplay || rawMaterialRollSpecHeader(roll, selected).spec || "";
   return formatRawMaterialMobileSpec(value) || "规格待补";
 }
 
@@ -864,7 +882,7 @@ function formatCompletionTime(record = {}) {
 
 function countResolvedRolls(selected = {}) {
   return (selected.rolls ?? []).filter((roll) => (
-    roll.inventoryStatus === "可用" || roll.labelStatus === "标签或实物不符/待确认"
+    hasConfirmedRawMaterialAttachment(roll) || roll.labelStatus === "标签或实物不符/待确认"
   )).length;
 }
 
@@ -917,8 +935,7 @@ function getStageLabel(stage) {
 
 function getStageStep(stage) {
   if (stage === "return-complete") return 3;
-  if (stage === "label-deferred") return 4;
-  if (stage === "print" || stage === "print-result") return 3;
+  if (stage === "label-deferred" || stage === "print" || stage === "print-result") return 3;
   if (stage === "print-success" || stage === "attach" || stage === "receive-partial" || stage === "receive-complete") return 4;
   return 1;
 }
@@ -935,6 +952,6 @@ export function getReceivingStep(selected) {
     || roll.labelStatus === "标签或实物不符/待确认"
     || roll.inventoryStatus === "待确认"
   ))) return 4;
-  if (rolls.length && rolls.every((roll) => roll.inventoryStatus === "可用")) return 5;
+  if (rolls.length && rolls.every(hasConfirmedRawMaterialAttachment)) return 5;
   return 1;
 }

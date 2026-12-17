@@ -2,6 +2,8 @@
 
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import {
   buildProductionDeploymentManifestReport,
   formatReport,
@@ -14,6 +16,20 @@ const gitState = {
   clean: true,
   commit: "1234567890abcdef1234567890abcdef12345678",
 };
+// A clean checkout has no dist, and an old review bundle can have a perfectly
+// valid index.html. Neither is usable as the account-authenticated frontend.
+const temporary = mkdtempSync(resolve(tmpdir(), "erp-frontend-manifest-"));
+try {
+  const buildReady = () => buildProductionDeploymentManifestReport({ rootDir: temporary, gitState })
+    .checks.find(item => item.key === "build").ready;
+  assert.equal(buildReady(), false);
+  mkdirSync(resolve(temporary, "dist"));
+  writeFileSync(resolve(temporary, "dist/index.html"), '<meta name="erp-app-id" content="bagwin-complete-review-4174">');
+  assert.equal(buildReady(), false);
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+}
+
 const ready = buildProductionDeploymentManifestReport({
   rootDir,
   nodeVersion: "24.14.0",

@@ -1,3 +1,4 @@
+import { parseCustomerSettlementCycle, settlementCycleHelp } from "../../../../shared/customerSettlementCycle.js";
 import { useEffect, useState } from "react";
 import { getOfficeCustomerProfile, updateOfficeCustomerProfile } from "../../../../src/services/officeOrderApiClient.js";
 
@@ -24,8 +25,10 @@ export function CustomerProfilePanel({ authState, customerId, onSaved }) {
     return () => { live = false; };
   };
   useEffect(load, [customerId, authState]);
+  const cycle = parseCustomerSettlementCycle(form?.settlementCycle);
+  const invalidCycle = form && form.settlementCycle !== state.profile?.settlementCycle && !cycle;
   const save = async () => {
-    if (!form || saving) return;
+    if (!form || saving || invalidCycle) return;
     setSaving(true);
     setNotice("");
     const result = await updateOfficeCustomerProfile({ customerId, authState, ...form, expected: state.profile }, { serverRequired: true });
@@ -55,9 +58,13 @@ export function CustomerProfilePanel({ authState, customerId, onSaved }) {
           {!state.options.includes(form.settlementCycle) ? (
             <label>其他结算周期<input aria-label="其他结算周期" maxLength={20} placeholder="如：10天一结" value={form.settlementCycle ?? ""} onChange={(event) => setForm({ ...form, settlementCycle: event.target.value })} /></label>
           ) : null}
+          {invalidCycle ? <p role="alert">{settlementCycleHelp}</p> : null}
+          {cycle?.days && form.settlementCycle !== cycle.label ? (
+            <p role="status">按{cycle.label}计算，从首次交付当天起算。</p>
+          ) : null}
           <div className="customer-profile-actions">
             <button className="secondary-button" disabled={saving} onClick={() => setForm(null)} type="button">取消</button>
-            <button className="primary" disabled={saving || !String(form.name ?? "").trim()} onClick={() => void save()} type="button">{saving ? "正在保存…" : "保存客户资料"}</button>
+            <button className="primary" disabled={saving || invalidCycle || !String(form.name ?? "").trim()} onClick={() => void save()} type="button">{saving ? "正在保存…" : "保存客户资料"}</button>
           </div>
         </div>
       ) : (

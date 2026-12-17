@@ -1,8 +1,14 @@
-import { resolveWarehouseInstructionQuantity } from "./warehouseInstructionQuantityService.mjs";
-import { packageAnchorId, packageContents, isActivePackage } from "../../shared/packageContents.js";
+import { orderBillId, orderBillIdPattern, orderBillScope } from "./orderStatementScope.mjs";
+import { customerCycle, deliveryPeriodEvidence } from "./customerStatementPeriod.mjs";
+import { cancellationReservations } from "./fulfillmentReservationRelease.mjs";
+import { captureWarehouseInstruction, mayReportDeductedPaperMismatchBeforeHandoff, resolveWarehouseInstructionQuantity } from "./warehouseInstructionQuantityService.mjs";
+import { netDeductedFulfillmentQuantity, netDeductedStockByItem } from "../fulfillmentNoteCorrectionTransaction.mjs";
+import { isDirectStockShipment, latestStockPreparation, stockPreparationAction, voidNoteStatuses } from "../../shared/fulfillmentNoteReadiness.js";
+import { packageAnchorId } from "../../shared/packageContents.js";
+import { outboundPackageEvidence } from "./outboundPackageEvidence.mjs";
 import { confirmPackageGroupLoaded } from "./packageGroupLoadService.mjs";
 import { findDriverDeliveryExceptionReason } from "../../shared/driverDeliveryExceptionReasons.js";
-import { normalizeOrderType } from "../../shared/orderRouting.js";
+import { isDirectProductionOrderType } from "../../shared/orderRouting.js";
 import { hasTrustedWarehousePaper } from "../../shared/warehousePaperTrust.js";
 import { normalizeCarrierHandoffTimestamp, carrierFinalDeliveryPayload } from "../../shared/fulfillmentHandoffTime.js";
 import { prepareDriverDeliveryExceptionResolution } from "./driverDeliveryExceptionResolutionPolicy.mjs";
@@ -11,7 +17,7 @@ import { matchesDeliveryEvidenceSnapshot } from "../../shared/deliveryEvidenceSn
 import { allocateFulfillmentAmount } from "../../shared/fulfillmentAmountAllocation.mjs";
 import { captureFulfillmentBillingSnapshot, selectFulfillmentPriceSnapshot } from "./fulfillmentBillingSnapshotService.mjs";
 import { resolveFulfillmentBillingQuantity } from "./fulfillmentBillingQuantityService.mjs";
-import { findAvailableFulfillmentDriver } from "./fulfillmentOperatorCandidatesService.mjs";
+import { findAvailableFulfillmentDriver, findAvailableWarehouseExecutor } from "./fulfillmentOperatorCandidatesService.mjs";
 import { validateBusinessAttachment } from "./businessAttachmentValidationService.mjs";
 import { createDeliveryEvidencePolicyService } from "./deliveryEvidencePolicyService.mjs";
 import { createInventoryReservationPolicyService } from "./inventoryReservationPolicyService.mjs";
@@ -110,6 +116,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     resolveFulfillmentQuantityVariance,
     handoffPaperOutboundDocument,
     recordWarehouseOutboundExecution,
+    recordStockPreparation,
     updateFulfillmentStatus,
     cancelFulfillment,
     reviewDeliveryEvidence,
@@ -197,7 +204,9 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     if (!fulfillmentException) {
       return businessError(409, "FULFILLMENT_QUANTITY_VARIANCE_NOT_OPEN", "当前出库任务没有待处理的数量差异。");
     }
-    const expectedQty = Math.max(0, Math.trunc(Number(fulfillmentException.expectedQty ?? before.expectedQty ?? before.qty ?? 0)));
+    // Replacing a corrected paper may report a difference against that paper's count.
+    // The approval still uses the original order quantity for the next paper and billing.
+    const expectedQty = Math.max(0, Math.trunc(Number(before.expectedQty ?? before.qty ?? fulfillmentException.expectedQty ?? 0)));
     const actualQty = Math.max(0, Math.trunc(Number(fulfillmentException.actualQty ?? before.actualQty ?? 0)));
     const resolvedAt = nowIso(now);
     const after = {
@@ -209,7 +218,8 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
         ? "待作废纸单"
         : resolutionResult === "暂停等待确认"
           ? before.paperOutboundStatus
-          : "待重新打印",
+          : fulfillmentException.reasonCode === "packing_physical_difference" && !before.paperOutboundDocumentId && !before.stockDeductedAt
+            ? "待生成纸单" : "待重新打印",
     };
     const updatedException = {
       ...fulfillmentException,
@@ -308,6 +318,9 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
   async function handoffPaperOutboundDocument({ workspace, fulfillmentId, body = {}, operatorId }) {
     const before = findFulfillment(workspace, fulfillmentId);
     if (!before) return notFound("FULFILLMENT_NOT_FOUND");
+    if (["已取消", "已作废"].includes(cleanText(before.status))) {
+      return businessError(409, "FULFILLMENT_CLOSED", "这次交付已取消，纸单不能再交给库房。");
+    }
     const revisionError = validateFulfillmentRevision(before, body);
     if (revisionError) return revisionError;
     if (before.legacyStateReviewRequired === true) {
@@ -341,7 +354,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     };
     const after = {
       ...before,
-      status: "待库房备货",
+      status: before.status === "已备货" ? "已备货" : "待库房备货",
       paperOutboundStatus: "已交库房",
       paperOutboundDocumentId: nextPaperDocument.paperOutboundDocumentId ?? nextPaperDocument.id,
       legacyStateReviewRequired: false,
@@ -374,6 +387,61 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     });
   }
 
+  async function recordStockPreparation({ workspace, fulfillmentId, body = {}, operatorId }) {
+    const before = findFulfillment(workspace, fulfillmentId);
+    if (!before) return notFound("FULFILLMENT_NOT_FOUND");
+    const idempotencyPayload = { ...body, fulfillmentId, operatorId };
+    const replay = await workspace.fulfillmentActionTransactionRepository?.findStockPreparationReplay?.({ workspace, payload: idempotencyPayload });
+    if (replay) return success({ fulfillmentId, status: replay.fulfillment.status, operationLogId: replay.operationLogId, replayed: true });
+    const revisionError = validateFulfillmentRevision(before, body);
+    if (revisionError) return revisionError;
+    const orderLineId = before.orderLineId ?? before.lineId;
+    const orderLine = findOrderLine(workspace, orderLineId);
+    if (!isDirectStockShipment(workspace, before, orderLine) || voidNoteStatuses.includes(orderLine.lineStatus ?? orderLine.status)
+      || before.legacyStateReviewRequired || before.physicalOutboundAt
+      || before.loadedAt || before.finalDeliveryAt || before.deliveredAt
+      || ["已取消", "已作废", "已完成", "已交付", "已拉走", "待补货", "数量差异待处理", "无法出库"].includes(before.status)) {
+      return businessError(409, "STOCK_PREPARATION_UNAVAILABLE", "本批货当前不能登记备货，请核对订单和出库状态。");
+    }
+    const document = findPaperOutboundDocument(workspace, fulfillmentId);
+    if (hasTrustedWarehousePaper(document, findFulfillmentPrintRecord(workspace, document?.printRecordId), fulfillmentId)) {
+      return businessError(409, "STOCK_PREPARATION_PAPER_ACTIVE", "这批货已有有效纸单，请在库房实际执行里办理。");
+    }
+    const employee = findAvailableWarehouseExecutor(workspace, cleanText(body.employeeId));
+    const qty = body.preparedQty;
+    const requiredQty = captureWarehouseInstruction(workspace, before).instructionQty;
+    const location = cleanText(body.location);
+    const note = cleanText(body.note);
+    if (!employee || !Number.isSafeInteger(qty) || qty < 0 || qty > 10_000_000) {
+      return businessError(422, "STOCK_PREPARATION_INPUT_REQUIRED", "请选实际备货人并填写实点数量。");
+    }
+    if (!requiredQty || location.length > 80 || note.length > 200 || (qty !== requiredQty && !note)) {
+      return businessError(422, "STOCK_PREPARATION_INPUT_INVALID", "请核对本批应出数量。实际数量有差异时请写明原因。");
+    }
+    if (!cleanText(body.idempotencyKey)) {
+      return businessError(422, "IDEMPOTENCY_KEY_INVALID", "缺少本次提交标识，请重新提交。");
+    }
+    const stockPreparation = {
+      orderLineId, method: before.method, quantity: qty, requiredQty,
+      employeeId: employee.id, employeeName: employee.name, recordedBy: operatorId, recordedAt: nowIso(now),
+      location, note, fulfillmentRevision: normalizeRevision(before.revision) + 1,
+    };
+    const after = { ...before, status: qty === requiredQty ? "已备货" : before.status === "已备货" ? "待出库" : before.status };
+    const transaction = await recordFulfillmentAction(workspace, {
+      workspace,
+      idempotencyKey: body.idempotencyKey,
+      idempotencyPayload,
+      fulfillment: buildFulfillmentActionRecord(workspace, after, {
+        actualQty: before.actualQty ?? null, confirmedBy: before.confirmedBy ?? "", createdBy: before.createdBy ?? "",
+      }),
+      operationLog: buildOperationLog(workspace, {
+        targetType: "fulfillment", targetId: fulfillmentId, action: stockPreparationAction, operatorId,
+        before: latestStockPreparation(workspace, before, requiredQty), after: { stockPreparation, status: after.status }, reason: note,
+      }),
+    });
+    return success({ fulfillmentId, status: transaction.fulfillment?.status ?? after.status, operationLogId: transaction.operationLogId });
+  }
+
   async function recordWarehouseOutboundExecution({ workspace, fulfillmentId, body = {}, operatorId }) {
     const before = findFulfillment(workspace, fulfillmentId);
     if (!before) return notFound("FULFILLMENT_NOT_FOUND");
@@ -382,6 +450,9 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       statementCandidate: false, operationLogId: replay.operationLogId, replayed: true });
     const revisionError = validateFulfillmentRevision(before, body);
     if (revisionError) return revisionError;
+    if (["已取消", "已作废"].includes(before.status)) {
+      return businessError(409, "WAREHOUSE_EXECUTION_FULFILLMENT_CLOSED", "已取消或作废的出库任务不能登记库房结果。");
+    }
     if (before.legacyStateReviewRequired === true) {
       return businessError(409, "FULFILLMENT_LEGACY_REVIEW_REQUIRED", "Historical fulfillment state must be reviewed before warehouse execution is recorded.");
     }
@@ -397,7 +468,8 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       || !hasTrustedWarehousePaper(paperDocument, findFulfillmentPrintRecord(workspace, paperDocument.printRecordId), fulfillmentId)) {
       return businessError(409, "WAREHOUSE_CURRENT_PRINT_REQUIRED", "请等待当前出库单真实打印成功；作废、旧版或未打印纸单不能登记库房结果。");
     }
-    if (executionResult !== "已备货" && paperDocument.status !== "已交库房") {
+    if (executionResult !== "已备货" && paperDocument.status !== "已交库房"
+      && !mayReportDeductedPaperMismatchBeforeHandoff(workspace, before, executionResult)) {
       return businessError(409, "WAREHOUSE_EXECUTION_PAPER_HANDOFF_REQUIRED", "Warehouse execution requires the current paper outbound document to be handed to the warehouse first.");
     }
     const physicalExecutorEmployeeId = cleanText(body.physicalExecutorEmployeeId);
@@ -430,10 +502,9 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       return businessError(422, "WAREHOUSE_QUANTITY_MISMATCH_REQUIRED", "数量不符 requires an actual quantity different from the paper instruction.");
     }
 
-    if (executionResult === "实物已出库" && packageAnchorId(before)) {
-      const packages=(workspace.packages??[]).filter(p=>isActivePackage(p)&&p.fulfillmentId===packageAnchorId(before));
-      const packed=packages.flatMap(packageContents).filter(i=>i.fulfillmentId===fulfillmentId).reduce((sum,i)=>sum+Number(i.packedQty),0);
-      if(packed!==actualQty||!packages.length||packages.some(p=>p.status!=="已打印标签"||!(workspace.printRecords??[]).some(r=>(r.id??r.printRecordId)===p.labelPrintRecordId&&["printed","reprinted"].includes(r.status))))return businessError(409,"PACKING_GROUP_WAREHOUSE_LABEL_REQUIRED","包内实物数量须与本次纸单一致，且本组全部挂牌已可信打印成功，才能登记实物出库。");
+    if (executionResult === "实物已出库") {
+      const packing = outboundPackageEvidence(workspace, before, actualQty);
+      if (!packing.ready) return businessError(409, packing.code, packing.reason);
     }
     const method = mapFulfillmentMethod(before.method);
     const nextStatus = resolveWarehouseExecutionFulfillmentStatus(executionResult, method);
@@ -688,6 +759,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
       confirmedBy: operatorId,
     };
     const inventoryRelease = buildCancelInventoryRelease(workspace, after, { operatorId, reason });
+    if (inventoryRelease.error) return inventoryRelease;
     const operationLog = buildOperationLog(workspace, {
       targetType: "fulfillment",
       targetId: fulfillmentId,
@@ -1213,6 +1285,10 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     if (inventoryMovements.error) {
       return businessError(409, inventoryMovements.error.code, inventoryMovements.error.message);
     }
+    if (inventoryMovements.inventoryAdjustments.some(row => row.onHandQtyChange < 0)) {
+      const packing = outboundPackageEvidence(workspace, before, actualQty);
+      if (!packing.ready) return businessError(409, packing.code, packing.reason);
+    }
     const statementCandidate = isDeliveryEvidenceRetake ? null : buildFulfillmentStatementCandidate({
       workspace,
       fulfillment: after,
@@ -1595,7 +1671,14 @@ function cleanText(value) {
 
   function buildInventoryMovements(workspace, fulfillment, input = {}) {
     // 负责人 2026-11-08：打送货单 / 自提单时已经扣过库存，之后库房出库、送达、拉走都不再扣。
-    if (cleanText(fulfillment.stockDeductedAt) && input.notePrint !== true) return emptyInventoryMovements("deducted_at_note_print");
+    if (cleanText(fulfillment.stockDeductedAt) && input.notePrint !== true) {
+      const netDeducted = netDeductedFulfillmentQuantity(workspace, fulfillment.fulfillmentId ?? fulfillment.id);
+      const actualQty = Number(input.actualQty ?? fulfillment.actualQty ?? fulfillment.qty);
+      if (netDeducted > 0 && actualQty !== netDeducted) {
+        return inventoryMovementError("WAREHOUSE_STOCK_DEDUCTION_QTY_MISMATCH", `本批库存已净扣 ${netDeducted} 个，与实出 ${actualQty} 个不符。请办公室核对原纸单和扣库流水。`);
+      }
+      return emptyInventoryMovements("deducted_at_note_print");
+    }
     const physicalOutbound = input.physicalOutbound === true || input.notePrint === true;
     if (fulfillment.status !== "已交付" && !physicalOutbound) return emptyInventoryMovements("not_delivered");
     const orderLineId = fulfillment.orderLineId ?? fulfillment.lineId ?? "";
@@ -1603,8 +1686,7 @@ function cleanText(value) {
       (reservation) => reservation.orderLineId === orderLineId && isReleasableInventoryReservation(reservation),
     );
     if (activeReservations.length === 0) {
-      const orderType = normalizeOrderType(findOrderLine(workspace, orderLineId)?.orderType);
-      if (["custom_special", "external_print"].includes(orderType)) return emptyInventoryMovements("production_direct");
+      if (isDirectProductionOrderType(findOrderLine(workspace, orderLineId)?.orderType)) return emptyInventoryMovements("production_direct");
       return input.allowUnreservedInventoryDeduction
         ? buildUnreservedLegacyInventoryMovements(workspace, fulfillment, input)
         : inventoryMovementError("ERP_FULFILLMENT_INVENTORY_CONSERVATION_CONFLICT", "本次出库缺少有效成品库存占用，请先核对订单与库存后再出库。");
@@ -1782,28 +1864,14 @@ function cleanText(value) {
 
   function buildCancelInventoryRelease(workspace, fulfillment, input = {}) {
     const fulfillmentId = fulfillment.fulfillmentId ?? fulfillment.id;
-    const orderLineId = fulfillment.orderLineId ?? fulfillment.lineId ?? "";
-    const activeReservations = (workspace.inventoryReservations ?? []).filter(
-      (reservation) => reservation.orderLineId === orderLineId && isReleasableInventoryReservation(reservation),
-    );
+    const release = cancellationReservations(workspace, fulfillment, isReleasableInventoryReservation);
+    if (release.error) return release;
     const inventoryReservations = [];
-    const inventoryLedgerEntries = [];
     const inventoryAdjustments = [];
-    const projectedReservedByItem = new Map();
-
-    for (const reservation of activeReservations) {
-      const reservedQty = Math.max(0, Number(reservation.reservedQty ?? reservation.qty ?? 0));
-      if (!reservedQty) continue;
-      const reservationId = reservation.reservationId ?? reservation.id;
-      const inventoryItem = findInventoryItem(workspace, reservation.inventoryItemId);
+    const inventoryLedgerEntries = [];
+    for (const { row: reservation, reservationId, qty: reservedQty, before: projectedBefore, after: projectedAfter } of release.holds) {
       inventoryReservations.push({ ...reservation, reservationId, reservedQty: 0, qty: 0, status: "已释放" });
       inventoryAdjustments.push({ inventoryItemId: reservation.inventoryItemId, reservedQtyChange: -reservedQty });
-
-      const projectedBefore = projectedReservedByItem.has(reservation.inventoryItemId)
-        ? projectedReservedByItem.get(reservation.inventoryItemId)
-        : Number(inventoryItem?.reserved ?? 0);
-      const projectedAfter = Math.max(0, projectedBefore - reservedQty);
-      projectedReservedByItem.set(reservation.inventoryItemId, projectedAfter);
       inventoryLedgerEntries.push({
         ledgerId: nextPlainId("LEDGER", `${fulfillmentId}-${reservationId}-CANCEL`),
         inventoryItemId: reservation.inventoryItemId,
@@ -1822,18 +1890,16 @@ function cleanText(value) {
 
     // 负责人 2026-11-08：打单时已经扣了库存的，取消时把扣掉的数量退回库存。
     if (cleanText(fulfillment.stockDeductedAt)) {
-      const deducted = (workspace.inventoryLedgers ?? []).filter((entry) => entry.sourceType === "fulfillment_note_print"
-        && entry.sourceId === fulfillmentId && Number(entry.qtyChange) < 0);
-      const onHandByItem = new Map();
-      for (const entry of deducted) {
-        const qty = Math.abs(Number(entry.qtyChange));
-        const inventoryItem = findInventoryItem(workspace, entry.inventoryItemId);
-        const before = onHandByItem.has(entry.inventoryItemId) ? onHandByItem.get(entry.inventoryItemId) : Number(inventoryItem?.inStock ?? inventoryItem?.onHand ?? 0);
-        onHandByItem.set(entry.inventoryItemId, before + qty);
-        inventoryAdjustments.push({ inventoryItemId: entry.inventoryItemId, onHandQtyChange: qty, reservedQtyChange: 0 });
+      const deducted = netDeductedStockByItem(workspace, fulfillmentId, ["fulfillment_note_print", "fulfillment_note_correction",
+        "fulfillment_note_correction_return", "fulfillment_cancel_note_print_return"]);
+      for (const [inventoryItemId, qty] of deducted) {
+        if (qty <= 0) continue;
+        const inventoryItem = findInventoryItem(workspace, inventoryItemId);
+        const before = Number(inventoryItem?.inStock ?? inventoryItem?.onHand ?? 0);
+        inventoryAdjustments.push({ inventoryItemId, onHandQtyChange: qty, reservedQtyChange: 0 });
         inventoryLedgerEntries.push({
-          ledgerId: nextPlainId("LEDGER", `${fulfillmentId}-${entry.ledgerId ?? entry.id}-RETURN`),
-          inventoryItemId: entry.inventoryItemId,
+          ledgerId: nextPlainId("LEDGER", `${fulfillmentId}-${inventoryItemId}-CANCEL-PAPER-RETURN`),
+          inventoryItemId,
           changeType: "取消出库退回库存",
           qtyBefore: before,
           qtyChange: qty,
@@ -1843,7 +1909,7 @@ function cleanText(value) {
           operatorId: input.operatorId ?? "U-OFFICE-A",
           confirmedBy: input.operatorId ?? "U-OFFICE-A",
           reason: input.reason ?? "取消出库任务",
-          remark: `打单时扣了 ${qty}，取消后退回库存`,
+          remark: `纸单累计净扣 ${qty}，取消后退回库存`,
         });
       }
     }
@@ -1968,6 +2034,23 @@ function statementContainsDeliveryDate(statement, date) {
     normalizeDateInput(start) === start && normalizeDateInput(end) === end && start <= date && date <= end;
 }
 
+function openStatementForDate(statements, customerId, completedDate, requireOpenPeriod) {
+  const matching = statements.filter(statement =>
+    statement.customerId === customerId && statementContainsDeliveryDate(statement, completedDate));
+  if (matching.some(statement => orderBillIdPattern.test(statement.id))) {
+    throw Object.assign(new Error("当天已有每单结清账单，客户结算周期已变更。请先核对账单归属，再确认交付。"),
+      { code: "FULFILLMENT_BILLING_CYCLE_CONFLICT", statusCode: 409 });
+  }
+  const eligibleStatements = matching.filter(statement =>
+    statement.sent !== true && !statement.lastSentAt &&
+    ["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim()));
+  if (requireOpenPeriod && eligibleStatements.length !== matching.length) {
+    throw Object.assign(new Error("实际拉走日期所在账期已发送或关闭，请财务核实后走补记流程，本次未改账。"), { code: "FULFILLMENT_BILLING_PERIOD_CLOSED", statusCode: 409 });
+  }
+  if (eligibleStatements.length > 1) throw Object.assign(new Error("该客户有多个重叠的待入账账期，请先核对账单归属，本次未自动入账。"), {code:"FULFILLMENT_STATEMENT_PERIOD_AMBIGUOUS",statusCode:409});
+  return eligibleStatements[0];
+}
+
 function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine, actualQty, operatorId, completedAt, recordedAt = completedAt, requireOpenPeriod = false }) {
   if (!orderLine || !fulfillment) return null;
   const orderLineId = String(orderLine.id ?? orderLine.orderLineId ?? fulfillment.lineId ?? fulfillment.orderLineId ?? "").trim();
@@ -1989,18 +2072,9 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
 
   const completedDate = normalizeDateInput(completedAt);
   if (!completedDate) throw Object.assign(new Error("交付日期无效，不能自动归入今天的账期。"), {code:"FULFILLMENT_BILLING_DATE_INVALID",statusCode:409});
-  if (requireOpenPeriod && statements.some(statement => statement.customerId === customerId && statementContainsDeliveryDate(statement, completedDate)
-    && (statement.sent === true || !["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim())))) {
-    throw Object.assign(new Error("实际拉走日期所在账期已发送或关闭，请财务核实后走补记流程，本次未改账。"), { code: "FULFILLMENT_BILLING_PERIOD_CLOSED", statusCode: 409 });
-  }
-  const eligibleStatements = statements.filter((statement) =>
-    statement.customerId === customerId &&
-    statementContainsDeliveryDate(statement, completedDate) &&
-    statement.sent !== true &&
-    ["待生成", "待发送", "本期待对账"].includes(String(statement.status ?? "").trim()),
-  );
-  if (eligibleStatements.length > 1) throw Object.assign(new Error("该客户有多个重叠的待入账账期，请先核对账单归属，本次未自动入账。"), {code:"FULFILLMENT_STATEMENT_PERIOD_AMBIGUOUS",statusCode:409});
-  const eligibleStatement = eligibleStatements[0];
+  const scope = customerCycle(workspace, customerId) === "每单结清" ? orderBillScope(workspace, customerId, orderLine) : null;
+  const eligibleStatement = scope ? scope.existing
+    : openStatementForDate(statements, customerId, completedDate, requireOpenPeriod);
 
   const billing = resolveFulfillmentBillingQuantity({ workspace, fulfillment, actualQty });
   const billingSnapshot = captureFulfillmentBillingSnapshot(workspace, orderLineId);
@@ -2008,11 +2082,16 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
   if (!price && workspace.fulfillmentActionTransactionRepository?.kind === "postgres") throw Object.assign(new Error("缺少正式订单价格快照，不能生成交付入账。"), { code: "FULFILLMENT_PRICE_SNAPSHOT_REQUIRED", statusCode: 409 });
   const allocation = allocateFulfillmentAmount({ totalAmount: price?.finalAmount ?? orderLine.amount ?? orderLine.finalAmount, totalChargeableQty: price?.chargeableQty ?? orderLine.qty ?? orderLine.originalQty, chargeableQty: billing.chargeableQty, priorLines: historicalLinks });
   const amount = allocation.amount;
-  const statementId = eligibleStatement?.id ?? createStatementCandidateId(statements, customerId, completedDate);
+  const statementId = eligibleStatement?.id ?? createStatementCandidateId(statements, customerId, completedDate, scope?.orderId);
+  const periodEvidence = deliveryPeriodEvidence(workspace, customerId, completedDate, eligibleStatement, scope?.orderId);
+  const receivable = roundMoney(Number(eligibleStatement?.receivable ?? 0) + amount);
+  const variance = Math.max(0, roundMoney(receivable - Number(eligibleStatement?.received ?? 0)));
   const statement = eligibleStatement
     ? {
         ...eligibleStatement,
-        receivable: roundMoney(Number(eligibleStatement.receivable ?? 0) + amount),
+        ...(scope ? { periodStart: periodEvidence.start, periodEnd: periodEvidence.end,
+          period: `${periodEvidence.start} 至 ${periodEvidence.end}` } : {}),
+        receivable, variance, receivableAmount: receivable, varianceAmount: variance,
         lineIds: [...new Set([...(eligibleStatement.lineIds ?? []), orderLineId])],
         revision: Math.max(1, Number(eligibleStatement.revision ?? 1) || 1) + 1,
       }
@@ -2020,10 +2099,10 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
         id: statementId,
         customerId,
         status: "待生成",
-        receivable: amount,
+        receivable,
         received: 0,
-        variance: 0,
-        period: `${completedDate} 至 ${completedDate}`,
+        variance,
+        period: `${periodEvidence.start} 至 ${periodEvidence.end}`,
         lineIds: [orderLineId],
         sent: false,
         revision: 1,
@@ -2032,6 +2111,7 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
       };
   return {
     statement,
+    periodEvidence,
     billingSnapshot,
     statementLine: {
       id: `STL-${String(fulfillment.id ?? fulfillment.fulfillmentId).replace(/[^a-z0-9-]+/gi, "-")}`,
@@ -2047,8 +2127,10 @@ function buildFulfillmentStatementCandidate({ workspace, fulfillment, orderLine,
   };
 }
 
-function createStatementCandidateId(statements, customerId, completedDate) {
+function createStatementCandidateId(statements, customerId, completedDate, orderId) {
   const datePart = completedDate.replaceAll("-", "");
+  // Two orders confirmed from the same snapshot must not share a sequence number.
+  if (orderId) return orderBillId(datePart, customerId, orderId);
   const sequence = String(statements.length + 1).padStart(3, "0");
   return `ST-${datePart}-${customerId}-${sequence}`;
 }

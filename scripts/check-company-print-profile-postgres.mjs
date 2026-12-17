@@ -1,3 +1,4 @@
+import { confirmFixtureStockPreparation } from "./helpers/confirmFixtureStockPreparation.mjs";
 // P2-07 单据抬头 on a database with every migration applied: the default header is seeded from
 // the old sheet, the office's edit is saved with an audit log, a stale page is refused, and a
 // retried save with the same key does not save twice.
@@ -59,6 +60,7 @@ try {
     Object.assign(w, await w.printJobRepository.loadState());
     return w;
   };
+  await confirmFixtureStockPreparation(services.fulfillmentActionCommandService, await prepare(), "F001", 500, "pickup-note-warehouse-preparation");
   const printed = await services.fulfillmentPrintCommandService.printFulfillment({ workspace: await prepare(), fulfillmentId: "F001", operatorId: "U-OFFICE-A",
     body: { documentType: "pickup_note", printDeviceId: "PRINT-PICKUP-PAPER", pickerName: "印刷工乙", idempotencyKey: "pickup-note-picker-1" } });
   assert.ok(printed.printJob, JSON.stringify(printed));

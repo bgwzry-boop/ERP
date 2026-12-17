@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createApiServer } from "../server/apiServer.mjs";
-import { initialRawMaterialSupplierStatementReviews } from "../src/data/fixtures.js";
+import { initialRawMaterialSupplierStatementReviews, initialRawMaterialInbounds } from "../src/data/fixtures.js";
 import {
   buildListReviewsPayloadQuery,
   buildListReviewsPayloadSql,
@@ -29,6 +29,7 @@ await checkRepository();
 await checkSupplierReturnReconciliation();
 await checkPostgresRepositoryBoundary();
 await checkApi();
+await checkApi(true);
 
 console.log("raw-material supplier statement review API check passed");
 
@@ -63,6 +64,7 @@ async function checkRepository() {
 
   const repository = createLocalRawMaterialSupplierStatementReviewRepository({ storageRoot: repositoryStorageRoot });
   const workspace = repository.loadState();
+  workspace.rawMaterialInbounds = initialRawMaterialInbounds;
   const created = repository.createReviewDraft({
     workspace,
     statementResult: buildStatementResult({ fileName: "baihou-2026-07.xlsx" }),
@@ -84,6 +86,8 @@ async function checkRepository() {
   const listed = repository.listReviews({ workspace, query: { keyword: "白侯" } });
   assert.equal(listed.total, 1, "repository should list saved review drafts");
   assert.equal(listed.metrics.draftCount, 1, "repository metrics should count draft reviews");
+  assert.throws(() => repository.confirmReview({ workspace, reviewId: created.review.reviewId, decision: "一致" }),
+    (error) => error.code === "RAW_MATERIAL_SUPPLIER_REVIEW_UNRESOLVED" && error.details.rowIds.includes("BH-ROW-2"));
 
   const confirmed = repository.confirmReview({
     workspace,
@@ -107,13 +111,13 @@ async function checkRepository() {
         operatorName: "办公室A",
         now: "2026-07-04T03:11:00.000Z",
       }),
-    /must be reviewed as consistent/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_REVIEW_REQUIRED" },
     "statement confirmation should require a consistent manual review",
   );
 
   const consistentDraft = repository.createReviewDraft({
     workspace,
-    statementResult: buildStatementResult({ fileName: "baihou-consistent-2026-07.xlsx" }),
+    statementResult: matchingStatementResult("baihou-consistent-2026-07.xlsx"),
     supplierName: "白侯无纺布",
     fileName: "baihou-consistent-2026-07.xlsx",
     operatorId: "U-OFFICE-A",
@@ -177,7 +181,7 @@ async function checkRepository() {
         operatorName: "财务A",
         now: "2026-07-04T03:16:00.000Z",
       }),
-    /already generated/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_ALREADY_GENERATED" },
     "payable draft should not be generated twice",
   );
   assert.throws(
@@ -192,7 +196,7 @@ async function checkRepository() {
         operatorName: "财务A",
         now: "2026-07-04T03:16:30.000Z",
       }),
-    /exceeds the remaining payable/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING" },
     "supplier payment must not exceed the remaining payable",
   );
 
@@ -227,7 +231,7 @@ async function checkRepository() {
         operatorName: "财务A",
         now: "2026-07-04T03:18:00.000Z",
       }),
-    /already confirmed/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED" },
     "supplier payment should not be confirmed twice",
   );
 
@@ -245,11 +249,12 @@ async function checkSupplierReturnReconciliation() {
   const storageRoot = join(checkStorageRoot, "supplier-return-reconciliation");
   const repository = createLocalRawMaterialSupplierStatementReviewRepository({ storageRoot });
   const workspace = repository.loadState();
-  workspace.rawMaterialInbounds = [buildReviewedSupplierReturn()];
+  workspace.rawMaterialInbounds = [...initialRawMaterialInbounds, buildReviewedSupplierReturn()];
 
   const added = repository.createReviewDraft({
     workspace,
-    statementResult: buildStatementResult({ fileName: "baihou-2026-07.xlsx" }),
+    statementResult: matchingStatementResult("baihou-2026-07.xlsx"),
+    periodStart: "2026-07-01", periodEnd: "2026-07-31",
     supplierName: "白侯无纺布",
     fileName: "baihou-2026-07.xlsx",
     operatorId: "U-OFFICE-A",
@@ -294,7 +299,8 @@ async function checkSupplierReturnReconciliation() {
 
   const duplicateReview = repository.createReviewDraft({
     workspace,
-    statementResult: buildStatementResult({ fileName: "baihou-duplicate-2026-07.xlsx" }),
+    statementResult: matchingStatementResult("baihou-duplicate-2026-07.xlsx"),
+    periodStart: "2026-07-01", periodEnd: "2026-07-31",
     supplierName: "白侯无纺布",
     fileName: "baihou-duplicate-2026-07.xlsx",
     operatorId: "U-OFFICE-A",
@@ -366,7 +372,7 @@ async function checkSupplierReturnReconciliation() {
   });
   assert.equal(outsidePeriod.review.adjustments.some((item) => item.sourceReturnInboundId), false, "a July return must not enter an August payable draft");
 
-  workspace.rawMaterialInbounds = [buildReviewedSupplierReturn({
+  workspace.rawMaterialInbounds = [{ ...initialRawMaterialInbounds.find(row => row.id === "RMI-0704-002"), supplierName: "振恒" }, buildReviewedSupplierReturn({
     id: "RMI-RETURN-RENYI-001",
     supplierName: "人意无纺布销售单",
     deliveryNoteNo: "RY-RET-20260715-001",
@@ -377,11 +383,12 @@ async function checkSupplierReturnReconciliation() {
   })];
   const referencePriceReturn = repository.createReviewDraft({
     workspace,
+    periodStart: "2026-07-01", periodEnd: "2026-07-31",
     statementResult: {
       ...buildStatementResult({ fileName: "renyi-2026-07.xlsx" }),
       supplierName: "振恒",
       fileName: "renyi-2026-07.xlsx",
-      rows: buildStatementResult().rows.map((row) => ({ ...row, supplierName: "振恒", documentDate: "2026-07-04" })),
+      rows: matchingStatementResult("renyi-2026-07.xlsx").rows.map((row) => ({ ...row, supplierName: "振恒", documentDate: "2026-07-04" })),
       adjustments: [],
     },
     supplierName: "振恒",
@@ -432,6 +439,7 @@ async function checkPostgresRepositoryBoundary() {
         return {
         review: {
           ...buildSavedReview(),
+          rows: matchingStatementResult("pg.xlsx").rows,
           reviewId: "RMSR-PG-001",
           status: valuesText.includes("supplier_payment_confirmed")
             ? "已确认付款/已完成"
@@ -481,10 +489,10 @@ async function checkPostgresRepositoryBoundary() {
     query: { keyword: "O'Brien", supplierName: "白侯无纺布", status: "待人工复核", reviewStatus: "draft" },
   }).values, ["待人工复核", "draft", "白侯无纺布", "%O'Brien%"]);
 
-  const workspace = { rawMaterialSupplierStatementReviews: [] };
+  const workspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: initialRawMaterialInbounds };
   const created = await repository.createReviewDraft({
     workspace,
-    statementResult: buildStatementResult({ fileName: "pg.xlsx" }),
+    statementResult: matchingStatementResult("pg.xlsx"),
     supplierName: "白侯无纺布",
     fileName: "pg.xlsx",
     operatorId: "U-OFFICE-A",
@@ -546,6 +554,7 @@ async function checkPostgresRepositoryBoundary() {
     reviewId: created.review.reviewId,
     paidAmount: 1816.14,
     paymentMethod: "银行转账",
+    paymentReferenceNo: "BANK-PG-1",
     note: "财务确认供应商付款",
     operatorId: "U-FINANCE-A",
     operatorName: "财务A",
@@ -562,9 +571,10 @@ async function checkPostgresRepositoryBoundary() {
   );
 }
 
-async function checkApi() {
+async function checkApi(firstRelease = false) {
   const server = createApiServer(withLocalRepositoryFixture({ allowLocalFixture: true,
-    rawMaterialSupplierStatementReviewRepositoryOptions: { storageRoot: apiStorageRoot },
+    ...(firstRelease ? { firstReleaseScope: "raw_material", runtimeMode: "test", applyProductionEnvFile: false } : {}),
+    rawMaterialSupplierStatementReviewRepositoryOptions: { storageRoot: firstRelease ? join(checkStorageRoot, "first-release") : apiStorageRoot },
     rawMaterialSupplierStatementReviewSeeds: [],
   }));
   await listenTestServer(server);
@@ -593,13 +603,29 @@ async function checkApi() {
       body: {
         supplierName: "白侯无纺布",
         fileName: "api-baihou.xlsx",
-        statementResult: buildStatementResult({ fileName: "api-baihou.xlsx" }),
+        statementResult: matchingStatementResult("api-baihou.xlsx"),
       },
     });
     assert.equal(created.status, 200, "office user should save supplier statement review draft");
     assert.equal(created.json.review.reviewStatus, "draft");
     assert.equal(created.json.review.payableEffect, "none");
     const reviewId = created.json.review.reviewId;
+
+    const setPeriodPath = `/api/raw-material-supplier-statement-reviews/${reviewId}/set-period`;
+    const periodBody = { periodStart: "2026-07-01", periodEnd: "2026-07-15", expectedRevision: created.json.review.revision };
+    const warehousePeriod = await postApiJson(baseUrl, setPeriodPath, { userId: "U-WAREHOUSE-A", body: periodBody });
+    assert.equal(warehousePeriod.status, 403);
+    if (firstRelease) {
+      assert.equal(health.firstReleaseScope.scope, "raw_material_only");
+      const { checkSupplierSettlementWorkspace } = await import("./helpers/checkSupplierSettlementWorkspace.mjs");
+      await checkSupplierSettlementWorkspace(baseUrl, created.json.review);
+      return;
+    }
+    const setPeriod = await postApiJson(baseUrl, setPeriodPath, { userId: "U-OFFICE-A", body: periodBody });
+    assert.equal(setPeriod.status, 200);
+    assert.equal(setPeriod.json.review.periodStart, periodBody.periodStart);
+    assert.equal(setPeriod.json.review.periodEnd, periodBody.periodEnd);
+    assert.equal(setPeriod.json.review.revision, periodBody.expectedRevision + 1);
 
     const confirmed = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-review`, {
       userId: "U-OFFICE-A",
@@ -619,6 +645,12 @@ async function checkApi() {
     assert.equal(statementConfirmed.json.review.status, "已确认对账/待付款");
     assert.equal(statementConfirmed.json.review.paymentStatus, "待财务付款确认");
     assert.equal(statementConfirmed.json.review.paymentEffect, "none", "statement confirmation should not confirm payment");
+    const finalizedPeriod = await postApiJson(baseUrl, setPeriodPath, {
+      userId: "U-OFFICE-A",
+      body: { ...periodBody, expectedRevision: statementConfirmed.json.review.revision },
+    });
+    assert.equal(finalizedPeriod.status, 409);
+    assert.equal(finalizedPeriod.json.code, "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_FINALIZED");
 
     const duplicateStatementConfirmation = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-statement`, {
       userId: "U-OFFICE-A",
@@ -663,12 +695,19 @@ async function checkApi() {
     });
     assert.equal(wrongPaymentAmount.status, 409, "supplier payment must not exceed the remaining payable");
 
+    const paymentWithoutEvidence = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-payment`, {
+      userId: "U-FINANCE-A",
+      body: { paidAmount: 1816.14, paymentMethod: "银行转账", paymentReferenceNo: "   " },
+    });
+    assert.equal(paymentWithoutEvidence.status, 422);
+    assert.equal(paymentWithoutEvidence.json.code, "RAW_MATERIAL_SUPPLIER_PAYMENT_REFERENCE_REQUIRED");
+
     const paymentConfirmed = await postApiJson(baseUrl, `/api/raw-material-supplier-statement-reviews/${reviewId}/confirm-payment`, {
       userId: "U-FINANCE-A",
       body: {
         paidAmount: 1816.14,
-        paymentMethod: "银行转账",
-        paymentReferenceNo: "BANK-API-20260704-001",
+        paymentMethod: "现金",
+        paymentVoucherNo: "CASH-API-20260704-001",
         note: "财务确认供应商应付草稿已实际付款",
       },
     });
@@ -678,6 +717,7 @@ async function checkApi() {
     assert.equal(paymentConfirmed.json.review.paymentStatus, "已确认付款");
     assert.equal(paymentConfirmed.json.review.payableStatus, "已付款");
     assert.equal(paymentConfirmed.json.paymentRecord.paidAmount, 1816.14);
+    assert.equal(paymentConfirmed.json.paymentRecord.paymentVoucherNo, "CASH-API-20260704-001");
     assert.equal(paymentConfirmed.json.review.inventoryEffect, "none");
     assert.equal(paymentConfirmed.json.review.paymentEffect, "supplier_payment_confirmed");
 
@@ -708,6 +748,15 @@ async function checkApi() {
   } finally {
     await closeTestServer(server);
   }
+}
+
+function matchingStatementResult(fileName) {
+  const result = buildStatementResult({ fileName });
+  return {
+    ...result,
+    summary: { ...result.summary, matchedRowCount: result.rows.length, candidateRowCount: 0 },
+    rows: result.rows.map((row) => ({ ...row, documentNo: "BH-240704-015", matchingStatus: "matched" })),
+  };
 }
 
 function buildStatementResult(overrides = {}) {

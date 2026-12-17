@@ -226,6 +226,7 @@ SELECT json_build_object(
       'birthDate', COALESCE(employees.birth_date::TEXT, ''),
       'hireDate', COALESCE(employees.hire_date::TEXT, ''),
       'payrollPositionKey', employees.payroll_position_key,
+      'payrollPositionHistory', employees.payroll_position_history_json,
       'baseHourlyWage', employees.base_hourly_wage,
       'positionAllowanceHourly', employees.position_allowance_hourly,
       'wageEffectiveFrom', COALESCE(employees.wage_effective_from::TEXT, ''),
@@ -1016,6 +1017,7 @@ function normalizeRuntimeIdentityEmployeeAccount(record = {}) {
     birthDate: normalizeIsoDate(record.birthDate ?? record.birth_date),
     hireDate: normalizeIsoDate(record.hireDate ?? record.hire_date),
     payrollPositionKey: cleanText(record.payrollPositionKey ?? record.payroll_position_key),
+    payrollPositionHistory: record.payrollPositionHistory ?? record.payroll_position_history_json ?? [],
     baseHourlyWage: nonNegativeNumber(record.baseHourlyWage ?? record.base_hourly_wage),
     positionAllowanceHourly: nonNegativeNumber(
       record.positionAllowanceHourly ?? record.position_allowance_hourly,
@@ -1169,6 +1171,7 @@ function normalizeRuntimeIdentityOperationLog(record = {}) {
       "master_data_employee_account_password",
       "master_data_employee_assignment",
       "master_data_employee_identity_merge",
+      "master_data_employee_profile",
       "master_data_employee_identity_confirmation",
       "phone_self_registration",
       "personnel_phone_registration_assignment",

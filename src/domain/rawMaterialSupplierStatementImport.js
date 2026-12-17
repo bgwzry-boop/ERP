@@ -1,3 +1,4 @@
+import { duplicateSupplierRollIssues, matchSupplierReceipt, statementControlKind, statementItemControlKind, verifyStatementControls } from "../../shared/supplierStatementVerification.js";
 import { readMasterDataWorkbook } from "./masterDataImportPrecheck.js";
 
 export const RAW_MATERIAL_SUPPLIER_STATEMENT_IMPORT_VERSION = "p0-raw-material-supplier-statement-import-v1";
@@ -75,6 +76,14 @@ export function normalizeRawMaterialSupplierStatementWorkbook(workbook, input = 
     issues.push(createIssue("error", "", "", "未识别到供应商对账明细，请确认上传的是月结发货明细 Excel。"));
   }
 
+  for (const item of adjustments) {
+    if (statementItemControlKind(item, matchedRows, adjustments)) Object.assign(item, {
+      adjustmentType: "statement_control", typeLabel: getAdjustmentTypeLabel("statement_control"),
+      calculationStatus: "not_calculated", requiresManualReview: false, isCurrentPeriod: false,
+      note: getAdjustmentNote("statement_control"),
+    });
+  }
+  issues.push(...duplicateSupplierRollIssues(matchedRows, input.existingInbounds ?? []), ...verifyStatementControls(matchedRows, adjustments));
   const summary = buildSummary(matchedRows, adjustments, issues);
   return {
     version: RAW_MATERIAL_SUPPLIER_STATEMENT_IMPORT_VERSION,
@@ -99,7 +108,7 @@ export function detectSupplierStatementAdapter(workbook, input = {}) {
     .map(cleanText)
     .join(" ");
 
-  if (hint.includes("白侯") || sheetNames.includes("对账单") && /重1|重2|重3/.test(allCells)) {
+  if ((hint.includes("白侯") || sheetNames.includes("对账单")) && /重1|重2|重3/.test(allCells)) {
     return knownAdapters.baihou;
   }
   if (hint.includes("北陈") || sheetNames.includes("每日发货明细") || allCells.includes("批号")) {
@@ -318,81 +327,14 @@ function isUsefulHeaderMap(headerMap) {
 }
 
 function applyInboundMatching(rows, existingInbounds, issues) {
-  const inbounds = Array.isArray(existingInbounds) ? existingInbounds : [];
-  return rows.map((row) => {
-    const candidates = inbounds
-      .map((inbound) => scoreInboundCandidate(row, inbound))
-      .filter((candidate) => candidate.score > 0)
-      .sort((left, right) => right.score - left.score);
-    const best = candidates[0] ?? null;
-    const matchingStatus = best?.score >= 90 ? "matched" : best?.score >= 60 ? "candidate" : "unmatched";
-    if (matchingStatus === "unmatched") {
-      issues.push(createIssue("warning", row.sourceSheet, row.sourceRow, `未匹配 ERP 原材料入库记录：${row.documentNo || row.batchNo || row.productName || row.id}`));
+  return rows.map(row => {
+    const match = matchSupplierReceipt(row, existingInbounds);
+    if (match.matchingStatus !== "matched") {
+      const reason = match.matchReasons.join("、") || "未找到同供应商、同方向的有效原单";
+      issues.push(createIssue("warning", row.sourceSheet, row.sourceRow, `${row.documentNo || row.batchNo || row.productName || row.id} 需核对，${reason}。`));
     }
-    return {
-      ...row,
-      matchingStatus,
-      matchedInboundId: best?.inboundId ?? "",
-      matchedRollId: best?.rollId ?? "",
-      matchScore: best?.score ?? 0,
-      matchReasons: best?.reasons ?? [],
-      matchCandidates: candidates.slice(0, 3),
-    };
+    return { ...row, ...match };
   });
-}
-
-function scoreInboundCandidate(row, inbound = {}) {
-  let score = 0;
-  const reasons = [];
-  const documentNo = cleanText(row.documentNo);
-  if (documentNo && documentNo === cleanText(inbound.deliveryNoteNo)) {
-    score += 95;
-    reasons.push("供应商单号精确匹配");
-  }
-  const batchNo = cleanText(row.batchNo);
-  const matchedRoll = (inbound.rolls ?? []).find((roll) => {
-    const supplierRollNo = cleanText(roll.supplierRollNo);
-    return batchNo && (supplierRollNo === batchNo || supplierRollNo.includes(batchNo) || batchNo.includes(supplierRollNo));
-  });
-  if (matchedRoll) {
-    score += 92;
-    reasons.push("批号/卷号匹配");
-  }
-  const supplierName = cleanText(row.supplierName);
-  if (supplierName && cleanText(inbound.supplierName).includes(supplierName.slice(0, 2))) {
-    score += 15;
-    reasons.push("供应商候选一致");
-  }
-  if (textIntersects(row.color, [inbound.supplierColor, inbound.factoryColor])) {
-    score += 15;
-    reasons.push("颜色候选一致");
-  }
-  if (textIntersects(row.spec || row.productName, [inbound.spec, inbound.productName, inbound.materialType])) {
-    score += 15;
-    reasons.push("规格/品名候选一致");
-  }
-  const rowWeight = Number(row.rollWeightKg ?? row.totalWeightKg);
-  if (Number.isFinite(rowWeight) && rowWeight > 0) {
-    const hasNearRollWeight = (inbound.rolls ?? []).some((roll) => {
-      const rollWeight = Number(roll.weightKg);
-      return Number.isFinite(rollWeight) && Math.abs(rollWeight - rowWeight) <= Math.max(0.5, rollWeight * 0.01);
-    });
-    if (hasNearRollWeight) {
-      score += 25;
-      reasons.push("分卷重量候选一致");
-    }
-    const inboundTotalWeight = Number(inbound.totalWeightKg);
-    if (Number.isFinite(inboundTotalWeight) && Math.abs(inboundTotalWeight - rowWeight) <= Math.max(1, inboundTotalWeight * 0.01)) {
-      score += 30;
-      reasons.push("总重量候选一致");
-    }
-  }
-  return {
-    inboundId: inbound.id,
-    rollId: matchedRoll?.id ?? "",
-    score: Math.min(100, score),
-    reasons,
-  };
 }
 
 function buildSummary(rows, adjustments, issues) {
@@ -471,7 +413,10 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
     rowText: text,
     adjustmentType,
   });
-  const reportedAmount = findLastNumber(row.cells);
+  const amountColumn = context.columnIndexes?.get("金额") ?? context.headerMap?.amount;
+  const weightColumn = context.columnIndexes?.get("总重") ?? context.headerMap?.totalWeightKg;
+  const reportedAmount = ["statement_control", "return_adjustment"].includes(adjustmentType) && amountColumn != null
+    ? parseNumber(row.cells[amountColumn]) : findLastNumber(row.cells);
   const quantity = extractAdjustmentQuantity(row.cells, context, text);
   const unitRate = nullableNumber(rule?.unitRate);
   const calculatedAmount =
@@ -484,7 +429,8 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
       : Number.isFinite(reportedAmount)
         ? reportedAmount
         : calculatedAmount;
-  const calculationStatus = getAdjustmentCalculationStatus(reportedAmount, calculatedAmount);
+  const calculationStatus = adjustmentType === "return_adjustment" ? "return_unconfirmed"
+    : getAdjustmentCalculationStatus(reportedAmount, calculatedAmount);
   if (calculationStatus === "different") {
     issues.push(createIssue(
       "warning",
@@ -493,13 +439,14 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
       `${rule.label || "扣项"}按${quantity}件 * ${unitRate}${rule.unit || "元/件"} = ${calculatedAmount}；供应商 footer 金额 ${reportedAmount} 不一致，可能包含退货或其它扣项，需人工拆分确认。`,
     ));
   }
-  const isCurrentPeriod = rule?.currentPeriod === false ? false : adjustmentType !== "reference_balance";
+  const isCurrentPeriod = rule?.currentPeriod !== false && !["reference_balance", "statement_control"].includes(adjustmentType);
   return {
     id: buildStatementRowId("adjustment", sheetName, row.rowNumber, 0),
     supplierName,
     sourceSheet: cleanText(sheetName),
     sourceRow: Number(row.rowNumber) || 0,
     label: text.slice(0, 80),
+    totalWeightKg: weightColumn == null ? null : nullableNumber(parseNumber(row.cells[weightColumn])),
     adjustmentType,
     typeLabel: getAdjustmentTypeLabel(adjustmentType),
     isCurrentPeriod,
@@ -516,6 +463,7 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
 
 function classifyAdjustmentText(text) {
   const value = cleanText(text);
+  if (statementControlKind(value)) return "statement_control";
   if (/历史|欠款|余额|总欠款|上期|期初/.test(value)) return "reference_balance";
   if (/纸管/.test(value)) return "paper_tube_deduction";
   if (/退货|减退货/.test(value)) return "return_adjustment";
@@ -523,6 +471,7 @@ function classifyAdjustmentText(text) {
 }
 
 function getAdjustmentTypeLabel(adjustmentType) {
+  if (adjustmentType === "statement_control") return "合计核对";
   if (adjustmentType === "paper_tube_deduction") return "纸管扣项";
   if (adjustmentType === "return_adjustment") return "退货调整";
   if (adjustmentType === "reference_balance") return "历史欠款/余额参考";
@@ -633,6 +582,8 @@ function summarizeAdjustmentRule(rule = {}) {
 }
 
 function getAdjustmentNote(adjustmentType, rule) {
+  if (adjustmentType === "statement_control") return "仅用于核对明细合计，不重复计入本期应付。";
+  if (adjustmentType === "return_adjustment") return "请核实退货扣款金额及依据。";
   if (adjustmentType === "reference_balance") return "历史欠款 / 余额仅作参考，不进入本期应付草稿。";
   if (adjustmentType === "paper_tube_deduction" && rule) return "按供应商扣项规则计算纸管扣项；需人工确认后才可进入应付草稿。";
   return "footer / 调整项仅作复核，不自动确认付款。";
@@ -663,7 +614,7 @@ function getLineType(row, fallback = "shipment") {
 }
 
 function isAdjustmentRowText(text) {
-  return /合计|纸管|扣|欠款|余额|退货合计|减退货|历史/.test(cleanText(text));
+  return Boolean(statementControlKind(text)) || /合计|纸管|扣|欠款|余额|退货合计|减退货|历史/.test(cleanText(text));
 }
 
 function isBlankRow(cells = []) {
@@ -679,12 +630,6 @@ function inferSupplierNameFromSheet(sheetName) {
   if (text.includes("白侯")) return "白侯无纺布";
   if (text.includes("北陈")) return "北陈辅料";
   return "";
-}
-
-function textIntersects(value, candidates = []) {
-  const source = cleanText(value);
-  if (!source) return false;
-  return candidates.map(cleanText).filter(Boolean).some((candidate) => source.includes(candidate) || candidate.includes(source));
 }
 
 function normalizeDateValue(value) {
@@ -742,7 +687,7 @@ function round2(value) {
 }
 
 function buildStatementRowId(adapterKey, sheetName, rowNumber, index) {
-  const sheetKey = cleanText(sheetName).replace(/\W+/g, "-").slice(0, 24) || "sheet";
+  const sheetKey = encodeURIComponent(cleanText(sheetName)) || "sheet";
   return `RMS-${adapterKey}-${sheetKey}-${rowNumber || 0}-${index || 0}`;
 }
 

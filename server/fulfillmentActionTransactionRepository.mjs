@@ -1,14 +1,20 @@
-import { createLocalNoteCorrectionMethods, createPostgresNoteCorrectionMethods } from "./fulfillmentNoteCorrectionTransaction.mjs";
-import { orderTypeAliasesFor as productionOrderTypeAliasesFor } from "../shared/orderRouting.js";
+import { orderBillFilterSql } from "./services/orderStatementScope.mjs";
+import { matchesDeliveryPeriod, deliveryPeriodGuardSql } from "./services/customerStatementPeriod.mjs";
+import {
+  createLocalNoteCorrectionMethods, createPostgresNoteCorrectionMethods, netDeductedFulfillmentQuantity,
+  netDeductedFulfillmentQuantitySql, operationalPaperNetDeduction,
+} from "./fulfillmentNoteCorrectionTransaction.mjs";
+import { directProductionOrderTypeAliases, isDirectProductionOrderType } from "../shared/orderRouting.js";
 import { AUTO_QUANTITY_TOLERANCE_RATE } from "../shared/quantityTolerance.js";
 // P2-05: produced orders whose outbound may differ from the plan by up to 1% without an office decision.
-const PRODUCTION_MADE_ORDER_TYPE_ALIASES = ["custom_print", "custom_special", "external_print"].flatMap((type) => productionOrderTypeAliasesFor(type));
+const PRODUCTION_MADE_ORDER_TYPE_ALIASES = directProductionOrderTypeAliases();
 import { hasVoidedNoteSource } from "./services/queuedFulfillmentNoteReadiness.mjs";
 import { fulfillmentNoteReadinessSql } from "./fulfillmentNoteReadinessSql.mjs";
-import { fulfillmentNoteReadiness, noteDocumentTypes } from "../shared/fulfillmentNoteReadiness.js";
-import { packageAnchorId } from "../shared/packageContents.js";
-import { resolveWarehouseInstructionQuantity } from "./services/warehouseInstructionQuantityService.mjs";
-import { orderTypeAliasesFor } from "../shared/orderRouting.js";
+import { fulfillmentNoteReadiness, noteDocumentTypes, stockPreparationAction } from "../shared/fulfillmentNoteReadiness.js";
+import { invalidPackageStatuses, packageAnchorId } from "../shared/packageContents.js";
+import { deliveryMethods, outboundPackageEvidence, outboundPackageLabels } from "./services/outboundPackageEvidence.mjs";
+import { captureWarehouseInstruction, mayReportDeductedPaperMismatchBeforeHandoff, resolveWarehouseInstructionQuantity } from "./services/warehouseInstructionQuantityService.mjs";
+import { isReleasableInventoryReservation, releasableInventoryReservationStatuses } from "./services/inventoryReservationPolicyService.mjs";
 import { acceptsWorkspaceRecordVersion } from "./workspaceRecordVersion.mjs";
 import { hasTrustedWarehousePaper } from "../shared/warehousePaperTrust.js";
 import {buildPrintTodoCompletionCtes,completeLocalPrintTodos,printTodoCompletionResultSql} from "./fulfillmentPrintTodoCompletion.mjs";
@@ -67,6 +73,10 @@ export function createLocalFulfillmentActionTransactionRepository() {
     },
     findWarehouseExecutionReplay({ workspace, fulfillmentId, body, operatorId }) {
       return resolveExactActionReplay((workspace.operationIdempotencyRecords ?? []).find(row => row.scope === "fulfillment.record_warehouse_outbound_execution" && row.idempotencyKey === normalizeIdempotencyKey(body.idempotencyKey)), { ...body, operatorId }, fulfillmentId);
+    },
+    findStockPreparationReplay({ workspace, payload }) {
+      return resolveExactActionReplay((workspace.operationIdempotencyRecords ?? []).find(row => row.scope === `fulfillment.${stockPreparationAction}`
+        && row.idempotencyKey === normalizeIdempotencyKey(payload.idempotencyKey)), payload, payload.fulfillmentId);
     },
     findFulfillmentPrintReplay({ workspace, ...request }) {
       const key = normalizeIdempotencyKey(request.body.idempotencyKey);
@@ -169,6 +179,9 @@ function commitLocalFulfillmentAction(input) {
   assertDriverResolutionInput(input);
   const stagedWorkspace = stageLocalFulfillmentWorkspace(workspace);
   assertLocalFulfillmentOperationalBounds(input);
+  if (input.statementCandidate?.periodEvidence && !matchesDeliveryPeriod(workspace, input.statementCandidate)) {
+    throw fulfillmentConflict(input.fulfillment.revision);
+  }
   assertLocalOutboundInventoryConservation(input);
   assertLocalPrintPricingSnapshot(input);
   const beforeDriverResolution = input.operationLog?.action === "resolve_driver_delivery_exception" ? (workspace.fulfillments ?? []).find(item=>(item.id ?? item.fulfillmentId)===(input.fulfillment.id ?? input.fulfillment.fulfillmentId)) : null;
@@ -313,7 +326,8 @@ export function createPostgresFulfillmentActionTransactionRepository(options = {
       resourceLocks: [
         `fulfillment:${fulfillmentId}`,
         ...((packageAnchorId((input.workspace?.fulfillments??[]).find(f=>(f.fulfillmentId??f.id)===fulfillmentId))||packageAnchorId(input.fulfillment)) ? [`packing-group:${packageAnchorId((input.workspace?.fulfillments??[]).find(f=>(f.fulfillmentId??f.id)===fulfillmentId))||packageAnchorId(input.fulfillment)}`] : []),
-        ...(input.finalDeliveryTimeEvidence ? [`carrier-billing-customer:${input.finalDeliveryTimeEvidence.customerId}`] : []),
+        ...((input.statementCandidate?.periodEvidence || input.finalDeliveryTimeEvidence)
+          ? [`carrier-billing-customer:${input.statementCandidate?.periodEvidence?.customerId ?? input.finalDeliveryTimeEvidence.customerId}`] : []),
         ...((input.printRecord || input.printJob || input.paperOutboundDocument) ? [`order-line:${input.fulfillment?.orderLineId ?? input.fulfillment?.lineId ?? ""}`] : []),
         ...(checksOutboundInventory(input) ? [`order-line:${input.fulfillment?.orderLineId ?? input.fulfillment?.lineId ?? ""}`] : []),
         ...((input.statementCandidate?.billingSnapshot ?? input.printBillingSnapshot) ? [`order-line:${(input.statementCandidate?.billingSnapshot ?? input.printBillingSnapshot).orderLineId}`] : []),
@@ -425,6 +439,12 @@ export function createPostgresFulfillmentActionTransactionRepository(options = {
       mergeFulfillmentPrintCurrentState(workspace, current);
       return { ...saved, replayed: true };
     },
+    async findStockPreparationReplay({ payload }) {
+      const key = normalizeIdempotencyKey(payload.idempotencyKey);
+      if (!key) return null;
+      const existing = await queryJson("SELECT json_build_object('requestHash', request_hash, 'response', response_json) AS result FROM operation_idempotency_keys WHERE scope=$1 AND idempotency_key=$2", [`fulfillment.${stockPreparationAction}`, key]);
+      return resolveExactActionReplay(existing, payload, payload.fulfillmentId);
+    },
     async findPrintVoidReplay({ workspace, printRecordId, body, operatorId }) {
       const key = normalizeIdempotencyKey(body.idempotencyKey);
       if (!key) return null;
@@ -443,7 +463,7 @@ export function createPostgresFulfillmentActionTransactionRepository(options = {
     recordFulfillmentAction,
     recordFulfillmentPrint: recordFulfillmentAction,
     // 负责人 2026-11-12：送货单 / 自提单作废重打。
-    ...createPostgresNoteCorrectionMethods({ idempotentTransactionJson }),
+    ...createPostgresNoteCorrectionMethods({ idempotentTransactionJson, queryJson }),
   };
 }
 
@@ -532,11 +552,12 @@ function buildRecordFulfillmentActionTransactionText(input, parameters) {
   if (!fulfillment || !operationLog) {
     throw new Error("Fulfillment and operation log are required for fulfillment action transaction");
   }
+  const packageEvidenceQty = outboundPackageEvidenceQuantity(input, fulfillment, warehouseOutboundExecution);
 
   return `
 BEGIN;
 WITH locked_fulfillment AS MATERIALIZED (
-  SELECT id, revision, order_line_id, status, actual_qty, expected_qty, packing_group_anchor_id, packing_group_revision, physical_outbound_at, loaded_at, final_delivery_at, delivered_at, watermarked_photo_attachment_id, signature_photo_attachment_id, stock_deducted_at
+  SELECT id, revision, order_line_id, method, status, actual_qty, expected_qty, packing_group_anchor_id, packing_group_revision, physical_outbound_at, loaded_at, final_delivery_at, delivered_at, watermarked_photo_attachment_id, signature_photo_attachment_id, stock_deducted_at
   FROM fulfillment_records
   WHERE id = ${parameters.text(fulfillment.fulfillmentId)}
   FOR UPDATE
@@ -565,6 +586,7 @@ locked_print_job AS MATERIALIZED (
 locked_execution_paper_document AS MATERIALIZED (
   ${buildLockedWarehouseExecutionPaperDocumentSql(warehouseOutboundExecution, parameters)}
 ),
+${buildOutboundPackageEvidenceCtes(packageEvidenceQty, parameters)}
 locked_carrier_statements AS MATERIALIZED (
   ${buildLockedCarrierStatementsSql(input, parameters)}
 ),
@@ -614,9 +636,11 @@ fulfillment_write_guard AS MATERIALIZED (
       AND (${fulfillmentOperationalBoundsSql(operationLog.action,fulfillment,parameters)})
       AND (${["print_fulfillment", "confirm_fulfillment_print_from_driver"].includes(operationLog.action) ? fulfillmentNoteReadinessSql(printRecord, fulfillment, parameters, operationLog.action, input.confirmingNoteJob ?? input.printJob) : "TRUE"})
       AND (${operationLog.action === "resolve_driver_delivery_exception" ? `${buildDriverExceptionTodoGuardSql(input,parameters)} AND EXISTS (SELECT 1 FROM locked_driver_exceptions WHERE id=${parameters.text(fulfillmentException?.exceptionId)} AND status=${parameters.text(input.driverExceptionBefore?.status)} AND status NOT IN ('已解决','已作废')) AND ${parameters.text(fulfillment.status)} = (SELECT CASE WHEN (SELECT count(*) FROM locked_driver_exceptions WHERE status NOT IN ('已解决','已作废'))>1 THEN '送货异常' WHEN loaded_at IS NOT NULL THEN '配送中' ELSE '待送货' END FROM locked_fulfillment) AND NOT EXISTS (SELECT 1 FROM operation_logs WHERE id=${parameters.text(operationLog.id)})` : 'TRUE'})
+      AND (${input.statementCandidate?.periodEvidence ? deliveryPeriodGuardSql(input.statementCandidate, parameters) : "TRUE"})
       AND (${buildFulfillmentBillingSnapshotGuard(input.statementCandidate?.billingSnapshot ?? input.printBillingSnapshot, parameters)}),
     'ERP_FULFILLMENT_CONCURRENCY_CONFLICT'
   ) AND erp_require(${buildCarrierHandoffTimeGuardSql(input, fulfillment, parameters)}, 'ERP_CARRIER_HANDOFF_TIME_CONFLICT')
+    ${packageEvidenceQty === null ? "" : `AND erp_require(${buildOutboundPackageEvidenceGuard(packageEvidenceQty, parameters)}, 'ERP_FULFILLMENT_CONCURRENCY_CONFLICT')`}
     ${operationLog.action === "driver_confirm_loaded" ? `AND erp_require_driver_packages(${parameters.text(fulfillment.fulfillmentId)}, ${parameters.text(fulfillment.orderLineId)}, ${parameters.textArray(operationLog.after?.checkedPackageIds ?? [])})` : ""} AS ok
 ),
 package_write_guard AS MATERIALIZED (
@@ -789,7 +813,7 @@ inserted_inventory_ledger_entries AS (
   ${buildInsertInventoryLedgerEntriesSql(inventoryLedgerEntries, parameters)}
 ),
 upserted_statement AS (
-  ${buildUpsertStatementSql(statementCandidate?.statement, statementCandidate?.statementLine, parameters)}
+  ${buildUpsertStatementSql(statementCandidate?.statement, statementCandidate?.statementLine, parameters, input.statementCandidate?.periodEvidence?.orderId)}
 ),
 inserted_statement_line AS (
   ${buildInsertStatementLineSql(statementCandidate?.statementLine, parameters)}
@@ -1924,9 +1948,12 @@ function carrierBusinessDate(input) {
 function buildLockedCarrierStatementsSql(input, parameters) {
   if (!input.finalDeliveryTimeEvidence) return "SELECT NULL::text AS id, NULL::integer AS revision, NULL::text AS status, NULL::timestamptz AS last_sent_at WHERE false";
   const date = carrierBusinessDate(input);
+  const orderId = input.statementCandidate?.periodEvidence?.orderId;
+  const scope = orderId ? orderBillFilterSql(orderId, parameters)
+    : `period_start <= ${parameters.text(date)}::date AND period_end >= ${parameters.text(date)}::date`;
   return `SELECT id, revision, status, last_sent_at FROM statements
     WHERE customer_id = ${parameters.text(input.finalDeliveryTimeEvidence.customerId)}
-      AND period_start <= ${parameters.text(date)}::date AND period_end >= ${parameters.text(date)}::date
+      AND ${scope}
     ORDER BY id FOR UPDATE`;
 }
 
@@ -1965,15 +1992,24 @@ FOR UPDATE OF document, record`;
 
 function buildWarehouseExecutionGuardSql(execution, parameters) {
   if (!execution) return "true";
+  const paperStatus = "(SELECT status FROM locked_execution_paper_document)";
+  const validPaperStage = execution.result === "已备货"
+    ? `${paperStatus} NOT IN ('已作废', 'voided')`
+    : execution.result === "数量不符"
+      ? `(${paperStatus} = '已交库房' OR (${paperStatus} NOT IN ('已作废', 'voided') AND EXISTS (
+        SELECT 1 FROM locked_fulfillment f WHERE f.stock_deducted_at IS NOT NULL
+          AND f.physical_outbound_at IS NULL AND f.loaded_at IS NULL AND f.final_delivery_at IS NULL AND f.delivered_at IS NULL
+          AND f.status NOT IN ('已取消','已作废','已送达','已交付','已提货','已拉走','已完成')
+          AND EXISTS (SELECT 1 FROM inventory_ledger_entries l WHERE l.source_id=f.id AND l.source_type='fulfillment_note_print' AND l.qty_change<0)
+      )))`
+      : `${paperStatus} = '已交库房'`;
   return `(SELECT COUNT(*) FROM locked_execution_paper_document) = 1
+    AND (SELECT status FROM locked_fulfillment) NOT IN ('已取消', '已作废')
     AND (SELECT revision FROM locked_execution_paper_document) = ${parameters.integer(execution.paperDocumentRevision)}
     AND (SELECT print_status FROM locked_execution_paper_document) IN ('printed', 'reprinted')
-    AND (SELECT status FROM locked_execution_paper_document) ${execution.result === "已备货" ? "NOT IN ('已作废', 'voided')" : "= '已交库房'"}
+    AND ${validPaperStage}
     AND (SELECT document_version FROM locked_execution_paper_document) = ${parameters.integer(execution.paperDocumentVersion)}
     ${execution.result === "实物已出库" ? `AND (SELECT COALESCE(p.instruction_qty,f.expected_qty) FROM locked_execution_paper_document p CROSS JOIN locked_fulfillment f)=${parameters.integer(execution.actualQty)}
-    AND (COALESCE((SELECT packing_group_anchor_id FROM locked_fulfillment),'')='' OR (
-     (SELECT sum((item->>'packedQty')::bigint) FROM packages p CROSS JOIN LATERAL jsonb_array_elements(p.contents_json) item WHERE p.fulfillment_id=(SELECT packing_group_anchor_id FROM locked_fulfillment) AND p.status NOT IN('已作废','已失效','voided','invalidated') AND item->>'fulfillmentId'=(SELECT id FROM locked_fulfillment))=${parameters.integer(execution.actualQty)}
-     AND NOT EXISTS(SELECT 1 FROM packages p LEFT JOIN print_records r ON r.id=p.label_print_record_id WHERE p.fulfillment_id=(SELECT packing_group_anchor_id FROM locked_fulfillment) AND p.status NOT IN('已作废','已失效','voided','invalidated') AND (p.status<>'已打印标签' OR r.status IS NULL OR r.status NOT IN('printed','reprinted')))))
     AND (NOT EXISTS(SELECT 1 FROM locked_execution_paper_document WHERE instruction_resolution_id IS NOT NULL OR instruction_decision_id IS NOT NULL)
       AND (SELECT expected_qty FROM locked_fulfillment)=${parameters.integer(execution.actualQty)}
       AND (SELECT COALESCE(actual_qty,expected_qty)=expected_qty AND status NOT IN ('数量差异待处理','待补货','无法出库','送货异常') FROM locked_fulfillment)
@@ -1991,6 +2027,52 @@ function buildWarehouseExecutionGuardSql(execution, parameters) {
            AND f.status NOT IN ('数量差异待处理','待补货','无法出库','送货异常')
            AND l.order_type=ANY(${parameters.textArray(PRODUCTION_MADE_ORDER_TYPE_ALIASES)}) AND COALESCE(l.qty_basis,'pieces')='pieces')
        AND NOT EXISTS(SELECT 1 FROM fulfillment_exceptions e WHERE e.fulfillment_id=(SELECT id FROM locked_fulfillment) AND e.exception_type='quantity_mismatch' AND e.status NOT IN('已解决','已作废'))))` : ""}`;
+}
+
+function outboundPackageEvidenceQuantity(input, fulfillment, execution) {
+  if (execution?.result === "实物已出库") return execution.actualQty;
+  if (["confirm_fulfillment_print_from_driver", "driver_complete_delivery"].includes(input.operationLog?.action)
+    && (input.inventoryAdjustments ?? []).some(row => row.onHandQtyChange < 0)) return fulfillment.actualQty ?? fulfillment.expectedQty;
+  return null;
+}
+
+function buildOutboundPackageEvidenceCtes(quantity, parameters) {
+  if (quantity === null) return "";
+  return `outbound_package_lookup AS MATERIALIZED (
+    SELECT id, order_line_id, COALESCE(NULLIF(packing_group_anchor_id,''),id) AS label_target,
+      (COALESCE(packing_group_anchor_id,'')<>'' OR method=ANY(${parameters.textArray(deliveryMethods)})) AS required
+    FROM locked_fulfillment
+  ),
+  locked_outbound_packages AS MATERIALIZED (
+    SELECT p.id, p.order_line_id, p.status, p.label_print_record_id, p.packed_qty, p.contents_json
+    FROM packages p JOIN outbound_package_lookup f ON p.fulfillment_id=f.label_target
+    WHERE f.required AND p.status <> ALL(${parameters.textArray(invalidPackageStatuses)})
+    ORDER BY p.id FOR SHARE OF p
+  ),
+  locked_outbound_labels AS MATERIALIZED (
+    SELECT r.id FROM print_records r JOIN outbound_package_lookup f ON r.target_id=f.label_target
+    WHERE r.id IN (SELECT label_print_record_id FROM locked_outbound_packages)
+      AND r.target_type='fulfillment' AND r.status IN ('printed','reprinted')
+      AND r.document_type=ANY(${parameters.textArray(outboundPackageLabels)})
+    ORDER BY r.id FOR SHARE OF r
+  ),`;
+}
+
+function buildOutboundPackageEvidenceGuard(quantity, parameters) {
+  return `(NOT COALESCE((SELECT required FROM outbound_package_lookup),false) OR (
+    EXISTS (SELECT 1 FROM locked_outbound_packages)
+    AND NOT EXISTS (
+      SELECT 1 FROM locked_outbound_packages p LEFT JOIN locked_outbound_labels r ON r.id=p.label_print_record_id
+      WHERE p.status<>'已打印标签' OR r.id IS NULL
+    )
+    AND ((SELECT CASE WHEN COUNT(*) FILTER (WHERE COALESCE(item->>'packedQty','') !~ '^[1-9][0-9]{0,9}$'
+      OR item->>'orderLineId' IS DISTINCT FROM f.order_line_id)=0
+      THEN SUM(CASE WHEN item->>'packedQty' ~ '^[1-9][0-9]{0,9}$' THEN (item->>'packedQty')::bigint END) END
+      FROM locked_outbound_packages p CROSS JOIN outbound_package_lookup f
+      CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_array_length(p.contents_json)>0 THEN p.contents_json
+        ELSE jsonb_build_array(jsonb_build_object('fulfillmentId',f.label_target,'orderLineId',p.order_line_id,'packedQty',p.packed_qty)) END) item
+      WHERE item->>'fulfillmentId'=f.id)=${parameters.integer(quantity)}) IS TRUE
+  ))`;
 }
 
 function buildWritePaperOutboundDocumentSql(document, parameters) {
@@ -2293,7 +2375,7 @@ ON CONFLICT (id) DO UPDATE SET
 RETURNING ${todoJsonExpression("todos")} AS result`;
 }
 
-function buildUpsertStatementSql(statement, statementLine, parameters) {
+function buildUpsertStatementSql(statement, statementLine, parameters, orderId) {
   if (!statement) return "SELECT NULL::text AS id, NULL::json AS result WHERE false";
   const receivableIncrement = statementLine
     ? `CASE WHEN EXISTS (
@@ -2328,7 +2410,12 @@ function buildUpsertStatementSql(statement, statementLine, parameters) {
   now()
 )
 ON CONFLICT (id) DO UPDATE SET
+  ${orderId ? `period_start = LEAST(statements.period_start, EXCLUDED.period_start),
+  period_end = GREATEST(statements.period_end, EXCLUDED.period_end),` : ""}
   receivable_amount = statements.receivable_amount + EXCLUDED.receivable_amount,
+  variance_amount = CASE WHEN EXCLUDED.receivable_amount <> 0
+    THEN GREATEST(0, statements.receivable_amount + EXCLUDED.receivable_amount - statements.received_amount)
+    ELSE statements.variance_amount END,
   revision = statements.revision + CASE WHEN EXCLUDED.receivable_amount <> 0 THEN 1 ELSE 0 END,
   updated_at = CASE WHEN EXCLUDED.receivable_amount <> 0 THEN now() ELSE statements.updated_at END
 RETURNING id, ${statementJsonExpression("statements")} AS result`;
@@ -2754,12 +2841,18 @@ function assertLocalFulfillmentOperationalBounds(input) {
    const job = input.confirmingNoteJob ?? input.printJob;
    const record = input.printRecord;
    const historicalReprint = hasVoidedNoteSource(input.workspace, record, confirming ? job : undefined);
-   const readiness = fulfillmentNoteReadiness(input.workspace, current, line,
-     confirming ? { historicalReprint, printedQty: job?.payload?.printTemplate?.fields?.totalQuantity } : { historicalReprint });
+   const readiness = fulfillmentNoteReadiness(input.workspace, current, line, {
+     historicalReprint,
+     requiredStockQty: captureWarehouseInstruction(input.workspace, current).instructionQty,
+     operationalNetDeduction: operationalPaperNetDeduction(input.workspace, current),
+     ...(confirming ? { printedQty: job?.payload?.printTemplate?.fields?.totalQuantity } : {}),
+     onSitePickup: record.documentType === "pickup_note" && record.printAction === "first_print" && !!job?.payload?.request?.onSitePickup?.employeeId,
+   });
    if (!readiness.ready || (current.actualQty ?? null) !== (next.actualQty ?? null)) throw fulfillmentConflict(current.revision);
  }
 
   if (input.warehouseOutboundExecution) {
+    if (["已取消", "已作废"].includes(current.status)) throw fulfillmentConflict(current.revision);
     const execution = input.warehouseOutboundExecution;
     const documents = (input.workspace.paperOutboundDocuments ?? []).filter(row => row.fulfillmentId === id)
       .sort((left, right) => Number(right.documentVersion) - Number(left.documentVersion) || String(right.createdAt).localeCompare(String(left.createdAt)));
@@ -2767,18 +2860,27 @@ function assertLocalFulfillmentOperationalBounds(input) {
     const print = (input.workspace.printRecords ?? []).find(row => (row.printRecordId ?? row.id) === paper?.printRecordId);
     if (!paper || (paper.paperOutboundDocumentId ?? paper.id) !== execution.paperOutboundDocumentId || Number(paper.revision) !== Number(execution.paperDocumentRevision)
       || Number(paper.documentVersion) !== Number(execution.paperDocumentVersion) || !hasTrustedWarehousePaper(paper, print, id)
-      || (execution.result !== "已备货" && paper.status !== "已交库房")) throw fulfillmentConflict(current.revision);
-    if(execution.result==="实物已出库"&&resolveWarehouseInstructionQuantity(input.workspace,current,paper)!==Number(execution.actualQty))throw fulfillmentConflict(current.revision);
+      || (execution.result !== "已备货" && paper.status !== "已交库房"
+        && !mayReportDeductedPaperMismatchBeforeHandoff(input.workspace, current, execution.result))) throw fulfillmentConflict(current.revision);
+    if (execution.result === "实物已出库" && resolveWarehouseInstructionQuantity(input.workspace, current, paper) !== Number(execution.actualQty)) throw fulfillmentConflict(current.revision);
   }
+  const packageEvidenceQty = outboundPackageEvidenceQuantity(input, next, input.warehouseOutboundExecution);
+  if (packageEvidenceQty !== null && !outboundPackageEvidence(input.workspace, current, packageEvidenceQty).ready) throw fulfillmentConflict(current.revision);
   if (input.finalDeliveryTimeEvidence) {
     const evidence = input.finalDeliveryTimeEvidence;
     const actual = Date.parse(evidence.actualHandoffAt), recorded = Date.parse(evidence.confirmedAt), physical = Date.parse(current.physicalOutboundAt);
     if (!Number.isFinite(actual) || !Number.isFinite(recorded) || !Number.isFinite(physical) || actual < physical || actual > recorded
       || physical !== Date.parse(evidence.physicalOutboundAt) || current.finalDeliveryAt || current.deliveredAt) throw fulfillmentConflict(current.revision);
-    const date = new Date(actual + 8 * 3600000).toISOString().slice(0, 10);
-    const matching = (input.workspace.statements ?? []).filter(row => row.customerId === evidence.customerId && statementDateContains(row, date));
-    if (matching.length > 1 || matching.some(row => row.sent || !["待生成", "待发送", "本期待对账"].includes(row.status)
-      || row.id !== input.statementCandidate?.statement?.id)) throw fulfillmentConflict(current.revision);
+    // For per-order bills matchesDeliveryPeriod checks every linked line, including
+    // closed bills for this order. Other orders on the same day are independent.
+    if (input.statementCandidate?.periodEvidence?.orderId) {
+      if (input.statementCandidate.periodEvidence.customerId !== evidence.customerId) throw fulfillmentConflict(current.revision);
+    } else {
+      const date = new Date(actual + 8 * 3600000).toISOString().slice(0, 10);
+      const matching = (input.workspace.statements ?? []).filter(row => row.customerId === evidence.customerId && statementDateContains(row, date));
+      if (matching.length > 1 || matching.some(row => row.sent || !["待生成", "待发送", "本期待对账"].includes(row.status)
+        || row.id !== input.statementCandidate?.statement?.id)) throw fulfillmentConflict(current.revision);
+    }
   }
   if (action === "resolve_driver_delivery_exception") {
     const priorTodo = input.driverExceptionTodoBefore;
@@ -2850,15 +2952,21 @@ function assertLocalOutboundInventoryConservation(input) {
   const ledgers = input.inventoryLedgerEntries ?? [];
   const noMovements = !adjustments.length && !reservations.length && !ledgers.length;
   const current = workspace.fulfillments.find(row => (row.fulfillmentId ?? row.id) === fulfillmentId);
-  if ((input.operationLog.action === "driver_complete_delivery" && current?.physicalOutboundAt) || current?.stockDeductedAt) {
+  if (input.operationLog.action === "driver_complete_delivery" && current?.physicalOutboundAt) {
     if (!noMovements) fail();
     return;
   }
   const actual = integer(fulfillment.actualQty);
   if (actual <= 0) fail();
+  if (current?.stockDeductedAt) {
+    const netDeducted = netDeductedFulfillmentQuantity(workspace, fulfillmentId);
+    if (!noMovements || (netDeducted > 0 && netDeducted !== actual)) fail();
+    return;
+  }
   if (noMovements) {
     const line = (workspace.orderLines ?? []).find(row => (row.orderLineId ?? row.id) === lineId);
-    if (![...orderTypeAliasesFor("custom_special"), ...orderTypeAliasesFor("external_print")].includes(line?.orderType)) fail();
+    if (!isDirectProductionOrderType(line?.orderType) || (workspace.inventoryReservations ?? []).some(row =>
+      (row.orderLineId ?? row.order_line_id) === lineId && isReleasableInventoryReservation(row))) fail();
     return;
   }
   const deltas = new Map();
@@ -2930,15 +3038,22 @@ function buildOutboundLedgerDeltasSql(records, fulfillmentId, parameters) {
 function buildOutboundInventoryConservationSql(input, fulfillment, parameters) {
   if (!checksOutboundInventory(input)) return "TRUE";
   const noMovements = "NOT EXISTS (SELECT 1 FROM inventory_deltas) AND NOT EXISTS (SELECT 1 FROM reservation_updates) AND NOT EXISTS (SELECT 1 FROM inventory_ledger_deltas)";
-  const noStockTypes = [...orderTypeAliasesFor("custom_special"), ...orderTypeAliasesFor("external_print")];
   const required = parameters.integer(fulfillment.actualQty);
+  const netDeducted = netDeductedFulfillmentQuantitySql("(SELECT id FROM locked_fulfillment)", parameters);
   // 负责人 2026-11-08：打送货单 / 自提单时已经扣过库存的，出库、送达时不能再扣。
   return `CASE WHEN ${input.operationLog?.action === "driver_complete_delivery" ? "EXISTS (SELECT 1 FROM locked_fulfillment WHERE physical_outbound_at IS NOT NULL)" : "FALSE"}
-      OR EXISTS (SELECT 1 FROM locked_fulfillment WHERE stock_deducted_at IS NOT NULL)
     THEN (${noMovements})
+    WHEN EXISTS (SELECT 1 FROM locked_fulfillment WHERE stock_deducted_at IS NOT NULL)
+    THEN (${noMovements}) AND ${required} > 0 AND GREATEST(${netDeducted}, 0) IN (0, ${required})
     ELSE EXISTS (SELECT 1 FROM locked_inventory_order_line)
       AND (${required} > 0)
-      AND (((${noMovements}) AND EXISTS (SELECT 1 FROM locked_inventory_order_line WHERE order_type = ANY(${parameters.textArray(noStockTypes)})))
+      AND (((${noMovements}) AND NOT EXISTS (
+        SELECT 1 FROM inventory_reservations AS reservation
+        WHERE reservation.order_line_id = (SELECT id FROM locked_inventory_order_line)
+          AND reservation.status = ANY(${parameters.textArray(releasableInventoryReservationStatuses)})
+        FOR UPDATE OF reservation
+      )
+        AND EXISTS (SELECT 1 FROM locked_inventory_order_line WHERE order_type = ANY(${parameters.textArray(PRODUCTION_MADE_ORDER_TYPE_ALIASES)})))
         OR ((SELECT COALESCE(-SUM(on_hand_qty_change),0) FROM inventory_deltas) = ${required}
           AND NOT EXISTS (SELECT 1 FROM inventory_deltas WHERE on_hand_qty_change > 0 OR reserved_qty_change > 0)
           AND NOT EXISTS (

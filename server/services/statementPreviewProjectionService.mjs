@@ -1,3 +1,4 @@
+import { captureFulfillmentBillingSnapshot, selectFulfillmentPriceSnapshot } from "./fulfillmentBillingSnapshotService.mjs";
 import {
   getLineColorSpecLabel,
   getLinePrintSide,
@@ -70,6 +71,7 @@ function toPreviewLine(workspace = {}, statement = {}, lineId, line, index, pers
     ? (workspace.fulfillments ?? []).find(item => text(item.id ?? item.fulfillmentId) === fulfillmentId
       && text(item.lineId ?? item.orderLineId ?? item.order_line_id) === (safeLineId || text(lineId)))
     : findFulfillment(workspace, safeLineId || text(lineId));
+  const unit = statementUnitPrice(workspace, safeLineId, amount, chargeableQty, persistedLine);
   const safeIndex = Number.isInteger(index) && index >= 0 ? index : 0;
 
   return {
@@ -89,7 +91,7 @@ function toPreviewLine(workspace = {}, statement = {}, lineId, line, index, pers
     chargeableQty,
     freeQty,
     billQty: chargeableQty,
-    unitPrice: amount === null || chargeableQty === null ? null : chargeableQty > 0 ? roundMoney(amount / chargeableQty) : 0,
+    ...unit,
     amount,
     adjustmentAmount,
     finalAmount,
@@ -150,8 +152,23 @@ function finiteFallback(value) {
   return Number.isFinite(number) ? number : 0;
 }
 
-function roundMoney(value) {
-  return Math.round(finiteNumber(value) * 100) / 100;
+// A rounded line total cannot recover a four-decimal rate on a small order.
+// Use the frozen rate only when it reproduces this line down to the cent.
+function statementUnitPrice(workspace, orderLineId, amount, quantity, persistedLine) {
+  if (amount === null || quantity === null) return { unitPrice: null };
+  if (quantity <= 0) return { unitPrice: 0 };
+  if (!persistedLine) return { unitPrice: amount / quantity };
+  const selected = selectFulfillmentPriceSnapshot(captureFulfillmentBillingSnapshot(workspace, orderLineId));
+  const snapshot = selected?.id && (workspace.priceSnapshots ?? []).find(row =>
+    text(row.id ?? row.priceSnapshotId) === selected.id);
+  if (snapshot) {
+    const bag = optionalNumber(snapshot.bagPrice ?? snapshot.bag_price);
+    const print = optionalNumber(snapshot.printPrice ?? snapshot.print_price ?? 0);
+    const rate = Math.round((bag + print) * 10000);
+    if (bag !== null && print !== null && Number.isSafeInteger(rate * quantity)
+      && Math.round(rate * quantity / 100) === Math.round(amount * 100)) return { unitPrice: rate / 10000 };
+  }
+  return { unitPrice: amount / quantity, unitPriceIsAverage: true };
 }
 
 function text(value) {

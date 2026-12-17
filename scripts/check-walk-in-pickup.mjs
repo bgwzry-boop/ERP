@@ -64,16 +64,20 @@ try {
   let target; let before; let printed;
   for (const candidate of pickups) {
     before = (await getOfficeFulfillment({ fulfillmentId: candidate.fulfillmentId, ...auth }, { serverRequired: true })).fulfillment;
-    printed = await printOfficeFulfillment({ ...auth, fulfillment: before, action: "打印出库单", printAction: "first_print", pickerName: "现场提货人", idempotencyKey: `walk-in-print-${candidate.fulfillmentId}` }, { serverRequired: true });
+    const regular = await printOfficeFulfillment({ ...auth, fulfillment: before, action: "打印出库单", printAction: "first_print", idempotencyKey: `regular-pickup-print-${candidate.fulfillmentId}` }, { serverRequired: true });
+    assert.equal(regular.error?.code, "FULFILLMENT_NOTE_NOT_READY", "ordinary future pickup needs actual preparation");
+    printed = await printOfficeFulfillment({ ...auth, fulfillment: before, action: "打印出库单", printAction: "first_print", pickerName: "现场提货人", onSitePickupEmployeeId: executors[0].employeeId, idempotencyKey: `walk-in-print-${candidate.fulfillmentId}` }, { serverRequired: true });
     if (printed.source === "api") { target = candidate; break; }
   }
   assert.ok(target, JSON.stringify(printed?.error));
   assert.deepEqual([printed.printJob.driverMode, printed.printJob.jobStatus], ["browser_download", "queued"]);
+  assert.equal(printed.printJob.payload.request.onSitePickup.employeeId, executors[0].employeeId);
   const pdf = await fetchOfficeNotePdf({ printJobIds: [printed.printJobId], ...auth }, { serverRequired: true });
   assert.equal(pdf.source, "api", JSON.stringify(pdf.error));
   assert.equal(new TextDecoder().decode(new Uint8Array(await pdf.blob.arrayBuffer()).slice(0, 5)), "%PDF-");
   const confirmed = await confirmOfficeBrowserPrint({ printJobId: printed.printJobId, ...auth, idempotencyKey: "walk-in-confirm-1" }, { serverRequired: true });
   assert.equal(confirmed.printJob.jobStatus, "printed", JSON.stringify(confirmed.error));
+
   const fulfillmentIds = [target.fulfillmentId];
   const { rows: confirmation, message: readError } = await readWalkInPickupConfirmation({ fulfillmentIds, ...auth });
   assert.equal(confirmation.length, 1, readError);
@@ -88,6 +92,8 @@ try {
   simulatedPaperQty = null;
   const { rows: legacyPaper } = await readWalkInPickupConfirmation({ fulfillmentIds, ...auth });
   assert.equal(legacyPaper[0].quantity, legacyPaper[0].fulfillment.expectedQty, "old paper without a frozen quantity keeps the server fallback");
+  simulatedPaperQty = 0;
+  assert.deepEqual((await readWalkInPickupConfirmation({ fulfillmentIds, ...auth })).rows, [], "an invalid frozen quantity must not silently fall back to the planned amount");
   simulatedPaperQty = undefined;
   assert.equal((await getOfficeFulfillment({ fulfillmentId: target.fulfillmentId, ...auth }, { serverRequired: true })).fulfillment.paperOutboundDocument.status, "已打印待交库房");
 
@@ -97,6 +103,12 @@ try {
   const interrupted = await completeWalkInPickup(command);
   assert.equal(interrupted.done, false);
   assert.ok(interrupted.attempt, "uncertain handoff keeps the attempt");
+  assert.equal(attempts.length, 1);
+  const wrongOperator = await completeWalkInPickup({ ...command, operatorId: "U-OTHER", attempt: interrupted.attempt });
+  assert.ok(wrongOperator.refreshRequired, "a different operator must recheck the pickup before resuming");
+  assert.equal(attempts.length, 1, "switching operators cannot submit an outbound request");
+  const wrongEmployee = await completeWalkInPickup({ ...command, executorEmployeeId: "E-OTHER", attempt: interrupted.attempt });
+  assert.ok(wrongEmployee.refreshRequired, "a different employee must not resume an interrupted handoff");
   assert.equal(attempts.length, 1);
   const done = await completeWalkInPickup({ ...command, attempt: interrupted.attempt });
   assert.equal(attempts.filter(({ request }) => request.endsWith("/paper-handoff")).length, 1, "server-confirmed handoff is not repeated");

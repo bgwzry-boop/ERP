@@ -52,11 +52,11 @@ export function buildRawMaterialIssueOptions(item = {}, roll = null, productionT
     machineId,
     productionTaskId: targetTask?.productionTaskId || "",
     partialIssue: false,
-    issuePurpose: standalone ? "生产领料（首发阶段暂不关联订单）" : "生产领料",
+    issuePurpose: "生产领料",
     issuedWeightKg: roll?.weightKg || undefined,
     issuedQuantity: roll && !roll.weightKg ? 1 : undefined,
     note: standalone
-      ? "杂工按卷码扫码出库；系统自动留存颜色、规格、宽幅和重量，首发阶段暂不关联订单或生产任务。"
+      ? ""
       : targetTask?.productionTaskId
       ? `V1 按生产任务 ${targetTask.productionTaskId} 领料；等待生产报工确认消耗，不生成成品数量或成本分摊。`
       : "V1 整卷/整件机边领料；未匹配生产任务时只允许先形成机边留痕，成本分摊前必须补关联。",

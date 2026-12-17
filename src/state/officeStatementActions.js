@@ -18,7 +18,7 @@ export function markStatementSent(statements, statementId, payload = {}) {
     return {
       ...item,
       sent: true,
-      status: closedStatementPaymentStatuses.includes(item.status) ? item.status : "已发送待回款",
+      status: (closedStatementPaymentStatuses.includes(item.status) || item.status === "多收待处理") ? item.status : "已发送待回款",
       sentAt,
       sendRecordId,
       sendChannel: payload.channel ?? item.sendChannel ?? "微信",
@@ -84,7 +84,7 @@ export function recordStatementCustomerConfirmation(statements, statementId, pay
     const sendArchiveStatus = withReceipt.includes("客户确认") ? withReceipt : `${withReceipt}；客户确认`;
     return {
       ...item,
-      status: closedStatementPaymentStatuses.includes(item.status) ? item.status : "客户已确认",
+      status: (closedStatementPaymentStatuses.includes(item.status) || item.status === "多收待处理") ? item.status : "客户已确认",
       customerConfirmationStatus: "客户已确认",
       customerConfirmedAt: confirmedAt,
       customerConfirmedBy: confirmedByCustomer,
@@ -139,6 +139,7 @@ export function confirmStatementPayment(statements, statement, payload) {
   if (blocker) throw Object.assign(new Error(blocker), { code: "STATEMENT_PAYMENT_PERIOD_CLOSED", statusCode: 409 });
   const amount = Number(payload.amount || 0);
   const rounding = Math.max(0, Math.round(Number(statement.receivable || 0) * 100) - Math.round(amount * 100)) / 100;
+  const excessCents = Math.round(amount * 100) - Math.round(Number(statement.receivable) * 100);
   const attachmentFiles = (payload.paymentAttachmentFiles ?? []).map(normalizePaymentAttachmentFile);
   const attachmentLabel = buildPaymentAttachmentLabel(attachmentFiles, payload.attachmentIds ?? []);
   return {
@@ -150,7 +151,7 @@ export function confirmStatementPayment(statements, statement, payload) {
             received: amount,
             roundingAmount: rounding,
             variance: 0,
-            status: rounding > 0 ? UNDERPAYMENT_SETTLED_STATUS : "收款待确认",
+            status: rounding > 0 ? UNDERPAYMENT_SETTLED_STATUS : excessCents > 0 ? "多收待处理" : "收款待确认",
             revision: Number(payload.statementRevision ?? item.revision ?? 0),
             paymentNote: payload.reason,
             paymentAttachmentIds: payload.attachmentIds ?? [],
@@ -161,6 +162,12 @@ export function confirmStatementPayment(statements, statement, payload) {
           }
         : item,
     ),
+    todoInput: excessCents > 0 ? {
+      type: "多收待处理", ref: statement.id, refType: "statement", refId: statement.id,
+      customerId: statement.customerId, urgency: "异常", handled: false,
+      summary: `本期多收 ${money(excessCents / 100)}，请核对客户余额、退款或冲抵记录。`,
+      impact: "多收款处理前不能核销",
+    } : null,
     readNoticeInputs:
       rounding > 0
         ? UNDERPAYMENT_READ_AUDIENCES.map((audience) => ({
@@ -177,7 +184,7 @@ export function confirmStatementPayment(statements, statement, payload) {
             handled: false,
           }))
         : null,
-    toast: rounding > 0 ? "已登记实收和抹零，账期已结清，并通知老板、财务、管理待阅。知晓不改变实收和抹零。" : "已登记实收金额，等待有收款确认权限账号核销。",
+    toast: excessCents > 0 ? "已登记多收，请在差额处理里核对去向。" : rounding > 0 ? "已登记实收和抹零，账期已结清，并通知老板、财务、管理待阅。知晓不改变实收和抹零。" : "已登记实收金额，等待有收款确认权限账号核销。",
   };
 }
 

@@ -192,7 +192,9 @@ export function createApiServer(options = {}) {
   }));
   workspace.securityPolicy = securityPolicy;
   workspace.firstReleaseScope = firstReleaseScope;
-  workspace.rawMaterialUntaskedIssueAllowed = resolveRawMaterialUntaskedIssueAllowed({ runtimeConfig: { production: runtimeConfig.isProduction } });
+  workspace.rawMaterialUntaskedIssueAllowed = resolveRawMaterialUntaskedIssueAllowed({
+    runtimeConfig: { production: runtimeConfig.isProduction, firstReleaseScope },
+  });
   workspace.phoneVerificationSender = effectiveOptions.phoneVerificationSender;
   if (
     securityPolicy.phoneRegistrationEnabled === true &&
@@ -835,14 +837,15 @@ async function routeGet(context) {
 }
 
 async function routeWrite(context) {
-  const { method, request, url, response, workspace, body, permissionContext, authContext } = context;
-  if (!await authorizeProductionWriteScope({ url, response, workspace, permissionContext, sendJson })) return;
+  const { method, request, url, response, workspace: sharedWorkspace, body, permissionContext, authContext } = context;
+  if (!await authorizeProductionWriteScope({ url, response, workspace: sharedWorkspace, permissionContext, sendJson })) return;
   normalizeExpectedRevisionAtApiBoundary(body);
   const idempotencyKey =
-    workspace.runtimeConfig?.production && isProductionBusinessWritePath(url.pathname)
+    sharedWorkspace.runtimeConfig?.production && isProductionBusinessWritePath(url.pathname)
       ? requireHttpIdempotencyKey(request, body)
       : readHttpIdempotencyKey(request, body);
   if (idempotencyKey) body.idempotencyKey = idempotencyKey;
+  const workspace = await operationalReadWorkspace(sharedWorkspace, url.pathname, method);
 
   if (
     await handleAuthWriteRoutes({
@@ -1460,17 +1463,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (allowLocalFixture && runtimeMode !== "test") {
       throw new Error("--local-fixture is only available with --mode test.");
     }
+    const review = allowLocalFixture && process.env.ERP_LOCAL_REVIEW_RUN
+      ? await import("../scripts/localReviewRuntime.mjs")
+      : null;
+    const session = review?.localReviewSession(new URL("../", import.meta.url));
     const fixtureRepositoryOptions = allowLocalFixture
       ? Object.fromEntries(v1PersistencePostgresRepositoryOptionKeys.map((key) => [key, { mode: "local", allowLocalFixture: true }]))
       : {};
     const server = createApiServer({
       ...(runtimeMode ? { runtimeMode } : {}),
       allowLocalFixture,
+      ...(review ? { applyProductionEnvFile: false } : {}),
       ...(allowLocalFixture ? { v1PersistenceRepositoryMode: "local" } : {}),
       ...fixtureRepositoryOptions,
     });
     await server.ready;
-    const port = Number(process.env.ERP_API_PORT ?? 8787);
+    if (review) review.bindLocalReviewHealth(server, session);
+    const port = review ? Number(new URL(review.REVIEW_API).port) : Number(process.env.ERP_API_PORT ?? 8787);
     const shutdownController = createGracefulShutdownController({
       server,
       closeResources: closeSharedPostgresPools,

@@ -1,7 +1,7 @@
 import { incomingRollsLabel } from "../../../shared/externalPrintQuantity.js";
 import { getFixedPreviewFieldAccess } from "../../app/fixedPreviewFieldAccess.js";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { isStockOrderType, normalizeOrderType } from "../../../shared/orderRouting.js";
+import { isDirectProductionOrderType, isReplenishmentRow, isStockOrderType, normalizeOrderType } from "../../../shared/orderRouting.js";
 import {
   AppstoreOutlined,
   BarcodeOutlined,
@@ -46,7 +46,9 @@ import {
   isProductionReportCandidate,
 } from "../production/productionPackingPresentation.js";
 import { buildPackingCompletionSummary } from "../../services/packingCompletionConfirmationClient.js";
-import { buildProductionReportSummary } from "../../services/productionReportConfirmationClient.js";
+import { ProductionQuantityFields } from "../production/ProductionQuantityFields.jsx";
+import { useProductionReportSubmission } from "../production/useProductionReportSubmission.js";
+import { buildProductionReportSummary, productionQuantityDraft } from "../../services/productionReportConfirmationClient.js";
 import { MobileRoleBottomNavigation } from "../../shared/ui/MobileRoleBottomNavigation.jsx";
 
 const MOBILE_VIEWS = [
@@ -133,13 +135,19 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
   const selectedFinishedGoodsPhoto = getProductionFinishedGoodsPhoto(selectedProductionLine);
   const selectedFinishedGoodsPhotoFile = selectedProductionLine ? finishedPhotoInputs[selectedProductionLine.id]?.file ?? null : null;
   const selectedFinishedGoodsPhotoRequired = isProductionFinishedGoodsPhotoRequired(selectedProductionLine);
-  const reportQualifiedQty = getNumericInput(reportInputs, selectedProductionLine?.id, "qualifiedQty", selectedProductionLine?.qty ?? 0);
-  const reportExceptionQty = getNumericInput(reportInputs, selectedProductionLine?.id, "exceptionQty", 0);
-  const reportMachineCount = getNumericInput(reportInputs, selectedProductionLine?.id, "machineCount", "");
-  const productionExceptionType = String(reportInputs[selectedProductionLine?.id]?.exceptionType ?? "");
-  const productionExceptionLossQty = getNumericInput(reportInputs, selectedProductionLine?.id, "estimatedLossQty", 0);
-  const productionExceptionAffectsDelivery = getBooleanInput(reportInputs, selectedProductionLine?.id, "exceptionAffectsDelivery", false);
-  const productionExceptionRemark = String(reportInputs[selectedProductionLine?.id]?.exceptionRemark ?? "");
+  const selectedTaskKey = selectedProductionLine?.productionTaskId || selectedProductionLine?.id;
+  const quantityDraft = productionQuantityDraft(selectedProductionLine, reportInputs[selectedTaskKey]);
+  const reportQualifiedQty = quantityDraft.finalInput;
+  const reportSubmission = useProductionReportSubmission({
+    authState, currentUser, line: selectedProductionLine, taskKey: selectedTaskKey,
+    setInputs: setReportInputs, confirmation: productionReportConfirmation, setConfirmation: setProductionReportConfirmation,
+  });
+  const reportExceptionQty = getNumericInput(reportInputs, selectedTaskKey, "exceptionQty", 0);
+  const reportMachineCount = getNumericInput(reportInputs, selectedTaskKey, "machineCount", "");
+  const productionExceptionType = String(reportInputs[selectedTaskKey]?.exceptionType ?? "");
+  const productionExceptionLossQty = getNumericInput(reportInputs, selectedTaskKey, "estimatedLossQty", 0);
+  const productionExceptionAffectsDelivery = getBooleanInput(reportInputs, selectedTaskKey, "exceptionAffectsDelivery", false);
+  const productionExceptionRemark = String(reportInputs[selectedTaskKey]?.exceptionRemark ?? "");
   const packingActualQty = getNumericInput(packingInputs, selectedPackingTask?.packingTaskId, "actualPackedQty", selectedPackingTask?.plannedQty ?? 0);
   const packingPackageCount = getNumericInput(packingInputs, selectedPackingTask?.packingTaskId, "packageCount", selectedPackingTask?.packageCount ?? inferPackageCountFromQty(selectedPackingTask?.plannedQty));
   const stats = [
@@ -156,11 +164,11 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
   // Signed reporting lets the server validate/create the first maintained SKU.
   // Silk-screen intermediate work and special-size work never require stock.
   const requiresLocalInventory = (line) => !authState?.session?.accessToken
-    && getProductionProcessLabel(line) !== "丝印" && normalizeOrderType(line?.orderType) !== "custom_special";
+    && getProductionProcessLabel(line) !== "丝印" && !isDirectProductionOrderType(line?.orderType);
   const missingRequiredInventory = requiresLocalInventory(selectedProductionLine) && !selectedInventoryItem;
-  const reportDisabled = reportState.disabled || !selectedProductionLine || missingRequiredInventory || selectedProductionPaused;
+  const reportDisabled = reportSubmission.busy || !!reportSubmission.pending || !quantityDraft.finalValid || reportState.disabled || !selectedProductionLine || missingRequiredInventory || selectedProductionPaused;
   const reportTitle = reportState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : missingRequiredInventory ? "请连接服务器核对首批商品后报工" : "");
-  const reportDailyDisabled = reportDailyState.disabled || !selectedProductionLine || selectedProductionPaused;
+  const reportDailyDisabled = reportSubmission.busy || (!reportSubmission.pending && (!quantityDraft.dailyValid || selectedProductionLine?.status === "待完工确认")) || reportDailyState.disabled || !selectedProductionLine || selectedProductionPaused;
   const reportDailyTitle = reportDailyState.title || (selectedProductionPaused ? "任务因生产异常暂停，需先由生产管理处理" : "");
   const productionExceptionDisabled = productionExceptionState.disabled || !selectedProductionLine || !productionExceptionType;
   const productionExceptionTitle = productionExceptionState.title || (!productionExceptionType ? "请先选择异常类型" : "");
@@ -188,7 +196,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
 
   useEffect(() => {
     setProductionReportConfirmation(null);
-  }, [selectedProductionLine?.id, mode, detailView]);
+  }, [selectedTaskKey, mode, detailView]);
 
   useEffect(() => {
     if (productionReportConfirmation) {
@@ -244,8 +252,9 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
     if (!selectedProductionLine) return;
     setReportInputs((current) => ({
       ...current,
-      [selectedProductionLine.id]: {
-        ...(current[selectedProductionLine.id] ?? {}),
+      [selectedTaskKey]: {
+        ...(current[selectedTaskKey] ?? {}),
+        ...(field === "additionalQualifiedQty" ? { finalQty: undefined, quantityCorrectionReason: "" } : {}),
         [field]: value,
       },
     }));
@@ -254,7 +263,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
   function buildProductionReportPayload(kind) {
     if (!selectedProductionLine) return null;
     const customer = findCurrentCustomer(selectedProductionLine.customerId);
-    const qualifiedQty = Number(reportQualifiedQty || 0);
+    const qualifiedQty = Number(kind === "daily" ? quantityDraft.additionalInput : reportQualifiedQty);
     return {
       entryLabel: "车间手机端",
       productionTaskId: selectedProductionLine.productionTaskId || buildProductionTaskId(selectedProductionLine),
@@ -266,10 +275,11 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
         selectedProductionLine.product ?? selectedProductionLine.productName,
         selectedProductionLine.size,
         getLineColorSpecLabel(selectedProductionLine),
+        selectedProductionLine.printColor,
         getLinePrintSide(selectedProductionLine),
         getLineRemark(selectedProductionLine),
       ].filter(Boolean).join(" · "),
-      ...(kind === "daily" ? { dailyQualifiedQty: qualifiedQty } : { qualifiedQty }),
+      ...(kind === "daily" ? { dailyQualifiedQty: qualifiedQty } : { qualifiedQty, ...quantityDraft.completion }),
       exceptionQty: Number(reportExceptionQty || 0),
       machineCount: reportMachineCount === "" ? undefined : Number(reportMachineCount),
     };
@@ -293,8 +303,10 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
   function requestProductionReportConfirmation(kind) {
     const payload = buildProductionReportPayload(kind);
     if (!payload) return;
+    const pending = kind === "daily" && reportSubmission.pending;
+    if (pending) Object.assign(payload, pending);
     setProductionReportConfirmation({
-      kind,
+      kind, uncertain: Boolean(pending),
       action: kind === "daily" ? "报当日数量" : "报工完成",
       payload,
       summary: buildProductionReportSummary({
@@ -310,11 +322,11 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
   function confirmProductionReport() {
     if (!productionReportConfirmation) return;
     const { action, payload } = productionReportConfirmation;
-    setProductionReportConfirmation(null);
-    onAction(action, { ...payload, productionReportConfirmed: true });
+    return reportSubmission.submit(() => onAction(action, { ...payload, productionReportConfirmed: true }));
   }
 
   function returnToProductionReportEdit() {
+    if (reportSubmission.busy || productionReportConfirmation?.uncertain) return;
     restoreProductionReportTriggerKindRef.current = productionReportConfirmation?.kind ?? "";
     setProductionReportConfirmation(null);
   }
@@ -442,7 +454,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                   <div>
                     <strong>{lineTitle}</strong>
                     <span>{customer?.name || line.customerName || "客户待核对"} · {line.product} {line.size}</span>
-                    <small>{getLineColorSpecLabel(line)} · {line.qty} 个 · {formatProductionDailyProgressLabel(line) || line.latest}</small>
+                    <small>{getLineColorSpecLabel(line)} · {incomingRollsLabel(line) || `${line.qty} 个`} · {formatProductionDailyProgressLabel(line) || line.latest}</small>
                   </div>
                   <WorkshopTaskTagGroup
                     line={line}
@@ -493,7 +505,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
             ) : null}
             {isSuppliedMaterialLine(selectedLine) ? (
               <p className="workshop-supplied-material-warning" role="note">
-                <strong>来料加工</strong>：用客户送来的布料印，不要领本厂卷料。印完填的数量要先减掉调机试印的。
+                <strong>来料加工</strong>：用客户送来的布料印，不要领本厂卷料。印完填的数量要先减掉调机试印的。{[incomingRollsLabel(selectedLine), selectedLine.printColor, selectedLine.printSide].filter(Boolean).join(" · ")}
               </p>
             ) : null}
             {detailView === "任务" ? (
@@ -504,7 +516,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                     ["颜色/单双面", `${getLineColorSpecLabel(selectedLine)} / ${getLinePrintSide(selectedLine)}`],
                     ["数量", incomingRollsLabel(selectedLine) || `${selectedLine.qty} 个`],
                     ["交付", `${selectedLine.fulfillment} · ${selectedLine.latest}`],
-                    ["库存键", selectedInventoryItem ? `${selectedInventoryItem.id} / ${selectedInventoryItem.zone}` : "未找到匹配库存键"],
+                    ["库存键", isDirectProductionOrderType(selectedLine.orderType) ? "按单生产，不入通货库" : selectedInventoryItem ? `${selectedInventoryItem.id} / ${selectedInventoryItem.zone}` : "未找到匹配库存键"],
                     ["跨日进度", formatProductionDailyProgressLabel(selectedLine) || "暂无日报数"],
                     ["成品图", mode === "生产报工" ? formatProductionFinishedGoodsPhotoLabel(selectedFinishedGoodsPhoto) : "生产侧确认"],
                     ["生产异常", mode === "生产报工" && latestProductionException ? `${latestProductionException.exceptionType} · ${latestProductionException.continuationMode}` : "无"],
@@ -520,10 +532,10 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                   <section className="detail-section">
                   <h3>车间报工</h3>
                   <div className="detail-form">
-                    <label>
+                    {quantityDraft.hasProgress ? <ProductionQuantityFields draft={quantityDraft} onChange={updateReportInput} /> : <label>
                       <span>{isSuppliedMaterialLine(selectedLine) ? "实际印好数量（已减调机试印）" : "合格数量"}</span>
                       <input type="number" min="1" value={reportQualifiedQty} onChange={(event) => updateReportInput("qualifiedQty", event.target.value)} />
-                    </label>
+                    </label>}
                     <label>
                       <span>异常/废品数</span>
                       <input type="number" min="0" value={reportExceptionQty} onChange={(event) => updateReportInput("exceptionQty", event.target.value)} />
@@ -533,7 +545,10 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                       <input type="number" min="0" placeholder="只作凭证" value={reportMachineCount} onChange={(event) => updateReportInput("machineCount", event.target.value)} />
                     </label>
                   </div>
-                  <p>报当日数量只记录跨日进度，不入库；丝印完成交给制袋，制袋完成才进入库存和后续打包。</p>
+                  <p>{isSuppliedMaterialLine(selectedLine) ? "报当日数量只记录跨日进度，外加工印完后按实印数交给打包。"
+                    : isReplenishmentRow(selectedLine) ? "报当日数量只记录跨日进度，补库单制袋完成后入本厂库存。"
+                    : isStockOrderType(selectedLine.orderType) ? "报当日数量只记录跨日进度，不入库；丝印完成交给制袋，制袋完成才进入库存和后续打包。"
+                    : "报当日数量只记录跨日进度，丝印完成交给制袋，制袋完成后进入打包。"}</p>
                 </section>
                 <section className="detail-section production-exception-report">
                   <div className="section-title-row">
@@ -584,7 +599,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                     title={reportDailyTitle}
                     onClick={() => requestProductionReportConfirmation("daily")}
                   >
-                    报当日数量
+                    {reportSubmission.pending ? "重试原当日报数" : "报当日数量"}
                   </button>
                   <button
                     className="primary-action"
@@ -611,7 +626,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                       <div>
                         <strong id="workshop-production-report-confirmation-title">{productionReportConfirmation.summary.title}</strong>
                         <span id="workshop-production-report-confirmation-summary">
-                          {productionReportConfirmation.kind === "daily"
+                          {productionReportConfirmation.uncertain ? "上次提交结果未确认，请核对后重试原请求。" : productionReportConfirmation.kind === "daily"
                             ? "确认后才会写入当日进度；按 Esc 可返回修改。"
                             : "确认后按当前工序提交报工，后续处理见下方核对说明；按 Esc 可返回修改。"}
                         </span>
@@ -630,14 +645,14 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                       {productionReportConfirmation.summary.effects.map((item) => <li key={item}>{item}</li>)}
                     </ul>
                     <div className="production-report-confirmation-actions">
-                      <button type="button" onClick={returnToProductionReportEdit}>{productionReportConfirmation.summary.isSilkScreenCompletion ? "还没印完" : "返回修改"}</button>
+                      <button type="button" disabled={reportSubmission.busy || productionReportConfirmation.uncertain} onClick={returnToProductionReportEdit}>{productionReportConfirmation.summary.isSilkScreenCompletion ? "还没印完" : "返回修改"}</button>
                       <button
                         className="primary-action"
                         type="button"
                         disabled={productionReportConfirmation.kind === "daily" ? reportDailyDisabled : reportDisabled}
                         onClick={confirmProductionReport}
                       >
-                        {productionReportConfirmation.summary.confirmLabel}
+                        {productionReportConfirmation.uncertain ? "重试原当日报数" : productionReportConfirmation.summary.confirmLabel}
                       </button>
                     </div>
                   </section>
@@ -699,8 +714,12 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
                     {availablePackingTasks.map(task => <option key={task.packingTaskId} value={task.packingTaskId}>{getOrderLineShortNo(task.orderLine)} · {task.orderLine.size} · {task.orderLine.color || task.orderLine.bagColor} · {task.status}</option>)}
                   </select>
                 </label>
-                {isStockOrderType(selectedPackingTask?.orderLine?.orderType)
-                  ? <Suspense fallback={<p role="status">正在读取实物分包…</p>}><MixedPackageWorkbench key={`${selectedPackingTask?.orderLineId || ""}:${authState.session.accessToken}`} authState={authState} orderLineId={selectedPackingTask?.orderLineId} onSaved={onPackagesSaved} onBusyChange={setPackageWritePending}/></Suspense>
+                {isStockOrderType(selectedPackingTask?.orderLine?.orderType) || selectedPackingTask?.status === "已完成"
+                  ? <Suspense fallback={<p role="status">正在读取实物分包…</p>}><MixedPackageWorkbench
+                    key={`${selectedPackingTask?.orderLineId || ""}:${authState.session.accessToken}`}
+                    singleLineCorrection={!isStockOrderType(selectedPackingTask?.orderLine?.orderType)}
+                    authState={authState} orderLineId={selectedPackingTask?.orderLineId}
+                    onSaved={onPackagesSaved} onBusyChange={setPackageWritePending}/></Suspense>
                   : <Suspense fallback={<p role="status">正在读取本明细打包任务…</p>}><SinglePackingWorkbench key={`${selectedPackingTask?.packingTaskId || ""}:${authState.session.accessToken}`} authState={authState} packingTaskId={selectedPackingTask?.packingTaskId} orderLineId={selectedPackingTask?.orderLineId} disabled={packingState.disabled} onSaved={onPackagesSaved} onBusyChange={setPackageWritePending} /></Suspense>}
               </> : <>
                 {!packingCompletionConfirmation ? (
@@ -815,7 +834,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
 
 // 外加工印刷 = 客户送来的布料（负责人 2026-11-03）。
 function isSuppliedMaterialLine(line) {
-  return ["external_print", "外加工印刷", "外加工", "同行加工印刷"].includes(String(line?.orderType ?? "").trim());
+  return normalizeOrderType(line?.orderType) === "external_print";
 }
 
 function WorkshopTaskTagGroup({ line, stateLabel, size = "compact", className = "" }) {

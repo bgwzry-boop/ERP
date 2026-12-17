@@ -261,11 +261,12 @@ export async function checkProductionApi(runtime, { baseUrl, headers, postJson, 
   );
   const apiProductionReportBody = {
     orderLineId: "ORD-0629-003-01",
+    previousQualifiedQty: 400,
+    additionalQualifiedQty: 600,
     qualifiedQty: 1000,
     exceptionQty: 0,
     machineCount: 1888,
     machineId: "BAG-03",
-    inventoryItemId: "30*38*10-白色-普通提-空白袋-待快运区",
     operatorId: "U-SPOOFED",
     completedAt: "2026-07-02T13:00:00.000Z",
     remark: "postgres live production report route",
@@ -281,8 +282,8 @@ export async function checkProductionApi(runtime, { baseUrl, headers, postJson, 
   const apiProductionInventoryAfterReport = queryJson(
     "SELECT json_build_object('onHand', on_hand_qty, 'reserved', reserved_qty) AS result FROM inventory_items WHERE id = '30*38*10-白色-普通提-空白袋-待快运区';",
   );
-  assert.equal(Number(apiProductionInventoryAfterReport.onHand), Number(apiProductionInventoryBefore.onHand) + 1000);
-  assert.equal(Number(apiProductionInventoryAfterReport.reserved), Number(apiProductionInventoryBefore.reserved) + 1000);
+  assert.deepEqual(apiProductionInventoryAfterReport, apiProductionInventoryBefore,
+    "customer-printed standard-size bags must not become the matching blank stock");
   const replayedApiProductionReport = await postJson(
     baseUrl,
     `/api/production-tasks/${productionTaskId}/report-complete`,
@@ -316,7 +317,7 @@ export async function checkProductionApi(runtime, { baseUrl, headers, postJson, 
         { capture: true },
       ).trim(),
     ),
-    2,
+    0,
   );
   assert.equal(
     queryJson(
@@ -330,9 +331,8 @@ export async function checkProductionApi(runtime, { baseUrl, headers, postJson, 
     orderLineId: "ORD-0629-003-01",
     actualPackedQty: 1000,
     packageCount: 3,
-    packages: [{ packedQty: 334 }, { packedQty: 333 }, { packedQty: 333 }],
+    packages: [{ packedQty: 334, confirmed: true }, { packedQty: 333, confirmed: true }, { packedQty: 333, confirmed: true }],
     labelsPrinted: false,
-    inventoryItemId: "30*38*10-白色-普通提-空白袋-待快运区",
     operatorId: "U-SPOOFED",
     completedAt: "2026-07-02T13:20:00.000Z",
     remark: "postgres live packing complete route",
@@ -385,7 +385,7 @@ export async function checkProductionApi(runtime, { baseUrl, headers, postJson, 
         { capture: true },
       ).trim(),
     ),
-    1,
+    0,
   );
   const apiProductionDetail = await getJson(baseUrl, `/api/production-tasks/${apiProductionReport.productionTaskId}`, {
     headers,

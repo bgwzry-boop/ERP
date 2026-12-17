@@ -1,9 +1,11 @@
-import { fulfillmentNoteReadiness, noteDocumentTypes } from "../../shared/fulfillmentNoteReadiness.js";
-import { autoQuantityDifference } from "../../shared/quantityTolerance.js";
+import { fulfillmentNoteReadiness, isDirectStockShipment, noteDocumentTypes } from "../../shared/fulfillmentNoteReadiness.js";
+import { findAvailableWarehouseExecutor } from "./fulfillmentOperatorCandidatesService.mjs";
+import { requiresPackageGroupReview, requiresPackingQuantityReview } from "../../shared/quantityTolerance.js";
 import { buildDeliveryBatchFamily, describeBatchProgress } from "../../shared/deliveryBatches.js";
 import { captureWarehouseInstruction } from "./warehouseInstructionQuantityService.mjs";
 import { isActivePackage, packageAnchorId, packageLabelRows } from "../../shared/packageContents.js";
 import { buildFulfillmentPrintRequest } from "../fulfillmentPrintRequest.mjs";
+import { operationalPaperNetDeduction } from "../fulfillmentNoteCorrectionTransaction.mjs";
 import { createFulfillmentActionOrchestrator } from "./fulfillmentActionOrchestrator.mjs";
 import { resolveFulfillmentPrintPricing } from "./fulfillmentPrintPricingService.mjs";
 import { readCompanyPrintProfile, isNotePrintStockDeductionEnabled } from "./companyPrintProfileService.mjs";
@@ -35,7 +37,7 @@ export function createFulfillmentPrintCommandService({
     return fulfillmentNoteCorrectionService.correctFulfillmentNote(input);
   }
 
-  async function printFulfillment({ workspace, fulfillmentId, body = {}, operatorId }) {
+  async function printFulfillment({ workspace, fulfillmentId, body = {}, operatorId, canRecordWarehouseExecution = false }) {
     const replay = await workspace.fulfillmentActionTransactionRepository?.findFulfillmentPrintReplay?.({
       workspace, fulfillmentId, body, operatorId,
     });
@@ -60,7 +62,6 @@ export function createFulfillmentPrintCommandService({
       return businessError(422, "FULFILLMENT_DOCUMENT_TYPE_INVALID", "The requested print document type is not valid for this fulfillment method.");
     }
     if(packageAnchorId(before)&&documentType==="express_ltl_label")return businessError(409,"PACKING_GROUP_PACKAGE_LABEL_REQUIRED","本包组请使用实物包裹挂牌入口，按当前逐包明细打印独立包码。");
-    if(!packageAnchorId(before)&&documentType==="package_label")return businessError(409,"PACKING_GROUP_REGISTRATION_REQUIRED","请先按实物登记包组和逐包明细，再打印内部挂牌。");
     const printableBody = {
       ...normalizedPrintBody,
       documentType,
@@ -69,8 +70,29 @@ export function createFulfillmentPrintCommandService({
     const printValidation = validateFulfillmentPrintRequest(workspace, fulfillmentId, printableBody);
     if (printValidation.error) return printValidation;
     const orderLine = findOrderLine(workspace, before.lineId ?? before.orderLineId);
+    if (["express_ltl_label", "package_label"].includes(documentType) && !packageAnchorId(before)
+      && Number(before.actualQty) > 0 && requiresPackingQuantityReview(workspace, before, orderLine)) {
+      return businessError(409, "PACKING_QUANTITY_REVIEW_REQUIRED", "本批实包数量有差异，请办公室核对后再打印。");
+    }
+    let onSitePickup = null;
+    if (body.onSitePickupEmployeeId != null) {
+      const employee = findAvailableWarehouseExecutor(workspace, normalizeText(body.onSitePickupEmployeeId));
+      if (!canRecordWarehouseExecution || !employee || documentType !== "pickup_note" || printableBody.printAction !== "first_print"
+        || !["pickup", "自提"].includes(before.method) || !isDirectStockShipment(workspace, before, orderLine)
+        || ["待补货", "数量差异待处理", "无法出库", "送货异常"].includes(before.status)
+        || before.legacyStateReviewRequired || before.physicalOutboundAt || before.loadedAt || before.finalDeliveryAt || before.deliveredAt) {
+        return businessError(409, "WALK_IN_PRINT_NOT_AVAILABLE", "仅限客户在场的现货自提，且已选实际经手人。");
+      }
+      onSitePickup = { employeeId: employee.id, recordedBy: operatorId };
+    }
     if (noteDocumentTypes.includes(documentType)) {
-      const readiness = fulfillmentNoteReadiness(workspace, before, orderLine, { historicalReprint: printableBody.printAction === "reprint" });
+      const requiredStockQty = captureWarehouseInstruction(workspace, before).instructionQty;
+      const readiness = fulfillmentNoteReadiness(workspace, before, orderLine, {
+        historicalReprint: printableBody.printAction === "reprint", onSitePickup, requiredStockQty,
+        operationalNetDeduction: operationalPaperNetDeduction(workspace, before),
+        // For a live paper, the amount printed must match the same quantity as the warehouse instruction.
+        ...(isDirectStockShipment(workspace, before, orderLine) ? { printedQty: before.actualQty ?? before.expectedQty ?? before.qty } : {}),
+      });
       if (!readiness.ready) return businessError(409, "FULFILLMENT_NOTE_NOT_READY", readiness.reason);
     }
     const printDeviceResolution = await resolvePrintDeviceForDocument(workspace, {
@@ -83,20 +105,27 @@ export function createFulfillmentPrintCommandService({
       return businessError(
         409,
         "FULFILLMENT_PACKAGES_REQUIRED_FOR_LABEL_PRINT",
-        "Current fulfillment packages are required before an express/LTL label can be printed.",
+        "请先按实物登记本批逐包明细，再打印挂牌。",
       );
     }
 
     if (documentType === "package_label" && packageAnchorId(before)) {
       if (packageAnchorId(before) !== fulfillmentId) return businessError(409,"PACKING_GROUP_USE_ANCHOR","请在包组主任务打印独立包裹挂牌。");
       const members=workspace.fulfillments.filter(row=>packageAnchorId(row)===fulfillmentId);
-      // P2-05: a produced order within 1% of the plan needs no office decision.
-      if (members.some(row=>Number(row.actualQty)!==Number(row.expectedQty??row.qty) && !autoQuantityDifference({ orderLine: findOrderLine(workspace, row.lineId ?? row.orderLineId), expectedQty: row.expectedQty ?? row.qty, actualQty: row.actualQty }) && !(workspace.fulfillmentQuantityVarianceResolutions??[]).some(r=>r.fulfillmentId===(row.fulfillmentId??row.id)&&Number(r.expectedQty)===Number(row.expectedQty??row.qty)&&Number(r.actualQty)===Number(row.actualQty)&&["按实际数量出库","赠送数量"].includes(r.resolutionResult)&&!(workspace.fulfillmentExceptions??[]).some(e=>e.fulfillmentId===(row.fulfillmentId??row.id)&&e.exceptionType==="quantity_mismatch"&&!["已解决","已作废"].includes(e.status))))) return businessError(409,"PACKING_QUANTITY_REVIEW_REQUIRED","包组存在数量差异，请办公室核对后再打印。");
+      if (members.some(row => requiresPackageGroupReview(workspace, row, findOrderLine(workspace, row.lineId ?? row.orderLineId)))) {
+        return businessError(409, "PACKING_QUANTITY_REVIEW_REQUIRED", "包组存在数量差异，请办公室核对后再打印。");
+      }
     }
     // 负责人 2026-11-04：实际来拿货的人（客户 A 的单子由 B 来拿）。开单时选或输入，记在本次交付上，
     // 下次给这个客户开单时作为常用拿货人供选择。
     // 送货单由司机送，不记提货人。
-    const pickerName = documentType === "delivery_note" ? "" : normalizeText(printableBody.pickerName);
+    const enteredPicker = normalizeText(printableBody.pickerName);
+    const recordedPicker = normalizeText(before.receiverName);
+    const pickupPaper = ["pickup_note", "outbound_note"].includes(documentType);
+    if (pickupPaper && printableBody.printAction === "reprint" && enteredPicker && enteredPicker !== recordedPicker) {
+      return businessError(409, "FULFILLMENT_PICKER_CHANGED", "提货人与最新单据不一致，请先核对并保存提货人更正。");
+    }
+    const pickerName = pickupPaper ? enteredPicker || recordedPicker : "";
     if (pickerName.length > 20) return businessError(422, "FULFILLMENT_PICKER_NAME_INVALID", "拿货人名字不能超过 20 个字。");
     // 负责人 2026-11-08：送货单 / 自提单打出来就扣成品库存。线上库存不够（或对不上这个货）时，
     // 要出库工看过实物、确认有货才能打；打出来不扣，记一句提醒盘点。
@@ -166,6 +195,7 @@ export function createFulfillmentPrintCommandService({
       printTemplate,
       body: {
         ...printableBody,
+        onSitePickup,
         packageIds: packageSnapshot.map((item) => item.packageId),
       },
       operatorId,
@@ -295,6 +325,17 @@ export function createFulfillmentPrintCommandService({
     const paperOutboundDocument = fulfillment
       ? findPaperOutboundDocumentByPrintRecord(workspace, before.printRecordId ?? before.id)
       : null;
+    if (paperOutboundDocument && (["printed", "reprinted"].includes(before.status))) {
+      const netDeduction = operationalPaperNetDeduction(workspace, fulfillment);
+      const plannedQuantity = Number(fulfillment.expectedQty ?? fulfillment.qty);
+      const paperQuantity = Number(paperOutboundDocument.instructionQty ?? plannedQuantity);
+      const hasOpenVariance = (workspace.fulfillmentExceptions ?? []).some((row) => row.fulfillmentId === paperOutboundDocument.fulfillmentId
+        && row.exceptionType === "quantity_mismatch" && !["已解决", "已作废"].includes(row.status));
+      if (netDeduction > 0 && (hasOpenVariance || paperQuantity !== netDeduction
+        || Number(fulfillment.actualQty ?? plannedQuantity) !== netDeduction)) {
+        return businessError(409, "FULFILLMENT_NOTE_CORRECTION_REQUIRED", "这张纸单已扣库存并存在数量差异，请从出库交付按实数作废重打，同步退补库存。");
+      }
+    }
     if (paperOutboundDocument?.status === "已交库房") {
       const executions = listWarehouseExecutionsForPaperDocument(workspace, paperOutboundDocument);
       const physicalExecutionRecorded = executions.some((item) => normalizeText(item.result) === "实物已出库") ||
@@ -535,6 +576,7 @@ function buildPrintJobRecord({ workspace, printRecord, printTemplate, body, oper
       request: {
         printAction: printRecord.printAction,
         ...(printRecord.previousPrintRecordId ? { previousPrintRecordId: printRecord.previousPrintRecordId } : {}),
+        ...(body.onSitePickup ? { onSitePickup: body.onSitePickup } : {}),
         packageIds: printRecord.packageSnapshot.map((item) => item.packageId),
         paperNo: body.paperNo ?? "",
       },

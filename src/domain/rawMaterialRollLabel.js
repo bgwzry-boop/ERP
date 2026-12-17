@@ -1,4 +1,4 @@
-import { parseRawMaterialSpec } from "../../shared/rawMaterialSpec.js";
+import { parseRawMaterialSpec, rawMaterialRollSpecHeader, rawMaterialRollWidthCm } from "../../shared/rawMaterialSpec.js";
 
 export const RAW_MATERIAL_ROLL_LABEL_COMPANY = Object.freeze({
   name: "河北禄兴包装制品有限公司",
@@ -10,12 +10,13 @@ export const RAW_MATERIAL_ROLL_LABEL_EXECUTION_STANDARD = "FZ/T 64033-2014";
 export const RAW_MATERIAL_ROLL_LABEL_SIZE = Object.freeze({ widthMm: 76, heightMm: 130 });
 
 export function buildRawMaterialRollLabelModel(inbound = {}, roll = {}) {
-  const spec = parseRawMaterialSpec(roll.spec || inbound.specRaw || inbound.spec || "");
+  const header = rawMaterialRollSpecHeader(roll, inbound);
+  const spec = parseRawMaterialSpec(roll.spec || roll.specRaw || roll.specDisplay || header.spec || header.specRaw);
   const material = clean(roll.materialType || inbound.materialType);
   const product = clean(roll.productName || inbound.productName);
-  const widthCm = positive(roll.widthCm) || positive(inbound.widthCm) || positive(spec.widthCm);
-  const gramWeightGsm = positive(roll.gramWeightGsm) || positive(inbound.gramWeightGsm) || positive(spec.gramWeightGsm);
-  const lengthM = positive(roll.lengthM) || positive(inbound.lengthM) || positive(spec.lengthM);
+  const widthCm = rawMaterialRollWidthCm(roll, inbound);
+  const gramWeightGsm = positive(roll.gramWeightGsm) || positive(spec.gramWeightGsm) || positive(header.gramWeightGsm);
+  const lengthM = positive(roll.lengthM) || positive(spec.lengthM) || positive(header.lengthM);
   const weightKg = positive(roll.weightKg);
   const dateSource = clean(roll.labelVerifiedAt || inbound.receivedAt || inbound.reviewedAt || inbound.deliveryDate);
   const dateMatch = dateSource.match(/\d{4}-\d{2}-\d{2}/u);

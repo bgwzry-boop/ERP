@@ -60,6 +60,8 @@ assert.equal(reviewRows.some((roll) => roll.weightKg === 103.5), false, "a sourc
 assert.equal(hasReviewableRawMaterialSpec("426928.4"), false, "a lone footer number must not become a reviewable material specification");
 assert.equal(hasReviewableRawMaterialSpec("78*5*1500"), true);
 
+assert.throws(() => applyRawMaterialOcrLineReviews({ lines, lineReviews }), /宽幅/);
+lineReviews[0].values.spec = "90克*160cm";
 const reviewedLines = applyRawMaterialOcrLineReviews({
   lines,
   lineReviews,
@@ -67,7 +69,10 @@ const reviewedLines = applyRawMaterialOcrLineReviews({
   operatorName: "办公室A",
   now: "2026-07-16T09:00:00.000Z",
 });
-assert.equal(reviewedLines[0].reviewStatus, "人工接受");
+assert.equal(reviewedLines[0].reviewStatus, "人工修改");
+assert.equal(reviewedLines[0].recognizedValues.spec, "90g*1.6米");
+assert.equal(reviewedLines[0].values.widthCm, 160);
+assert.equal(reviewedLines[0].values.lengthM, 0);
 assert.equal(reviewedLines[1].reviewStatus, "人工接受");
 assert.equal(reviewedLines[1].recognizedValues.spec, "65*5");
 assert.equal(reviewedLines[1].values.spec, "65*5");

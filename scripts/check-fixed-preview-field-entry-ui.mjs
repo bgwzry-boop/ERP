@@ -51,7 +51,7 @@ try {
         VITE_RAW_MATERIAL_FIRST_RELEASE: "false", VITE_ERP_RELEASE_TARGET: scenario === "production" ? "tencent-production" : "staging" }) },
     });
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
-    const reads = [], errors = [], writes = [];
+    const reads = [], errors = [], writes = [], requests = [];
     await context.route(`${origin}/**`, async route => {
       const request = route.request(), url = new URL(request.url());
       if (!url.pathname.startsWith("/api/")) {
@@ -60,6 +60,7 @@ try {
         return route.fulfill({ contentType: "text/html; charset=utf-8", body: '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/app.js"></script></html>' });
       }
       const path = url.pathname;
+      requests.push(path);
       if (request.method() !== "GET" && path !== "/api/auth/prototype-login") { writes.push(path); return route.abort(); }
       const headers = { ...request.headers() }; delete headers.host; delete headers["content-length"];
       const response = await fetch(`${apiOrigin}${path}${url.search}`, { method: request.method(), headers,
@@ -76,6 +77,16 @@ try {
     const page = await context.newPage(); page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error" && message.text().includes("PageErrorBoundary")) errors.push(message.text()); });
     await page.goto(`${origin}/?fieldPreview=1&signedPreviewMode=true#workshopMobile`);
+    if (scenario === "production") {
+      await expect(page.getByRole("heading", { name: "账号登录" })).toBeVisible();
+      await expect(page.getByText("内测固定身份", { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "现场流程测试" })).toHaveCount(0);
+      await expect(page.locator(".raw-material-mobile-camera")).toHaveCount(0);
+      assert.deepEqual(requests, [], "production cannot request preview identities or business data before login");
+      assert.deepEqual(errors, []);
+      await context.close();
+      continue;
+    }
     try { await expect(page.getByText("内测固定身份", { exact: true })).toBeVisible({ timeout: 15000 }); }
     catch (error) { console.error({ scenario, errors, text: (await page.locator("body").innerText()).slice(0, 1500) }); throw error; }
     const entry = page.getByRole("button", { name: "现场流程测试", exact: true });

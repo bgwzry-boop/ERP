@@ -1,3 +1,4 @@
+import { confirmFixtureStockPreparation } from "./helpers/confirmFixtureStockPreparation.mjs";
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import {startLivePostgres,stopLivePostgres} from './postgres-live/runtime.mjs';
@@ -48,6 +49,7 @@ try {
   await pool.query("UPDATE order_lines SET order_type='stock' WHERE id=$1", [id]);
   await pool.query("DELETE FROM production_tasks WHERE id='TASK-PAPER-GUARD'");
   await pool.query("INSERT INTO printer_devices(id,biz_no,name,device_type,status,connection_type,supported_document_types,default_document_types) VALUES('PRINTER-PAPER-GUARD','PRINTER-PAPER-GUARD','合成打印机','document','active','system_printer',ARRAY['delivery_note'],ARRAY['delivery_note'])");
+  await confirmFixtureStockPreparation(services.fulfillmentActionCommandService, await workspace(), fid, 10, "actual-print-preparation");
   let releasePrint, enteredPrint;const printEntered=new Promise(r=>enteredPrint=r),printGate=new Promise(r=>releasePrint=r);
   const printPool={query:(...args)=>pool.query(...args),async connect(){const c=await pool.connect();return {query:async(...args)=>{const q=args[0];if((typeof q==='string'?q:q.text)==='COMMIT'){enteredPrint();await printGate;}return c.query(...args);},release:()=>c.release()};}};
   const printWorkspace=await workspace();printWorkspace.fulfillmentActionTransactionRepository=createPostgresFulfillmentActionTransactionRepository({postgresClient:createPostgresPoolClient({pool:printPool})});
@@ -102,6 +104,8 @@ try {
   const currentState=await workspace(),currentF=currentState.fulfillments.find(row=>row.id===fid),currentPaper=currentState.paperOutboundDocuments.find(row=>(row.id??row.paperOutboundDocumentId)==='POD-GUARD-NEW');
   const handed=await services.fulfillmentActionCommandService.handoffPaperOutboundDocument({workspace:currentState,fulfillmentId:fid,body:{expectedRevision:currentF.revision,paperOutboundDocumentId:'POD-GUARD-NEW',paperDocumentVersion:2,paperDocumentRevision:currentPaper.revision,idempotencyKey:'new-paper-handoff-guard'},operatorId:'U-OFFICE-A'});assert.ok(handed.response,JSON.stringify(handed));
   const prepared=await execute('POD-GUARD-NEW','已备货','new-paper-prepare-guard');assert.ok(prepared.response,JSON.stringify(prepared));
+  await pool.query("INSERT INTO print_records(id,biz_no,target_type,target_id,print_action,status,document_type) VALUES('PR-GUARD-LABEL','PR-GUARD-LABEL','fulfillment',$1,'first_print','printed','package_label')",[fid]);
+  await pool.query("INSERT INTO packages(id,biz_no,order_line_id,fulfillment_id,packed_qty,status,label_print_record_id) VALUES('PKG-GUARD-NEW','PKG-GUARD-NEW',$1,$2,6,'已打印标签','PR-GUARD-LABEL')",[id,fid]);
   const actual=await execute('POD-GUARD-NEW','实物已出库','new-paper-outbound-guard');assert.ok(actual.response,JSON.stringify(actual));assert.equal(actual.response.warehouseOutboundExecution.actualQty,6);
   const stored=(await pool.query("SELECT actual_qty,result FROM warehouse_outbound_executions WHERE fulfillment_id=$1 ORDER BY created_at",[fid])).rows;assert.deepEqual(stored,[{actual_qty:null,result:'已备货'},{actual_qty:6,result:'实物已出库'}]);
   console.log('PASS PostgreSQL 16: both mutations reject active legacy paper/print/queued jobs without partial writes; actual new-print lock races fail closed; mere issue passes; real 5kg consumption commits while both edits wait then reject; reverse edit/consumption race rejects stale consume; legal paper void allows 10→6 with old history kept, actualQty and old prepared state cleared, original success replays despite a new paper; old paper rejects preparation and the new paper completes real handoff→fresh preparation→6-unit physical outbound.');

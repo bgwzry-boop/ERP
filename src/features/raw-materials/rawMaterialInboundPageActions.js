@@ -1,3 +1,5 @@
+import { hasConfirmedRawMaterialAttachment } from "../../../shared/rawMaterialReceiptStage.js";
+
 export const RAW_MATERIAL_DELIVERY_NOTE_MAX_PAGES = 4;
 
 export function assertRawMaterialDeliveryNotePageCapacity(existingPageCount, incomingPageCount) {
@@ -31,6 +33,8 @@ export function toDeliveryNoteCapturePage({ prepared, file, captureId }) {
     sourceFileSize: prepared.sourceFileSize,
     sourceContentDataUrl: prepared.sourceContentDataUrl,
     sourceFile: prepared.sourceFile,
+    documentSourceFile: prepared.documentSourceFile,
+    documentPageCount: prepared.documentPageCount,
     captureId,
     sourceNormalizedForOcr: prepared.normalized,
     pdfPageNumber: prepared.pdfPageNumber || undefined,
@@ -102,7 +106,7 @@ export function buildRawMaterialOcrReviewAction({
       reason: `办公室对照原始${isSupplierReturn ? "退货单" : "送货单"}人工核对并确认腾讯云 OCR 字段。`,
       note: isSupplierReturn
         ? "退货 OCR 字段已人工复核；不生成入库卷码、标签或可用库存，金额作为负数厂家对账依据。"
-        : "OCR 字段已人工复核；每卷独立卷码生成后先保存为待补标，补打并逐卷贴标核对后才能形成可用库存。",
+        : "OCR 字段已人工复核，等待打印卷标。逐卷贴标核对后才能形成可用库存。",
     },
   };
 }
@@ -114,14 +118,7 @@ export function getRawMaterialOcrReviewSaveFailureMessage(isSupplierReturn) {
 export function resolveRawMaterialOcrReviewCompletion({ isSupplierReturn, completedInbound }) {
   if (isSupplierReturn) return { stage: "return-complete", message: null };
   if (completedInbound?.status === "已入库待补打标签") return { stage: "label-deferred", message: null };
-  return {
-    stage: "print",
-    message: {
-      tone: "warning",
-      title: "卷码已生成，但待补标状态没有保存",
-      body: "单据仍停留在打印步骤；请点“暂不打印，保存为待补标”，不要把未贴标卷料当作可用库存。",
-    },
-  };
+  return { stage: "print", message: null };
 }
 
 export function resolveRawMaterialAttachStage(result) {
@@ -129,8 +126,7 @@ export function resolveRawMaterialAttachStage(result) {
   const pendingCount = rolls.filter((roll) => roll.labelStatus === "已打印待贴标").length;
   if (pendingCount > 0 || rolls.length === 0) return null;
   const mismatchCount = rolls.filter((roll) => roll.labelStatus === "标签或实物不符/待确认").length;
-  const availableCount = rolls.filter((roll) => roll.inventoryStatus === "可用").length;
   if (mismatchCount > 0) return "receive-partial";
-  if (availableCount === rolls.length) return "receive-complete";
+  if (rolls.every(hasConfirmedRawMaterialAttachment)) return "receive-complete";
   return "attach";
 }

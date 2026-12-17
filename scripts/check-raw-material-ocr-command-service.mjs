@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { normalizeIdempotencyKey } from "../server/idempotency.mjs";
 import { applyRawMaterialInboundAction } from "../server/services/rawMaterialInboundCommandService.mjs";
 import { applyRawMaterialOcrReparse } from "../server/rawMaterialInboundOcrSupport.mjs";
@@ -496,7 +497,7 @@ const reviewed = applyRawMaterialInboundAction({
       supplierName: "白侯无纺布有限公司",
       materialType: "无纺布",
       productName: "无纺布",
-      spec: "90克*1.6米",
+      spec: "90克*160cm",
       factoryColor: "本白",
       rollCount: 2,
       amount: 950,
@@ -509,7 +510,7 @@ const reviewed = applyRawMaterialInboundAction({
         materialType: "无纺布",
         supplierColor: "本白",
         factoryColor: "本白",
-        spec: "90克*1.6米",
+        spec: "90克*160cm",
         rollCount: 2,
         totalWeightKg: 100,
         unit: "kg",
@@ -782,6 +783,68 @@ const foreignBackgroundJob = await backgroundService.getDeliveryNoteRecognitionJ
 });
 assert.equal(foreignBackgroundJob.code, "RAW_MATERIAL_DELIVERY_NOTE_JOB_NOT_FOUND");
 assert.match(foreignBackgroundJob.message, /不属于当前操作人/);
+
+// Deleting page one must not remove the PDF or renumber its original second page.
+{
+  const bytes = Buffer.from("%PDF-1.4\nsynthetic two-page source\n%%EOF");
+  const pdf = {
+    ...buildCaptureAttachment("PDF-ORIGINAL", createHash("sha256").update(bytes).digest("hex"), "job/doc"),
+    fileName: "source.pdf", mimeType: "application/pdf", fileType: "pdf", fileSize: bytes.length,
+    metadata: { captureKind: "document_original", documentPageCount: 2 },
+  };
+  const image = {
+    ...buildCaptureAttachment("PDF-RENDER", "4".repeat(64), "job/doc-2"),
+    ownerId: pdf.ownerId,
+    metadata: { captureKind: "source_original", pdfAttachmentId: pdf.attachmentId, pdfPageNumber: 2 },
+  };
+  jobWorkspace.attachments.push(image, pdf);
+  jobWorkspace.attachmentObjectStorage.readObject = async ({attachment}) => ({
+    buffer: attachment === pdf ? bytes : Buffer.from("rendered-page-two"), contentType: attachment.mimeType,
+  });
+  const recognize = (page = {}) => backgroundService.recognizeDeliveryNote({
+    workspace: jobWorkspace, operatorId: "U-JOB",
+    body: { pages: [{ sourceAttachmentId: image.attachmentId, pdfAttachmentId: pdf.attachmentId, pdfPageNumber: 2, ...page }] },
+  });
+  const beforePdf = jobOcrCalls.length;
+  for (const patch of [{ uploadedBy: "OTHER" }, { ownerId: "OTHER" }, { fileSize: 31457281 }, { mimeType: "image/jpeg" },
+    { contentDigest: "0".repeat(64) }, { status: "voided" }]) {
+    const initial = { ...pdf };
+    Object.assign(pdf, patch);
+    assert.equal((await recognize()).code, "RAW_MATERIAL_DELIVERY_NOTE_PDF_INVALID");
+    Object.assign(pdf, initial);
+  }
+  for (const patch of [{ pdfAttachmentId: "" }, { pdfPageNumber: 1 }, { pdfAttachmentId: "FOREIGN" }]) {
+    assert.equal((await recognize(patch)).code, "RAW_MATERIAL_DELIVERY_NOTE_PDF_INVALID");
+  }
+  assert.equal(jobOcrCalls.length, beforePdf, "bad PDF references fail before the OCR provider is called");
+  jobWorkspace.rawMaterialInbounds = [];
+  const recognized = await recognize();
+  assert.deepEqual(jobOcrCalls.slice(beforePdf), ["rendered-page-two"]);
+  assert.deepEqual(recognized.attachmentIds, [image.attachmentId], "original PDFs must not add OCR pages");
+  assert.deepEqual(recognized.inbound.sourcePdfDocuments, [{
+    attachmentId: pdf.attachmentId, fileName: pdf.fileName, fileSize: bytes.length, contentDigest: pdf.contentDigest,
+    pageCount: 2, pages: [{ sourcePageIndex: 0, pdfPageNumber: 2 }],
+  }]);
+  assert.equal((await recognize()).deduplicated, true);
+  assert.equal(jobOcrCalls.length, beforePdf + 1);
+  // Same rendered image does not authorize substituting a different original.
+  const originalDigest = pdf.contentDigest;
+  bytes[7] = 53;
+  pdf.contentDigest = createHash("sha256").update(bytes).digest("hex");
+  assert.equal((await recognize()).code, "RAW_MATERIAL_DELIVERY_NOTE_PDF_CONFLICT");
+  assert.equal(recognized.inbound.sourcePdfDocuments[0].contentDigest, originalDigest);
+  assert.equal(jobOcrCalls.length, beforePdf + 1);
+  bytes[7] = 52;
+  pdf.contentDigest = originalDigest;
+  const evidence = recognized.inbound.sourcePdfDocuments;
+  assert.deepEqual(jobWorkspace.operationLogs[0].after.sourcePdfDocuments, evidence);
+  pdf.metadata.expiresAt = "2026-08-12T00:00:00Z";
+  image.metadata.expiresAt = pdf.metadata.expiresAt;
+  await backgroundService.startDeliveryNoteRecognitionJob({ workspace: jobWorkspace, operatorId: "U-JOB", body: {} });
+  scheduledOcrJobs.shift();
+  assert.deepEqual(voidedCaptureIds, ["ATT-EXPIRED"], "linked page and PDF must survive expiry");
+  assert.deepEqual(deletedStorageKeys, ["job/expired"]);
+}
 
 ocrConfigured = false;
 const unavailableStart = await backgroundService.startDeliveryNoteRecognitionJob({

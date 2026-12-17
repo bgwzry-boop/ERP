@@ -1,5 +1,7 @@
+import { validSupplierPaymentReceipt } from "../features/raw-materials/supplier-settlement-model.js";
 import {mergeRawMaterialCurrentInbound} from "../../shared/rawMaterialCurrentInbound.js";
 import {
+  setOfficeRawMaterialSupplierStatementPeriod,
   confirmOfficeRawMaterialSupplierPayment,
   confirmOfficeRawMaterialSupplierStatement,
   confirmOfficeRawMaterialSupplierStatementReview,
@@ -17,6 +19,7 @@ function loadRawMaterialInboundLocalActions() {
 }
 
 const defaultApi = {
+  setOfficeRawMaterialSupplierStatementPeriod,
   confirmOfficeRawMaterialSupplierPayment,
   confirmOfficeRawMaterialSupplierStatement,
   confirmOfficeRawMaterialSupplierStatementReview,
@@ -74,8 +77,15 @@ export function createOfficeRawMaterialActions({
       signal: file.signal,
       duplicateConfirmationToken: file.duplicateConfirmationToken,
       ocrJobId: file.ocrJobId,
+      ocrStatusOnly: file.ocrStatusOnly === true,
     });
     if (!isCurrent()) return null;
+    // The desktop dialog keeps its pages and asks the operator before retrying.
+    if (file.dialogHandlesRetry && (result.blocked || !result.inbound?.id)) {
+      throw Object.assign(new Error(result.error?.message || "识别未生成草稿，已保留所选页面。"), {
+        code: result.error?.code, details: result.error?.details,
+      });
+    }
     if (
       result.blocked &&
       result.error?.code === "RAW_MATERIAL_DELIVERY_NOTE_DUPLICATE_CONFIRMATION_REQUIRED" &&
@@ -277,37 +287,43 @@ export function createOfficeRawMaterialActions({
       authState,
       operatorId: currentUserId,
       statementResult,
+      idempotencyKey: options.idempotencyKey,
+      sourceFileDigest: statementResult.sourceFileDigest,
+      periodStart: statementResult.periodStart,
+      periodEnd: statementResult.periodEnd,
       supplierName: options.supplierName,
       fileName: options.fileName,
       note: options.note,
     });
     if (!isCurrent()) return null;
-    if (result.blocked || !result.review?.reviewId) {
-      setRawMaterialSupplierStatementReviewMeta((current) => ({
-        ...current,
-        source: result.source,
-        error: result.error?.message ?? "保存供应商月结复核草稿失败。",
-      }));
+    if (result.blocked || result.source !== "api" || !result.review?.reviewId || !String(result.operationLogId || "").trim()
+      || result.review.reviewStatus !== "draft"
+      || (statementResult.sourceFileDigest && result.review.sourceFileDigest !== statementResult.sourceFileDigest)
+      || (statementResult.periodStart && (result.review.periodStart !== statementResult.periodStart
+        || result.review.periodEnd !== statementResult.periodEnd))) {
+      // A failed write must not mark the list unreadable: unmounting the
+      // uploader would discard its reviewed Excel, period and retry key.
       setToast(
         result.error?.requiredPermission
           ? `后端拒绝保存月结复核草稿：缺少权限 ${result.error.requiredPermission}。`
           : `保存月结复核草稿失败：${result.error?.message ?? "未知错误"}`,
       );
-      return null;
+      return options.returnReceipt && result.blocked ? result : null;
     }
+    const existing = rawMaterialSupplierStatementReviewsRef.current.find((item) => item.reviewId === result.review.reviewId);
     setRawMaterialSupplierStatementReviews((current) => [
-      result.review,
+      existing?.revision > result.review.revision ? existing : result.review,
       ...current.filter((item) => item.reviewId !== result.review.reviewId),
-    ].slice(0, 20));
+    ]);
     setRawMaterialSupplierStatementReviewMeta((current) => ({
       ...current,
       source: "api",
-      total: Math.max(current.total || 0, rawMaterialSupplierStatementReviewsRef.current.length + 1),
+      total: Math.max((current.total || 0) + (existing ? 0 : 1), rawMaterialSupplierStatementReviewsRef.current.length),
       error: "",
       lastSyncedAt: nowTimeLabel(),
     }));
     setToast(`已保存供应商月结复核草稿 ${result.review.reviewId}；仍不写库存、不生成应付、不确认付款。`);
-    return result.review;
+    return options.returnReceipt ? result : result.review;
   }
 
   async function updateSupplierReview({ action, failureLabel, permissionLabel, reviewId, successMessage, options = {} }) {
@@ -316,6 +332,7 @@ export function createOfficeRawMaterialActions({
       authState,
       operatorId: currentUserId,
       reviewId,
+      idempotencyKey: options.idempotencyKey,
       ...action.buildInput(options),
     });
     if (!isCurrent()) return null;
@@ -325,7 +342,7 @@ export function createOfficeRawMaterialActions({
           ? `后端拒绝${permissionLabel}：缺少权限 ${result.error.requiredPermission}。`
           : `${failureLabel}：${result.error?.message ?? "未知错误"}`,
       );
-      return null;
+      return options.returnReceipt && result.blocked ? result : null;
     }
     if (result.source !== "api" || result.review.reviewId !== reviewId || !String(result.operationLogId || "").trim()
       || (action.validateResult && !action.validateResult(result, options))) {
@@ -333,16 +350,34 @@ export function createOfficeRawMaterialActions({
       return null;
     }
     setRawMaterialSupplierStatementReviews((current) =>
-      current.map((item) => (item.reviewId === result.review.reviewId ? result.review : item)),
+      current.map((item) => (item.reviewId === result.review.reviewId && !(item.revision > result.review.revision) ? result.review : item)),
     );
     setToast(successMessage(result));
-    return result.review;
+    return options.returnReceipt ? result : result.review;
   }
+
+  const setRawMaterialSupplierStatementPeriod = (reviewId, options = {}) => updateSupplierReview({
+    action: {
+      guardAction: "复核送货单",
+      operation: api.setOfficeRawMaterialSupplierStatementPeriod,
+      buildInput: ({ periodStart, periodEnd, expectedRevision }) => ({ periodStart, periodEnd, expectedRevision }),
+      validateResult: ({ review }, input) => review.reviewStatus === "draft" && !review.statementConfirmationId
+        && review.periodStart === input.periodStart && review.periodEnd === input.periodEnd
+        && Number(review.revision) === Number(input.expectedRevision) + 1,
+    },
+    failureLabel: "保存供应商月结账期失败",
+    permissionLabel: "更正供应商账期",
+    reviewId,
+    options,
+    successMessage: () => "账期已保存，请重新核对本期明细和退货扣项。",
+  });
 
   const confirmRawMaterialSupplierStatementReviewDraft = (reviewId, options = {}) => updateSupplierReview({
     action: {
       guardAction: "复核送货单",
       operation: api.confirmOfficeRawMaterialSupplierStatementReview,
+      validateResult: ({ review }, input) => review.reviewStatus === "reviewed"
+        && ["一致", "有差异"].includes(input.decision) && review.status === `已人工复核/${input.decision}`,
       buildInput: (input) => ({ decision: input.decision, adjustments: input.adjustments, note: input.note }),
     },
     failureLabel: "确认月结复核草稿失败",
@@ -356,6 +391,7 @@ export function createOfficeRawMaterialActions({
     action: {
       guardAction: "复核送货单",
       operation: api.confirmOfficeRawMaterialSupplierStatement,
+      validateResult: ({ review }) => review.reviewStatus === "statement_confirmed" && Boolean(review.statementConfirmationId),
       buildInput: (input) => ({ note: input.note }),
     },
     failureLabel: "确认供应商月结对账失败",
@@ -369,6 +405,7 @@ export function createOfficeRawMaterialActions({
     action: {
       guardAction: "生成应付",
       operation: api.generateOfficeRawMaterialSupplierPayableDraft,
+      validateResult: ({ review }) => Boolean(review.supplierPayableId) && review.supplierPayableDraft?.supplierPayableId === review.supplierPayableId,
       buildInput: (input) => ({ note: input.note }),
     },
     failureLabel: "生成供应商应付草稿失败",
@@ -385,20 +422,10 @@ export function createOfficeRawMaterialActions({
     action: {
       guardAction: "确认付款",
       operation: api.confirmOfficeRawMaterialSupplierPayment,
-      validateResult: (result, input) => {
-        const review = result.review;
-        const payment = review.supplierPaymentRecord;
-        const amount = Number(payment?.paidAmount);
-        return review.paymentStatus === "已确认付款"
-          && Boolean(review.supplierPaymentConfirmationId && review.supplierPayableId)
-          && payment?.supplierPaymentConfirmationId === review.supplierPaymentConfirmationId
-          && payment?.sourceReviewId === review.reviewId
-          && payment?.supplierPayableId === review.supplierPayableId
-          && Number.isFinite(amount) && amount > 0
-          && (input.paidAmount == null || Math.abs(amount - Number(input.paidAmount)) < 0.005);
-      },
+      validateResult: ({ review }, input) => validSupplierPaymentReceipt(review, input),
       buildInput: (input) => ({
         paidAmount: input.paidAmount,
+        roundingAmount: input.roundingAmount,
         paymentMethod: input.paymentMethod,
         paymentAccount: input.paymentAccount,
         paymentReferenceNo: input.paymentReferenceNo,
@@ -414,11 +441,12 @@ export function createOfficeRawMaterialActions({
     successMessage: (result) => {
       const paymentId = result.review.supplierPaymentConfirmationId || result.paymentRecord?.supplierPaymentConfirmationId;
       const amount = result.review.supplierPaymentRecord?.paidAmount ?? result.paymentRecord?.paidAmount ?? 0;
-      return `已确认供应商付款 ${paymentId}，金额 ¥${amount}；该动作只记录付款，不写原材料库存。`;
+      return `已登记付款 ${paymentId}，实付 ¥${amount}，抹零 ¥${result.review.supplierPaymentRecord.roundingAmount || 0}，剩余 ¥${result.review.supplierPayableRemaining}。`;
     },
   });
 
   return {
+    setRawMaterialSupplierStatementPeriod,
     confirmRawMaterialSupplierPayment,
     confirmRawMaterialSupplierStatement,
     confirmRawMaterialSupplierStatementReviewDraft,

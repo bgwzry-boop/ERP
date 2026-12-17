@@ -11,6 +11,7 @@ import { closeTestServer, getTestServerBaseUrl, listenTestServer } from './helpe
 
 const initial = {
   ...normalizeCoreWorkspaceState(null),
+  orderLineInstructions: { 'OL-FRESH': { officeNote: '装车前请核对' } },
   customers: [{ id: 'C-FRESH', name: '读取核对客户', cycle: 'monthly' }],
   statements: [{ id: 'ST-FRESH', customerId: 'C-FRESH', status: '待核对', receivable: 273, received: 0, variance: 273, revision: 1 }],
   statementLines: [{ id: 'SL-FRESH', statementId: 'ST-FRESH', orderLineId: 'OL-FRESH', amount: 273, finalAmount: 273 }],
@@ -62,6 +63,11 @@ shared.statements = [{ id: 'ST-FRESH', revision: 3, status: '已作废', receiva
 finish(structuredClone(initial)); const responseWorkspace = await pending;
 assert.equal(responseWorkspace.statements[0].revision, 1); assert.equal(shared.statements[0].revision, 3);
 assert.equal(responseWorkspace.users, shared.users);
+const dispatch = await operationalReadWorkspace({ ...shared, orderLineInstructions: {},
+  coreWorkspaceReadRepository: { kind: 'postgres', loadState: async () => structuredClone(initial) },
+}, '/api/driver/delivery-tasks');
+assert.equal(dispatch.orderLineInstructions['OL-FRESH'].officeNote, '装车前请核对');
+assert.equal(dispatch.orderLines[0].officeNote, undefined);
 await assert.rejects(() => operationalReadWorkspace({ coreWorkspaceReadRepository: { kind: 'postgres', loadState: async () => ({}) } }, '/api/todos'), /snapshot is missing/);
 const local = { coreWorkspaceReadRepository: { kind: 'local_memory', loadState: () => { throw Error('must not reload local seed'); } } };
 assert.equal(await operationalReadWorkspace(local, '/api/todos'), local);

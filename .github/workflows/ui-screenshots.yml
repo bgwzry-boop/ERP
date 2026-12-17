@@ -31,6 +31,7 @@ jobs:
           setsid npm run review:dev > /tmp/head-review.log 2>&1 &
           echo $! > /tmp/head-review.pid
           for i in {1..90}; do curl -fs http://127.0.0.1:4174/ >/dev/null && curl -fs http://127.0.0.1:8787/api/health >/dev/null && break; sleep 1; done
+          node scripts/check-complete-review-preview.mjs
           node scripts/capture-ui-screenshots.mjs /tmp/ui-shots/head http://127.0.0.1:4174/
           kill -- "-$(cat /tmp/head-review.pid)" 2>/dev/null || true
           sleep 3
@@ -44,6 +45,7 @@ jobs:
           setsid npm run review:dev > /tmp/base-review.log 2>&1 &
           echo $! > /tmp/base-review.pid
           for i in {1..90}; do curl -fs http://127.0.0.1:4174/ >/dev/null && curl -fs http://127.0.0.1:8787/api/health >/dev/null && break; sleep 1; done
+          node scripts/check-complete-review-preview.mjs
           node "$GITHUB_WORKSPACE/scripts/capture-ui-screenshots.mjs" /tmp/ui-shots/base http://127.0.0.1:4174/
           kill -- "-$(cat /tmp/base-review.pid)" 2>/dev/null || true
       - uses: actions/upload-artifact@v4

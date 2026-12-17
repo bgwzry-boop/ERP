@@ -82,6 +82,14 @@ for (const value of [undefined, null, true, "", "100"]) {
   assert.equal(calls.length, beforeCalls, "invalid actual quantity must never reach persistence");
 }
 
+for (const orderType of ["custom_print", "custom_special", "external_print", "custom"]) {
+  const orderLines = [{ ...workspace.orderLines[0], orderType }];
+  const result = await service.completePackingTask({ workspace: { ...workspace, orderLines },
+    packingTaskId: "PKT-1", operatorId: "U-PACKING", body: { actualPackedQty: 100, packageCount: 2 } });
+  assert.equal(result.code, "PACKING_PHYSICAL_CHECK_REQUIRED");
+  assert.equal(calls.length, 0, "unverified custom packages must never be distributed automatically");
+}
+
 const completed = await service.completePackingTask({
   workspace,
   packingTaskId: "PKT-1",

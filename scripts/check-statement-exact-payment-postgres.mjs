@@ -35,6 +35,16 @@ try {
   await pool.query("INSERT INTO statement_send_records(id,statement_id,channel,sent_to,sent_by) VALUES('SEND-EXACT-SYNTHETIC',$1,'wechat','合成客户',$2)", [statementId, operatorId]);
   await pool.query("INSERT INTO statement_confirmation_records(id,statement_id,send_record_id,content,attachment_ids_json,recorded_by) VALUES('CONF-EXACT-SYNTHETIC',$1,'SEND-EXACT-SYNTHETIC','合成客户确认100元已付','[\"ATT-EXACT-CUSTOMER\"]',$2)", [statementId, operatorId]);
   let workspace = await cold();
+  // Cold client has valid evidence. A correction committed after that read
+  // must be checked against the linked send and actual reply inside SQL.
+  await pool.query("UPDATE statements SET corrected_after_send_at=now()+interval '1 hour' WHERE id=$1", [statementId]);
+  await assert.rejects(run(workspace, exactPaymentBody("pg-exact-stale-send")), { code: "BUSINESS_WRITE_CONFLICT" });
+  await pool.query("UPDATE statement_send_records SET sent_at=now()+interval '2 hours' WHERE id='SEND-EXACT-SYNTHETIC'");
+  await assert.rejects(run(workspace, exactPaymentBody("pg-exact-stale-reply")), { code: "BUSINESS_WRITE_CONFLICT" });
+  assert.equal((await counts()).receipts, 0);
+  await pool.query("UPDATE statements SET corrected_after_send_at=now()-interval '1 hour' WHERE id=$1", [statementId]);
+  await pool.query("UPDATE statement_send_records SET sent_at=now()-interval '30 minutes' WHERE id='SEND-EXACT-SYNTHETIC'");
+  workspace = await cold();
   const blocker = await pool.connect(); let pending;
   try {
     await blocker.query("BEGIN"); await blocker.query("UPDATE statements SET received_amount=90,variance_amount=10,revision=2 WHERE id=$1", [statementId]);

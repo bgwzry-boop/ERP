@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { attachmentUploadLimits } from "../../shared/attachmentUploadPolicy.js";
 import {
   buildRawMaterialDeliveryNoteDuplicateKey,
   findRawMaterialDeliveryNoteDuplicateCandidates,
@@ -45,6 +46,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
         const sourceEvidence = await Promise.all(deliveryNotePages.map((page, sourcePageIndex) =>
           resolveDeliveryNoteSourceEvidence({ workspace, page, sourcePageIndex, operatorId })
         ));
+        const sourcePdfDocuments = await resolveSourcePdfs(workspace, deliveryNotePages, sourceEvidence, operatorId);
         const pageSourceDigests = sourceEvidence.map((item) => item.contentDigest);
         if (new Set(pageSourceDigests).size !== pageSourceDigests.length) {
           return {
@@ -61,6 +63,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
           (item) => cleanText(item?.ocrSourceDigest) === sourceDigest,
         );
         if (existingInbound) {
+          assertSamePdfEvidence(existingInbound, sourcePdfDocuments);
           const reparsed = await reparseStaleOcrDraft({
             documentDirectionHint: body.documentDirectionHint,
             supplierNameHint: body.supplierNameHint,
@@ -222,6 +225,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
           ocrSourceDigest: sourceDigest,
           sourceAttachmentId: sourceAttachmentIds[0] || "",
           sourceAttachmentIds,
+          sourcePdfDocuments,
           sourceFileName: cleanText(deliveryNotePages[0]?.fileName),
           sourceFileNames: deliveryNotePages.map((page) => cleanText(page.fileName)),
           sourceMimeType: cleanText(deliveryNotePages[0]?.sourceMimeType || deliveryNotePages[0]?.mimeType),
@@ -238,6 +242,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
             inboundId,
             sourceAttachmentId: inbound.sourceAttachmentId,
             sourceAttachmentIds,
+            sourcePdfDocuments,
             ocrPageCount: deliveryNotePages.length,
             ocrProvider: inbound.ocrProvider,
             ocrAction: inbound.ocrAction,
@@ -253,14 +258,18 @@ export function createRawMaterialCommandService(dependencies = {}) {
           inbound,
           operationLog,
           idempotencyKey: `raw-material-ocr:${sourceDigest}`,
-          idempotencyPayload: { sourceDigest, inboundId },
+          idempotencyPayload: {
+            sourceDigest, inboundId,
+            ...(sourcePdfDocuments.length ? { pdfEvidence: pdfEvidenceKey(sourcePdfDocuments) } : {}),
+          },
           operatorId,
         });
+        assertSamePdfEvidence(saved.inbound, sourcePdfDocuments);
         appendOperationLog(workspace, saved.operationLog);
         return {
           inbound: saved.inbound,
-          attachmentId: inbound.sourceAttachmentId,
-          attachmentIds: sourceAttachmentIds,
+          attachmentId: saved.inbound.sourceAttachmentId,
+          attachmentIds: normalizeTextArray(saved.inbound.sourceAttachmentIds, saved.inbound.sourceAttachmentId),
           deduplicated: saved.deduplicated === true,
           operationLogId: saved.operationLogId ?? saved.operationLog?.id ?? "",
         };
@@ -592,7 +601,11 @@ export function createRawMaterialCommandService(dependencies = {}) {
         workspace,
         statementResult,
         fileName: body.fileName,
+        sourceFileDigest: body.sourceFileDigest,
+        periodStart: body.periodStart,
+        periodEnd: body.periodEnd,
         supplierName: body.supplierName,
+        idempotencyKey: body.idempotencyKey,
         note: body.note,
         now: body.now,
         operatorId,
@@ -611,6 +624,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
         reviewId,
         decision: body.decision,
         adjustments: body.adjustments,
+        idempotencyKey: body.idempotencyKey,
         note: body.note,
         now: body.now,
         operatorId,
@@ -623,10 +637,22 @@ export function createRawMaterialCommandService(dependencies = {}) {
       };
     },
 
+    async setSupplierStatementPeriod({ workspace, reviewId, body = {}, operatorId }) {
+      const result = await workspace.rawMaterialSupplierStatementReviewRepository.setPeriod({
+        workspace, reviewId, operatorId,
+        operatorName: getOperatorName(workspace, operatorId),
+        periodStart: body.periodStart, periodEnd: body.periodEnd,
+        expectedRevision: body.expectedRevision, idempotencyKey: body.idempotencyKey,
+      });
+      appendOperationLog(workspace, result.operationLog);
+      return { review: result.review, operationLogId: getOperationLogId(result) };
+    },
+
     async confirmSupplierStatement({ workspace, reviewId, body = {}, operatorId }) {
       const result = await workspace.rawMaterialSupplierStatementReviewRepository.confirmStatement({
         workspace,
         reviewId,
+        idempotencyKey: body.idempotencyKey,
         note: body.note,
         now: body.now,
         operatorId,
@@ -643,6 +669,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
       const result = await workspace.rawMaterialSupplierStatementReviewRepository.generatePayableDraft({
         workspace,
         reviewId,
+        idempotencyKey: body.idempotencyKey,
         note: body.note,
         now: body.now,
         operatorId,
@@ -660,6 +687,7 @@ export function createRawMaterialCommandService(dependencies = {}) {
       const result = await workspace.rawMaterialSupplierStatementReviewRepository.confirmPayment({
         workspace,
         reviewId,
+        idempotencyKey: body.idempotencyKey,
         paidAmount: body.paidAmount ?? body.amount,
         roundingAmount: body.roundingAmount,
         paymentMethod: body.paymentMethod,
@@ -774,9 +802,10 @@ async function cleanupAbandonedRawMaterialCaptureAttachments({ workspace, now: n
   if (typeof repository?.listAttachments !== "function" || typeof repository?.voidAttachment !== "function") return;
   const nowMs = new Date(nowValue).getTime();
   const fallbackCutoff = nowMs - 48 * 60 * 60 * 1000;
-  const referencedIds = new Set((workspace.rawMaterialInbounds ?? []).flatMap((item) =>
-    normalizeTextArray(item?.sourceAttachmentIds, item?.sourceAttachmentId)
-  ));
+  const referencedIds = new Set((workspace.rawMaterialInbounds ?? []).flatMap((item) => [
+    ...normalizeTextArray(item?.sourceAttachmentIds, item?.sourceAttachmentId),
+    ...(item?.sourcePdfDocuments ?? []).map(document => document.attachmentId),
+  ]));
   try {
     const candidates = await repository.listAttachments({ workspace, filters: {
       ownerType: "raw_material_inbound_capture",
@@ -1136,6 +1165,7 @@ function normalizeDeliveryNotePages(body = {}) {
       sourceFileSize: Number(input.sourceFileSize || input.fileSize) || undefined,
       sourceContentDataUrl: cleanText(input.sourceContentDataUrl) || contentDataUrl,
       sourceAttachmentId: cleanText(input.sourceAttachmentId),
+      pdfAttachmentId: cleanText(input.pdfAttachmentId),
       ocrAttachmentId,
       sourceNormalizedForOcr: input.sourceNormalizedForOcr === true,
       pdfPageNumber: Number(input.pdfPageNumber) || undefined,
@@ -1197,6 +1227,59 @@ async function resolveDeliveryNoteSourceEvidence({ workspace, page, sourcePageIn
     });
   }
   return { attachment, contentDigest: cleanText(attachment.contentDigest) };
+}
+
+// A recapture has new attachment IDs. Compare original bytes and retained pages instead.
+function pdfEvidenceKey(documents) {
+  return documents.map(doc => [doc.contentDigest, doc.pages.map(page => [page.sourcePageIndex, page.pdfPageNumber])]);
+}
+
+function assertSamePdfEvidence(inbound, documents) {
+  if (!documents.length) return;
+  if (JSON.stringify(pdfEvidenceKey(inbound?.sourcePdfDocuments ?? [])) !== JSON.stringify(pdfEvidenceKey(documents))) {
+    throw Object.assign(new Error("已录入相同页面，但原始 PDF 不一致或未留存。请先核对原单，本次未替换附件。"), {
+      statusCode: 409, code: "RAW_MATERIAL_DELIVERY_NOTE_PDF_CONFLICT",
+    });
+  }
+}
+
+// The PDF is audit evidence. Only retained page images count toward OCR and the receipt.
+async function resolveSourcePdfs(workspace, pages, sourceEvidence, operatorId) {
+  const documents = new Map();
+  for (const [sourcePageIndex, page] of pages.entries()) {
+    const source = sourceEvidence[sourcePageIndex].attachment;
+    const id = page.pdfAttachmentId;
+    if (!id && !source?.metadata?.pdfAttachmentId && !page.pdfPageNumber) continue;
+    // Older clients could submit a PDF directly as the source, without rendering page images.
+    if (!id && !source?.metadata?.pdfAttachmentId && (source?.mimeType || page.sourceMimeType) === "application/pdf") continue;
+    const invalid = () => Object.assign(new Error(`第 ${sourcePageIndex + 1} 页对应的原始 PDF 未能核实，请重新选择原文件。`), {
+      statusCode: 422, code: "RAW_MATERIAL_DELIVERY_NOTE_PDF_INVALID",
+    });
+    if (!id || !source?.ownerId || source.metadata?.captureKind !== "source_original" ||
+        source.metadata.pdfAttachmentId !== id || source.metadata.pdfPageNumber !== page.pdfPageNumber ||
+        !Number.isInteger(page.pdfPageNumber) || page.pdfPageNumber < 1) throw invalid();
+    if (!documents.has(id)) {
+      const pdf = await workspace.attachmentRepository.findAttachmentById({ workspace, attachmentId: id });
+      const pageCount = pdf?.metadata?.documentPageCount;
+      if (!isValidRawMaterialCaptureAttachment(pdf, operatorId) || pdf.ownerId !== source.ownerId ||
+          pdf.metadata?.captureKind !== "document_original" || pdf.mimeType !== "application/pdf" || pdf.fileType !== "pdf" ||
+          !Number.isInteger(pageCount) || pageCount < 1 || pageCount > 4 ||
+          !(pdf.fileSize > 0 && pdf.fileSize <= attachmentUploadLimits.rawMaterialOcrSourceBytes)) throw invalid();
+      const stored = await workspace.attachmentObjectStorage?.readObject?.({ attachment: pdf });
+      if (!stored?.buffer || stored.buffer.length !== Number(pdf.fileSize) ||
+          !stored.buffer.subarray(0, 1024).includes("%PDF-") ||
+          createHash("sha256").update(stored.buffer).digest("hex") !== pdf.contentDigest) throw invalid();
+      documents.set(id, {
+        ownerId: pdf.ownerId, attachmentId: id, fileName: pdf.fileName, fileSize: pdf.fileSize,
+        contentDigest: pdf.contentDigest, pageCount, pages: [],
+      });
+    }
+    const document = documents.get(id);
+    if (source.ownerId !== document.ownerId || page.pdfPageNumber > document.pageCount ||
+        document.pages.some(entry => entry.pdfPageNumber === page.pdfPageNumber)) throw invalid();
+    document.pages.push({ sourcePageIndex, pdfPageNumber: page.pdfPageNumber });
+  }
+  return [...documents.values()].map(({ ownerId: _ownerId, ...document }) => document);
 }
 
 function isValidRawMaterialCaptureAttachment(attachment, operatorId) {

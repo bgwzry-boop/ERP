@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inspectControlledGitState } from "./controlled-release-lock-lib.mjs";
-import { releasePolicy, inspectRepositoryLine, checkStagingBaseline, inspectMainWorkspace, fetchReleaseIdentity, readMeta, check, reportFromChecks } from "./release-line-lib.mjs";
+import { assertLocalReviewPair } from "./localReviewPair.mjs";
+import { REVIEW_API } from "./localReviewRuntime.mjs";
+import { inspectRepositoryLine, checkStagingBaseline, inspectMainWorkspace, check, reportFromChecks } from "./release-line-lib.mjs";
 
 export async function buildReleaseLineReport(options = {}) {
   const rootDir = options.rootDir ?? process.cwd();
@@ -16,15 +17,15 @@ export async function buildReleaseLineReport(options = {}) {
     checks.push(...main.report.checks);
   }
   if (options.previewUrl) {
-    const preview = await fetchReleaseIdentity(options.previewUrl, { healthBaseUrl: options.previewApiUrl || "http://127.0.0.1:8787/" });
-    const state = inspectControlledGitState(options.previewRoot || rootDir);
-    checks.push(
-      check("preview-app", "本地预览为完整 ERP 评审应用", readMeta(preview.html, "erp-app-id") === releasePolicy.previewAppId),
-      check("preview-kind", "本地预览明确标记未部署", readMeta(preview.html, "erp-preview-kind") === "local-unreleased"),
-      check("preview-commit", "本地预览来源与指定工作区一致", readMeta(preview.html, "erp-preview-base-commit") === state.commit),
-      check("preview-dirty", "本地预览如实标记修改状态", readMeta(preview.html, "erp-preview-dirty") === String(!state.clean)),
-      check("preview-api", "本地预览 API 正常", preview.health?.status === "ok"),
-    );
+    try {
+      const origin = new URL(REVIEW_API).origin;
+      const apiHealthUrl = [origin, `${origin}/`].includes(options.previewApiUrl) ? undefined : options.previewApiUrl;
+      await assertLocalReviewPair({ rootDir: options.previewRoot || rootDir, frontendBaseUrl: options.previewUrl, apiHealthUrl, timeoutMs: 15000 });
+      checks.push(check("preview-pair", "本地完整预览、源工作区、提交、修改状态和同次启动的测试接口一致", true));
+    } catch (error) {
+      const reason = error.message?.startsWith("本地预览核对失败") ? error.message : "无法核对本地预览和配套接口";
+      checks.push(check("preview-pair", reason, false));
+    }
   }
   return reportFromChecks("release_line", checks, { checkedAt: new Date().toISOString(), canonicalCommit: remote.canonicalCommit ?? "", release: baseline.release, localWorkspaceChecked: Boolean(main), previewChecked: Boolean(options.previewUrl) });
 }

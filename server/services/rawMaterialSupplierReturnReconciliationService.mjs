@@ -1,12 +1,8 @@
 import { normalizeRawMaterialSourceRowIndex } from "../../shared/rawMaterialOcrSourcePosition.js";
+import { supplierDayInPeriod, supplierStatementDay, supplierStatementPeriod } from "../../shared/supplierStatementPeriod.js";
 
-const supplierAliasGroups = [
-  ["人意无纺布", "人意无纺布销售单", "振恒"],
-  ["宁晋县达翔塑料制品", "达翔塑料", "北陈", "北陈辅料", "河北北陈无纺布"],
-  ["宁晋县腾胜无纺布", "腾胜无纺布", "腾胜"],
-  ["河北宏尚无纺布", "宏尚无纺布", "白候", "白侯"],
-  ["新乐市鑫隆宏无纺布", "鑫隆宏无纺布", "鑫隆宏"],
-];
+import { suppliersAreEquivalent, normalizeSupplierName } from "../../shared/supplierStatementVerification.js";
+export { suppliersAreEquivalent, normalizedSupplierAliases } from "../../shared/supplierStatementVerification.js";
 
 export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, rawMaterialInbounds = [], options = {}) {
   const rows = (Array.isArray(statementResult.rows) ? statementResult.rows : []).map(normalizeStatementReturnDirection);
@@ -14,10 +10,12 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
   const issues = (Array.isArray(statementResult.issues) ? statementResult.issues : []).map((item) => ({ ...item }));
   const supplierName = cleanText(options.supplierName || statementResult.supplierName);
   const statementMonths = inferStatementMonths(statementResult, options.fileName);
+  const period = supplierStatementPeriod(options.periodStart ?? statementResult.periodStart, options.periodEnd ?? statementResult.periodEnd);
   const usedRowIds = new Set();
   const usedAdjustmentIds = new Set();
   const linkedSupplierReturnIds = [];
   const addedSupplierReturnIds = [];
+  let supplierReturnPeriodRequired = false;
 
   const reviewedReturns = (Array.isArray(rawMaterialInbounds) ? rawMaterialInbounds : [])
     .filter(isReviewedSupplierReturn)
@@ -27,7 +25,8 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
   for (const supplierReturn of reviewedReturns) {
     // A same-weight/same-price return from another month cannot consume this
     // period's Excel row before the actual current-period return is matched.
-    if (statementMonths.size && !returnBelongsToStatementPeriod(supplierReturn, statementMonths)) continue;
+    if (period ? !supplierDayInPeriod(returnDate(supplierReturn), period)
+      : statementMonths.size && !returnBelongsToStatementMonth(supplierReturn, statementMonths)) continue;
     const evidence = buildSupplierReturnEvidence(supplierReturn);
     const matchingRow = findMatchingReturnRow(rows, supplierReturn, usedRowIds);
     if (matchingRow) {
@@ -46,7 +45,10 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
       continue;
     }
 
-    if (!returnBelongsToStatementPeriod(supplierReturn, statementMonths)) continue;
+    if (!period) {
+      supplierReturnPeriodRequired = true;
+      continue;
+    }
     adjustments.push(buildErpReturnAdjustment(supplierReturn, evidence));
     addedSupplierReturnIds.push(cleanText(supplierReturn.id));
     if (!hasReturnAmount(supplierReturn)) {
@@ -60,6 +62,16 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
     }
   }
 
+  for (const item of adjustments) {
+    if (item.adjustmentType !== "return_adjustment") continue;
+    if (!item.sourceReturnInboundId) {
+      item.calculationStatus = "return_unconfirmed";
+      item.requiresManualReview = true;
+    } else if (item.calculationStatus === "return_unconfirmed") {
+      item.calculationStatus = "matched";
+      item.requiresManualReview = false;
+    }
+  }
   const summary = rebuildStatementSummary(statementResult.summary, rows, adjustments, {
     linkedSupplierReturnCount: linkedSupplierReturnIds.length,
     erpReturnAdjustmentCount: addedSupplierReturnIds.length,
@@ -73,7 +85,18 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
     summary,
     linkedSupplierReturnIds: Array.from(new Set(linkedSupplierReturnIds)),
     addedSupplierReturnIds: Array.from(new Set(addedSupplierReturnIds)),
+    supplierReturnPeriodRequired,
   };
+}
+
+export function hasUnaccountedSupplierReturn(review, inbounds, returnIds) {
+  const period = supplierStatementPeriod(review.periodStart, review.periodEnd);
+  const months = period ? null : inferStatementMonths(review);
+  const included = new Set(returnIds);
+  return inbounds.some(item => isReviewedSupplierReturn(item) && !included.has(cleanText(item.id))
+    && suppliersAreEquivalent(review.supplierName, item.supplierName)
+    && (period ? supplierDayInPeriod(returnDate(item), period)
+      : !months.size || returnBelongsToStatementMonth(item, months)));
 }
 
 function isReviewedSupplierReturn(item = {}) {
@@ -130,8 +153,9 @@ function scoreReturnMatch(candidate = {}, supplierReturn = {}) {
   if (candidateSupplier && !suppliersAreEquivalent(candidateSupplier, supplierReturn.supplierName)) return -Infinity;
   const exactSource = Boolean(inboundId && [cleanText(candidate.matchedInboundId), existingSourceId].includes(inboundId));
   const exactDocument = documentNo && cleanText(candidate.documentNo || candidate.sourceDocumentNo) === documentNo;
-  const candidateDate = documentDay(candidate.documentDate || candidate.sourceDocumentDate);
-  const supplierReturnDate = documentDay(returnDate(supplierReturn));
+  if (documentNo && cleanText(candidate.documentNo || candidate.sourceDocumentNo) && !exactDocument) return -Infinity;
+  const candidateDate = supplierStatementDay(candidate.documentDate || candidate.sourceDocumentDate);
+  const supplierReturnDate = supplierStatementDay(returnDate(supplierReturn));
   // Explicit identity remains authoritative. Fuzzy amounts/weights cannot
   // override two known, contradictory document dates.
   if (!exactSource && !exactDocument && candidateDate && supplierReturnDate && candidateDate !== supplierReturnDate) return -Infinity;
@@ -146,6 +170,7 @@ function scoreReturnMatch(candidate = {}, supplierReturn = {}) {
   }
   const candidateWeight = nullableNumber(candidate.totalWeightKg ?? candidate.rollWeightKg);
   const returnWeight = nullableNumber(supplierReturn.totalWeightKg);
+  if (candidateWeight && returnWeight && Math.abs(Math.abs(candidateWeight) - Math.abs(returnWeight)) > 0.1) return -Infinity;
   if (Number.isFinite(candidateWeight) && Number.isFinite(returnWeight) && Math.abs(Math.abs(candidateWeight) - Math.abs(returnWeight)) <= 0.1) {
     score += 25;
   }
@@ -154,15 +179,6 @@ function scoreReturnMatch(candidate = {}, supplierReturn = {}) {
   if (textIntersects(candidate.spec || candidate.productName, [supplierReturn.spec, supplierReturn.productName, supplierReturn.materialType])) score += 10;
   if (textIntersects(candidate.color, [supplierReturn.supplierColor, supplierReturn.factoryColor])) score += 10;
   return score;
-}
-
-function documentDay(value) {
-  const match = cleanText(value).match(/^(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?=$|日|T|\s)/u);
-  if (!match) return "";
-  const [, year, month, day] = match;
-  const canonical = `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
-  const date = new Date(`${canonical}T00:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === canonical ? canonical : "";
 }
 
 function buildErpReturnAdjustment(supplierReturn, evidence) {
@@ -254,7 +270,7 @@ function rebuildStatementSummary(summary = {}, rows = [], adjustments = [], coun
   };
 }
 
-function inferStatementMonths(statementResult = {}, fileName = "") {
+export function inferStatementMonths(statementResult = {}, fileName = "") {
   const months = new Set();
   for (const row of Array.isArray(statementResult.rows) ? statementResult.rows : []) {
     const month = extractMonth(row.documentDate);
@@ -267,7 +283,7 @@ function inferStatementMonths(statementResult = {}, fileName = "") {
   return months;
 }
 
-function returnBelongsToStatementPeriod(supplierReturn, statementMonths) {
+function returnBelongsToStatementMonth(supplierReturn, statementMonths) {
   if (!statementMonths.size) return false;
   const month = extractMonth(returnDate(supplierReturn));
   return Boolean(month && statementMonths.has(month));
@@ -280,23 +296,6 @@ function extractMonth(value) {
   const month = Number(match[2]);
   if (month < 1 || month > 12) return "";
   return `${match[1]}-${String(month).padStart(2, "0")}`;
-}
-
-export function suppliersAreEquivalent(left, right) {
-  const leftKey = normalizeSupplierName(left);
-  const rightKey = normalizeSupplierName(right);
-  if (!leftKey || !rightKey) return false;
-  if (leftKey === rightKey) return true;
-  return supplierAliasGroups.some((group) => {
-    const aliases = group.map(normalizeSupplierName);
-    return aliases.includes(leftKey) && aliases.includes(rightKey);
-  });
-}
-
-function normalizeSupplierName(value) {
-  return cleanText(value)
-    .replace(/[\s·,，。()（）\-_/]/g, "")
-    .replace(/有限责任公司|股份有限公司|有限公司|销售单|销货单|送货单|退货单|无纺布/g, "");
 }
 
 function buildReturnDedupeKey(supplierReturn = {}) {

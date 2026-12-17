@@ -33,6 +33,7 @@ export function createOfficeWorkbenchRuntimes({
     changePrinterDeviceQaCheck: printDeviceActions.changePrinterDeviceQaCheck,
     changePrinterDeviceQaEvidenceField: printDeviceActions.changePrinterDeviceQaEvidenceField,
     changePrinterDeviceQaField: printDeviceActions.changePrinterDeviceQaField,
+    setRawMaterialSupplierStatementPeriod: rawMaterialActions.setRawMaterialSupplierStatementPeriod,
     confirmRawMaterialSupplierPayment: rawMaterialActions.confirmRawMaterialSupplierPayment,
     confirmRawMaterialSupplierStatement: rawMaterialActions.confirmRawMaterialSupplierStatement,
     confirmRawMaterialSupplierStatementReviewDraft: rawMaterialActions.confirmRawMaterialSupplierStatementReviewDraft,

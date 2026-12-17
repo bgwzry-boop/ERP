@@ -1,3 +1,4 @@
+import { resolveRawMaterialReceiptStage } from "../../shared/rawMaterialReceiptStage.js";
 import {
   isOfficeApiRequestAbort,
   readOfficeApiJson as readJson,
@@ -17,6 +18,7 @@ export {
   createOfficeRawMaterialSupplierStatementReviewDraft,
   generateOfficeRawMaterialSupplierPayableDraft,
   listOfficeRawMaterialSupplierStatementReviews,
+  setOfficeRawMaterialSupplierStatementPeriod,
 } from "./officeRawMaterialSupplierStatementApiClient.js";
 
 export async function listOfficeRawMaterialPurchaseRequests(input = {}, options = {}) {
@@ -160,8 +162,8 @@ export async function recognizeOfficeRawMaterialDeliveryNote(input = {}, options
       },
     };
   }
+  let jobId = cleanText(ocrJobId);
   try {
-    let jobId = cleanText(ocrJobId);
     if (!jobId) {
       const pageSizeError = validateDeliveryNoteOcrPagePayloads(deliveryNotePages);
       if (pageSizeError) return { source: "client_validation", blocked: true, error: pageSizeError };
@@ -203,7 +205,7 @@ export async function recognizeOfficeRawMaterialDeliveryNote(input = {}, options
       }
       jobId = cleanText(startJson?.job?.jobId);
       if (!jobId) throw new Error("后台没有返回送货单识别任务编号。");
-    } else {
+    } else if (!input.ocrStatusOnly) {
       const retryResponse = await requestRawMaterialApi(`/raw-material-inbounds/ocr-jobs/${encodeURIComponent(jobId)}/retry`, {
         ...requestOptions,
         authState,
@@ -213,10 +215,13 @@ export async function recognizeOfficeRawMaterialDeliveryNote(input = {}, options
       });
       const retryJson = await readJson(retryResponse);
       if (!retryResponse.ok) {
-        return { source: "api_error", blocked: true, error: toDeliveryNoteOcrApiError(retryJson, retryResponse.status) };
+        const error = toDeliveryNoteOcrApiError(retryJson, retryResponse.status);
+        if (error.code === "RAW_MATERIAL_DELIVERY_NOTE_JOB_NOT_FOUND") return expiredOcrJob(error);
+        return { source: "api_error", blocked: true, error: { ...error, details: { jobId, statusOnly: true } } };
       }
     }
     const job = await pollDeliveryNoteOcrJob({ authState, jobId, operatorId, onProgress, options: requestOptions });
+    if (job.error?.code === "RAW_MATERIAL_DELIVERY_NOTE_JOB_NOT_FOUND") return expiredOcrJob(job.error);
     if (job.error) {
       return {
         source: "api_error",
@@ -259,10 +264,20 @@ export async function recognizeOfficeRawMaterialDeliveryNote(input = {}, options
       error: {
         code: "RAW_MATERIAL_DELIVERY_NOTE_OCR_API_UNAVAILABLE",
         message: toDeliveryNoteNetworkErrorMessage(error, deliveryNotePages.length),
-        details: cleanText(ocrJobId) ? { jobId: cleanText(ocrJobId) } : undefined,
+        // A lost status/retry response does not establish failure. Read this job
+        // before the desktop offers another retry or duplicate confirmation.
+        details: jobId ? { jobId, statusOnly: true } : undefined,
       },
     };
   }
+}
+
+// A confirmed missing job cannot be polled forever. Never restart on its own.
+function expiredOcrJob(error) {
+  return {
+    source: "api_error", blocked: true,
+    error: { code: error.code, status: 404, message: "原识别任务已失效。请先核对收货列表，确认没有生成草稿后再点「开始识别」。" },
+  };
 }
 
 async function pollDeliveryNoteOcrJob({ authState, jobId, operatorId, onProgress, options }) {
@@ -276,7 +291,11 @@ async function pollDeliveryNoteOcrJob({ authState, jobId, operatorId, onProgress
       body: {},
     });
     const json = await readJson(response);
-    if (!response.ok) throw Object.assign(new Error(toDeliveryNoteOcrApiError(json, response.status).message), { status: response.status });
+    if (!response.ok) {
+      const error = toDeliveryNoteOcrApiError(json, response.status);
+      if (error.code === "RAW_MATERIAL_DELIVERY_NOTE_JOB_NOT_FOUND") return { error };
+      throw Object.assign(new Error(error.message), { status: response.status });
+    }
     const job = json?.job ?? {};
     notifyDeliveryNoteProgress(onProgress, {
       phase: job.status,
@@ -501,6 +520,8 @@ function normalizeDeliveryNotePagePayload(input = {}) {
     sourceFileSize: Number(input.sourceFileSize || input.fileSize) || undefined,
     sourceContentDataUrl: cleanText(input.sourceContentDataUrl),
     sourceFile: input.sourceFile ?? null,
+    documentSourceFile: input.documentSourceFile,
+    documentPageCount: input.documentPageCount,
     sourceAttachmentId: cleanText(input.sourceAttachmentId),
     ocrAttachmentId: cleanText(input.ocrAttachmentId),
     captureId: cleanText(input.captureId),
@@ -514,9 +535,34 @@ async function uploadDeliveryNoteSourcePages({ authState, operatorId, pages, opt
   const captureId = cleanText(pages[0]?.captureId) || createDeliveryNoteCaptureId();
   const captureOwnerId = buildDeliveryNoteCaptureOwnerId(captureId, operatorId);
   const uploadedPages = [];
+  // One binary per selected PDF, even if only its second page remains. Never send its bytes to OCR.
+  const documentIds = new Map();
   for (const [sourcePageIndex, page] of pages.entries()) {
     let uploadedPage = { ...page };
     const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+    const file = page.documentSourceFile;
+    if (file) {
+      if (!documentIds.has(file)) {
+        notifyDeliveryNoteProgress(onProgress, {
+          phase: "uploading", current: sourcePageIndex + 1, total: pages.length, message: "正在保存原始 PDF…",
+        });
+        const result = await uploadOfficeAttachmentFile({
+          authState, uploadedBy: operatorId, file, mimeType: "application/pdf",
+          ownerType: "raw_material_inbound_capture", ownerId: captureOwnerId, purpose: "raw_material_delivery_note",
+          contentRef: `raw-material-capture:${captureOwnerId}:pdf:${documentIds.size + 1}`,
+          remark: "原材料单据原始 PDF，整份留档。",
+          metadata: {
+            captureId, captureOwnerId, captureKind: "document_original", capturedBy: operatorId,
+            documentPageCount: page.documentPageCount, lifecycleState: "temporary_until_linked", expiresAt,
+          },
+        }, options);
+        if (result.blocked || !result.attachment?.attachmentId) {
+          return buildDeliveryNoteUploadFailure(result, sourcePageIndex, pages.length, "原始 PDF");
+        }
+        documentIds.set(file, result.attachment.attachmentId);
+      }
+      uploadedPage.pdfAttachmentId = documentIds.get(file);
+    }
     if (!uploadedPage.sourceAttachmentId) {
       notifyDeliveryNoteProgress(onProgress, {
         phase: "uploading",
@@ -542,6 +588,8 @@ async function uploadDeliveryNoteSourcePages({ authState, operatorId, pages, opt
           captureId,
           captureOwnerId,
           captureKind: "source_original",
+          pdfAttachmentId: uploadedPage.pdfAttachmentId,
+          pdfPageNumber: uploadedPage.pdfAttachmentId ? page.pdfPageNumber : undefined,
           lifecycleState: "temporary_until_linked",
           expiresAt,
           capturedBy: operatorId,
@@ -687,6 +735,7 @@ function buildDeliveryNoteOcrRequestBody({ documentDirectionHint, operatorId, su
       ocrAttachmentId: page.ocrAttachmentId || page.sourceAttachmentId,
       sourceNormalizedForOcr: page.sourceNormalizedForOcr,
       pdfPageNumber: page.pdfPageNumber,
+      pdfAttachmentId: page.pdfAttachmentId,
       useNewModel: page.useNewModel,
     })),
   };
@@ -746,8 +795,8 @@ function buildRawMaterialInboundMetrics(inbounds = []) {
   return {
     totalCount: items.length,
     pendingReviewCount: items.filter((item) => item.status.includes("待复核")).length,
-    pendingLabelCount: items.filter((item) => item.status.includes("待打印") || item.status.includes("待贴标")).length,
-    partiallyLabeledCount: items.filter((item) => item.status === "部分贴标").length,
+    pendingLabelCount: items.filter((item) => ["待打印", "待贴标"].includes(resolveRawMaterialReceiptStage(item))).length,
+    partiallyLabeledCount: items.filter((item) => resolveRawMaterialReceiptStage(item) === "待贴标" && item.rolls?.some(roll => roll.labelStatus?.includes("已贴标"))).length,
     availableCount: items.filter((item) => ["已贴标/可用库存", "已贴标入库/可用"].includes(item.status)).length,
     issuedCount: items.filter((item) => item.status.includes("领料/机边")).length,
     consumptionConfirmedCount: items.filter((item) => item.status.includes("消耗确认")).length,

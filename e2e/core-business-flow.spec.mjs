@@ -156,10 +156,28 @@ test("原材料 OCR 核对页首屏概览全部卷料并按行展开编辑", asy
   await expect(page.getByRole("heading", { name: "录原材料", exact: true })).toBeVisible();
   const receivingProgress = page.getByRole("list", { name: "原材料收货进度" });
   await expect(receivingProgress.locator("li").filter({ hasText: "核对" })).toHaveClass(/done/);
-  await expect(receivingProgress.locator("li").filter({ hasText: "打印" })).toHaveClass(/done/);
-  await expect(receivingProgress.locator("li").filter({ hasText: "贴标" })).toHaveClass(/active/);
+  const printStep = receivingProgress.locator("li").filter({ hasText: "打印" });
+  const attachStep = receivingProgress.locator("li").filter({ hasText: "贴标" });
   const labelDeferred = page.getByRole("region", { name: "卷标待补打" });
+  await expect(printStep).toHaveClass(/active/);
+  await expect(attachStep).toHaveClass(/pending/);
+  await expect(labelDeferred).toHaveCount(0);
+  const [deferResponse] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST"
+      && response.url().includes("/raw-material-inbounds/RMI-260704-001/defer-labels")),
+    page.getByRole("button", { name: "暂不打印，保存为待补标", exact: true }).click(),
+  ]);
+  expect(deferResponse.status()).toBe(200);
+  const { inbound: deferred } = await deferResponse.json();
+  expect(deferred.status).toBe("已入库待补打标签");
+  expect(deferred.rolls).toHaveLength(9);
+  for (const roll of deferred.rolls) {
+    expect(roll.labelStatus).toBe("标签待补打");
+    expect(roll.inventoryStatus).toBe("待补标");
+  }
   await expect(labelDeferred).toBeVisible();
+  await expect(printStep).toHaveClass(/active/);
+  await expect(attachStep).toHaveClass(/pending/);
   await expect(labelDeferred).toContainText("9 卷已保存，标签待补打");
   await expect(labelDeferred).toContainText("补打并贴标核对前不可领料");
   const labelDeferredBox = await labelDeferred.boundingBox();
@@ -410,6 +428,11 @@ test("订单确认到收款凭证形成可追溯闭环", async ({ page, request 
   );
   await switchAccount(page, officeOperatorId);
   await configureSystemPrinter(request, "PRN-DOT-A", officeOperatorId);
+  const prep = await apiPost(request, `/fulfillments/${createdFulfillment.fulfillmentId}/stock-preparation`, {
+    expectedRevision: createdFulfillment.revision, preparedQty: 10, employeeId: warehousePhysicalExecutorEmployeeId,
+    idempotencyKey: "core-pickup-stock-preparation",
+  }, officeOperatorId);
+  expect(prep.operationLogId).toBeTruthy();
   const pickupPrintJob = await submitFulfillmentPrint(page, request, {
     fulfillmentId: createdFulfillment.fulfillmentId,
     methodTab: "自提",
@@ -465,19 +488,25 @@ test("订单确认到收款凭证形成可追溯闭环", async ({ page, request 
   const paymentDialog = page.getByRole("dialog", { name: "登记本期累计实收", exact: true });
   await expect(paymentDialog).toBeVisible();
   expect(Number(createdLine.amount)).toBeGreaterThan(0);
-  // Payment amount is the maintained cumulative received value. Updating 20 to
-  // 50 must leave the statement at 50, never silently add another 50.
+  // The first receipt must be exact: a short receipt settles the period with
+  // rounding and an overpayment cannot be overwritten before reconciliation.
+  // A later-discovered second transfer updates the cumulative receipt, while
+  // retaining the explicit overpayment workflow for the excess.
   const statementBeforePayment = (await apiGet(request, "/statements/customers?page=1&pageSize=200")).items
     .find(item => item.customerId === "C001");
   expect(statementBeforePayment?.statementId).toBeTruthy();
-  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill("20");
+  const initialPayment = Number(statementBeforePayment.currentReceivable);
+  expect(initialPayment).toBeGreaterThan(0);
+  const updatedPayment = (Math.round(initialPayment * 100) + 3000) / 100;
+  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill(String(initialPayment));
   await paymentDialog.getByRole("checkbox", { name: "付款截图/附件", exact: true }).uncheck();
   await paymentDialog.getByRole("button", { name: "确认提交", exact: true }).click();
-  await waitForApiDetail(request, `/statements/${encodeURIComponent(statementBeforePayment.statementId)}`, detail => Number(detail.received) === 20);
+  const firstReceipt = await waitForApiDetail(request, `/statements/${encodeURIComponent(statementBeforePayment.statementId)}`, detail => Number(detail.received) === initialPayment);
+  expect(firstReceipt.status).toBe("收款待确认");
   await page.getByRole("button", { name: "登记实收", exact: true }).click();
   await expect(paymentDialog).toBeVisible();
-  await expect(paymentDialog.getByLabel("本期累计实收金额", { exact: true })).toHaveValue("20");
-  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill("50");
+  await expect(paymentDialog.getByLabel("本期累计实收金额", { exact: true })).toHaveValue(String(initialPayment));
+  await paymentDialog.getByLabel("本期累计实收金额", { exact: true }).fill(String(updatedPayment));
   await paymentDialog.locator('input[type="file"]').setInputFiles({
     name: "e2e-payment-proof.png",
     mimeType: "image/png",
@@ -500,10 +529,11 @@ test("订单确认到收款凭证形成可追溯闭环", async ({ page, request 
   expect(paymentProof).toBeTruthy();
   const linkedPayments = statementDetail.payments.filter(payment => payment.attachmentIds.includes(paymentProof.attachmentId));
   expect(linkedPayments).toHaveLength(1);
-  expect(Number(linkedPayments[0].amount)).toBe(50);
+  expect(Number(linkedPayments[0].amount)).toBe(updatedPayment);
   expect(linkedPayments[0].statementId).toBe(customerStatement.statementId);
   expect(linkedPayments[0].customerId).toBe("C001");
-  expect(Number(statementDetail.received)).toBe(50);
+  expect(Number(statementDetail.received)).toBe(updatedPayment);
+  expect(statementDetail.status).toBe("多收待处理");
 
   const proofRow = page.locator(".payment-proof-row").filter({ hasText: "e2e-payment-proof.png" });
   const auditUrl = `**/api/attachments/${paymentProof.attachmentId}/access-logs*`;
@@ -720,15 +750,16 @@ test("定制印刷订单按岗位交接完成生产、可信打印、快运和�
   }, operatorId);
   await apiPost(request, `/production-tasks/${encodeURIComponent(bagTask.productionTaskId)}/report-complete`, {
     productionTaskId: bagTask.productionTaskId, orderLineId: createdLine.id, processType: "制袋", machineId: "BAG-01", qualifiedQty: 12, exceptionQty: 0,
-    inventoryItemId: inventoryBeforeReport.id, idempotencyKey: `e2e-bag-complete-${bagTask.productionTaskId}`,
+    idempotencyKey: `e2e-bag-complete-${bagTask.productionTaskId}`,
   }, "U-WORKSHOP-A");
   const bagDetail = await waitForApiDetail(request, `/production-tasks/${encodeURIComponent(bagTask.productionTaskId)}`, detail => detail.productionTask?.status === "已完成");
   const packingTaskId = bagDetail.packingTask?.packingTaskId;
   expect(packingTaskId).toBeTruthy();
 
   const inventoryAfterReport = await findInventoryItem(request, createdLine);
-  expect(Number(inventoryAfterReport.inStock)).toBe(inStockBeforeReport + 12);
-  expect(Number(inventoryAfterReport.reserved ?? inventoryAfterReport.reservedQty ?? 0)).toBe(reservedBeforeReport + 12);
+  expect(Number(inventoryAfterReport.inStock)).toBe(inStockBeforeReport);
+  expect(Number(inventoryAfterReport.reserved ?? inventoryAfterReport.reservedQty ?? 0)).toBe(reservedBeforeReport);
+  expect(bagDetail.inventoryLedgerEntries).toHaveLength(0);
 
   const packingReportDenied = await apiPost(
     request,
@@ -770,7 +801,8 @@ test("定制印刷订单按岗位交接完成生产、可信打印、快运和�
   );
   expect(fulfillment.printed).not.toBe(true);
   const inventoryAfterPacking = await findInventoryItem(request, createdLine);
-  expect(Number(inventoryAfterPacking.inStock)).toBe(inStockBeforeReport + 12);
+  expect(Number(inventoryAfterPacking.inStock)).toBe(inStockBeforeReport);
+  expect(Number(inventoryAfterPacking.reserved ?? inventoryAfterPacking.reservedQty ?? 0)).toBe(reservedBeforeReport);
 
   await switchAccount(page, officeOperatorId);
   await configureSystemPrinter(request, "PRN-LABEL-A", officeOperatorId);

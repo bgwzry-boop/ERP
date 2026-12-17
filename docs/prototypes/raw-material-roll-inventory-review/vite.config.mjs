@@ -1,9 +1,10 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { controlledReleaseHtmlPlugin, frontendAssetFileNames } from "../../../vite.config.mjs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { REVIEW_API, localReviewSession } from "../../../scripts/localReviewRuntime.mjs";
 
 const COMPLETE_REVIEW_APP_ID = "bagwin-complete-review-4174";
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -55,16 +56,30 @@ export function createLocalReviewProvenance(options = {}) {
   };
 }
 
-export function enforceCompleteReviewPortPlugin() {
+export function assertReviewBuildTarget(env) {
+  const target = String(env.VITE_ERP_RELEASE_TARGET ?? "").trim();
+  const formal = [env.VITE_ERP_RUNTIME_MODE, env.VITE_ERP_OPERATION_MODE]
+    .some(value => ["production", "strict", "server_required"].includes(String(value ?? "").trim().toLowerCase()));
+  if (formal || (target && !["staging", "review-site"].includes(target))) {
+    throw Object.assign(new Error("完整评审应用只可用于测试站或评审站，不能作为生产入口。"), {
+      code: "ERP_REVIEW_BUILD_TARGET_INVALID",
+    });
+  }
+}
+
+export function enforceCompleteReviewPortPlugin({ isPreview = false } = {}) {
   return {
     name: "erp-enforce-complete-review-port",
     configResolved(config) {
-      if (config.command !== "serve" || Number(config.server?.port) === 4174) return;
-      const error = new Error(
-        "The complete ERP review app has one local identity and must run on port 4174.",
-      );
-      error.code = "ERP_COMPLETE_REVIEW_PORT_REQUIRED";
-      throw error;
+      if (config.command !== "serve") return;
+      const settings = isPreview ? config.preview : config.server;
+      if (Number(settings?.port) !== 4174 || settings.strictPort !== true || settings.host !== "127.0.0.1") {
+        throw Object.assign(new Error("本地完整预览只允许固定使用 127.0.0.1:4174。"), {
+          code: "ERP_COMPLETE_REVIEW_PORT_REQUIRED",
+        });
+      }
+      if (isPreview) throw new Error("静态构建没有本地工作区身份，请用 npm run review:dev 启动完整预览。");
+      localReviewSession(repositoryRoot);
     },
   };
 }
@@ -76,16 +91,22 @@ export function isCompleteReviewSourceChange(changedPath) {
 
 export function disableCompleteReviewBootstrapCachingPlugin(options = {}) {
   const provenance = options.provenance ?? createLocalReviewProvenance();
+  const session = options.session ?? (options.provenance ? null : localReviewSession(repositoryRoot));
   const bootstrapPaths = new Set([
     "/",
     "/index.html",
     "/src/main.jsx",
     "/src/complete-review-entry.jsx",
+    "/src/navigation.js",
+    "/src/App.jsx",
   ]);
   return {
     name: "erp-disable-complete-review-bootstrap-caching",
     transformIndexHtml() {
       return [
+        ...(session ? ["worktree", "run"].map(key => ({
+          tag: "meta", attrs: { name: `erp-preview-${key}`, content: session[key] }, injectTo: "head",
+        })) : []),
         { tag: "meta", attrs: { name: "erp-preview-kind", content: "local-unreleased" }, injectTo: "head" },
         { tag: "meta", attrs: { name: "erp-preview-base-commit", content: provenance.baseCommit }, injectTo: "head" },
         { tag: "meta", attrs: { name: "erp-preview-state", content: provenance.state() }, injectTo: "head" },
@@ -108,6 +129,10 @@ export function disableCompleteReviewBootstrapCachingPlugin(options = {}) {
             response.setHeader("expires", "0");
             response.setHeader("x-erp-app-id", COMPLETE_REVIEW_APP_ID);
             response.setHeader("x-erp-preview-kind", "local-unreleased");
+            if (session) {
+              response.setHeader("x-erp-preview-worktree", session.worktree);
+              response.setHeader("x-erp-preview-run", session.run);
+            }
             response.setHeader("x-erp-preview-base-commit", provenance.baseCommit);
             response.setHeader("x-erp-preview-state", provenance.state());
             response.setHeader("x-erp-preview-dirty", provenance.dirty ? "true" : "false");
@@ -125,7 +150,11 @@ export function disableCompleteReviewBootstrapCachingPlugin(options = {}) {
   };
 }
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode, isPreview }) => {
+  const buildEnv = command === "build" ? { ...loadEnv(mode, process.cwd(), "VITE_"), ...process.env } : {};
+  if (command === "build") assertReviewBuildTarget(buildEnv);
+  return {
+  envDir: command === "build" ? undefined : false,
   build: {
     outDir: "dist/client",
     rollupOptions: {
@@ -149,15 +178,16 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
-  define: command === "build"
-    ? { "import.meta.env.VITE_ERP_API_BASE_URL": JSON.stringify(process.env.VITE_ERP_API_BASE_URL || "/api") }
-    : {},
+  define: {
+    "import.meta.env.VITE_ERP_API_BASE_URL": JSON.stringify(command === "build" ? buildEnv.VITE_ERP_API_BASE_URL || "/api" : REVIEW_API),
+  },
   optimizeDeps: {
     include: ["react", "react-dom/client"],
   },
   resolve: {
     dedupe: ["react", "react-dom"],
   },
+  preview: { host: "127.0.0.1", port: 4174, strictPort: true },
   server: {
     host: "127.0.0.1",
     port: 4174,
@@ -168,9 +198,10 @@ export default defineConfig(({ command }) => ({
     },
   },
   plugins: [
-    controlledReleaseHtmlPlugin(process.env),
-    ...(command === "serve" ? [disableCompleteReviewBootstrapCachingPlugin()] : []),
+    controlledReleaseHtmlPlugin(buildEnv),
+    ...(command === "serve" && !isPreview ? [disableCompleteReviewBootstrapCachingPlugin()] : []),
     react(),
-    enforceCompleteReviewPortPlugin(),
+    enforceCompleteReviewPortPlugin({ isPreview }),
   ],
-}));
+  };
+});

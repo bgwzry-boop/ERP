@@ -2254,6 +2254,38 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
 
+  /raw-material-rolls/supplier-returns:
+    get:
+      tags: [RawMaterials]
+      summary: 查询原料退厂暂存及实物卷证据
+      description: 需要卷料库存读取及暂存或确认退厂权限。按完整 ERP 卷码精确定位，暂存岗可见同厂已复核退货单的摘要。
+      operationId: listRawMaterialSupplierReturnStock
+      parameters:
+        - name: rollCode
+          in: query
+          schema: { type: string, maxLength: 272 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+      responses:
+        "200":
+          description: 暂存队列分页、命中的单个实物卷（如有）和可选退货单
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, pageSize, matchedRoll, returnNotes, ambiguous]
+                properties:
+                  items: { type: array, items: { type: object } }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  matchedRoll: { type: [object, "null"] }
+                  returnNotes: { type: array, items: { type: object } }
+                  ambiguous: { type: boolean }
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+
   /raw-material-inbounds:
     get:
       tags: [RawMaterials]
@@ -2860,6 +2892,7 @@ paths:
       summary: 保存供应商月结预检结果为复核草稿
       description: >
         办公室把 Excel 预检结果保存为人工复核草稿，便于后续查差异和留痕。
+        准确的起止日期用于判断本期退货，文件名和上传时间不能代替账期。
         该动作不写原材料库存、不生成应付、不确认付款。
       operationId: createRawMaterialSupplierStatementReviewDraft
       requestBody:
@@ -2877,6 +2910,52 @@ paths:
                 $ref: "#/components/schemas/RawMaterialSupplierStatementReviewResponse"
         "403":
           $ref: "#/components/responses/PermissionDenied"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /raw-material-supplier-statement-reviews/{reviewId}/set-period:
+    post:
+      tags: [RawMaterials]
+      summary: 补填或修订未正式确认的供应商账期
+      description: 按月结单实际起止日（含首尾）重新关联退货，并返回待人工复核。已正式确认的历史记录不能修改。
+      operationId: setRawMaterialSupplierStatementPeriod
+      parameters:
+        - name: reviewId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedRevision, periodStart, periodEnd]
+              properties:
+                expectedRevision:
+                  type: integer
+                  minimum: 1
+                periodStart:
+                  type: string
+                  format: date
+                periodEnd:
+                  type: string
+                  format: date
+      responses:
+        "200":
+          description: 保存账期并返回待复核草稿
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RawMaterialSupplierStatementReviewResponse"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/BusinessError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
         "422":
           $ref: "#/components/responses/ValidationError"
 
@@ -3717,8 +3796,11 @@ paths:
       tags: [Fulfillment]
       summary: 打印 / 预览出库交付单据或标签
       description: >
-        出库页的场景快捷接口。底层仍应创建打印记录；快递 / 快运标签打印后
-        可进入待确认拉走状态，价格字段按模板规则隐藏；自提 / 送货针式单据显示价格快照。
+        正式单据创建打印记录和作业，作业创建、打印确认和实物出库分开。
+        常规现货须先匹配本批已确认的备货数量。客户已在现场的现货自提，
+        可用有库房回录权限的现场确认入口指定实际经手人；
+        后续仍须核对出纸与实际拿走。需要生产的货按本批完工、实包和实数校验。
+        快递 / 快运标签独立办理，价格字段按模板规则隐藏；自提 / 送货针式单据显示价格快照。
       operationId: printFulfillmentDocument
       parameters:
         - $ref: "#/components/parameters/FulfillmentId"
@@ -3737,6 +3819,41 @@ paths:
                 $ref: "#/components/schemas/PrintFulfillmentResponse"
         "400":
           $ref: "#/components/responses/BusinessError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /fulfillments/{fulfillmentId}/note-correction:
+    post:
+      tags: [Fulfillment]
+      summary: 更正并作废当前纸单
+      description: >
+        需要 fulfillment.print。已扣库存且尚未出库、装车或交付的单批任务，
+        先登记并处理数量差异，再按服务端认可的数量更正。库存按本批实际净扣流水退补，
+        并与作废旧纸单一起提交。更正不产生应收、交付结果或新打印作业。
+        调用方核对新的备货或实包后，使用返回的原打印记录标识发起重打。
+        同一提交标识和原请求可重试。
+      operationId: correctFulfillmentNote
+      parameters:
+        - $ref: "#/components/parameters/FulfillmentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FulfillmentNoteCorrectionRequest"
+      responses:
+        "200":
+          description: 旧单已作废及更正回执
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FulfillmentNoteCorrectionResponse"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/ConflictError"
         "422":
@@ -3867,12 +3984,48 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
 
+  /fulfillments/{fulfillmentId}/stock-preparation:
+    post:
+      tags: [Fulfillment]
+      summary: 按库房清点结果登记现货备货
+      description: >
+        需要 fulfillment.warehouse.execute。无有效纸单、未出库且状态允许的现货发货批次，
+        回录实际备货人和实点数量。回录数量与本批应出数量一致时才确认备货；
+        有差异可留实数和原因，正式单仍需等差异处理、重新核对。
+        本动作保存备货记录，沿用已有库存占用，不扣库存，也不形成交付或应收。
+      operationId: recordStockPreparation
+      parameters:
+        - $ref: "#/components/parameters/FulfillmentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockPreparationRequest"
+      responses:
+        "200":
+          description: 实点结果已保存；以任务详情的备货确认状态为准
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockPreparationResponse"
+        "403":
+          $ref: "#/components/responses/PermissionDenied"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
   /fulfillments/{fulfillmentId}/prepared:
     post:
       tags: [Fulfillment]
       deprecated: true
       summary: 已停用的直接标记备货兼容接口
-      description: 服务端统一返回 FULFILLMENT_WAREHOUSE_EXECUTION_REQUIRED；请通过库房纸单执行结果登记已备货。
+      description: >
+        服务端统一返回 FULFILLMENT_WAREHOUSE_EXECUTION_REQUIRED。
+        常规现货打单前用 stock-preparation 登记备货；有正式纸单后的库房回录用 warehouse-execution。
       operationId: markFulfillmentPrepared
       parameters:
         - $ref: "#/components/parameters/FulfillmentId"
@@ -3896,12 +4049,6 @@ paths:
                 remark:
                   type: string
       responses:
-        "200":
-          description: 已记录备货状态
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FulfillmentActionResponse"
         "403":
           $ref: "#/components/responses/PermissionDenied"
         "409":
@@ -4227,7 +4374,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [default_pending, current_period, debt_or_variance, payment_pending, settled, voided, all]
+            enum: [default_pending, current_period, debt_or_variance, overpayment_pending, payment_pending, settled, voided, all]
         - name: keyword
           in: query
           schema:
@@ -4267,21 +4414,34 @@ paths:
       summary: 查询对账单详情
       description: >
         返回对账 / 收款页右侧详情，包括客户摘要、本期明细、合计、调整、
-        实收、差额处理、附件和操作日志。
+        实收、差额处理、附件和操作日志。选择 customer_image 时只返回经过正式导出校验的
+        当前版本对账图数据，要求传入当前核对的 expectedRevision。
       operationId: getStatementDetail
       parameters:
         - $ref: "#/components/parameters/StatementId"
+        - name: purpose
+          in: query
+          schema: { type: string, enum: [customer_image] }
+        - name: expectedRevision
+          in: query
+          schema: { type: integer, minimum: 1 }
       responses:
         "200":
           description: 对账单详情
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StatementDetailResponse"
+                oneOf:
+                  - $ref: "#/components/schemas/StatementDetailResponse"
+                  - $ref: "#/components/schemas/StatementCustomerImageResponse"
         "400":
           $ref: "#/components/responses/BusinessError"
         "404":
           $ref: "#/components/responses/BusinessError"
+        "409":
+          $ref: "#/components/responses/BusinessError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
 
   /statements/{statementId}/preview:
     post:
@@ -4584,6 +4744,15 @@ paths:
         P0 先保存设备、纸张、DPI、驱动模式和默认单据类型，后续再接真实驱动。
       operationId: listPrintDevices
       parameters:
+        - name: usage
+          in: query
+          description: >
+            raw_material_label 仅供有 print.read 和 raw_material.label.print 权限的账号选择卷标机。
+            返回启用的 76×130 毫米实体标签机及最新验收结果，每页最多 50 台。
+            设备配置变更后须重新验收。查询不返回连接地址、驱动参数、验收原始记录。
+          schema:
+            type: string
+            enum: [raw_material_label]
         - name: documentType
           in: query
           schema:
@@ -6732,13 +6901,20 @@ paths:
     post:
       tags: [AttendancePayroll]
       summary: 只读预检真实考勤来源和员工身份映射
-      description: 调用已配置网关并仅返回数量、覆盖率和阻塞原因；不写导入批次或打卡记录，不返回员工、外部人员、打卡编号、原始载荷或令牌。
+      description: 调用已配置网关并仅返回数量、覆盖率和阻塞原因。可传工资月份由服务器确定已发生的时段；已有打卡无新增但时段待补齐时，建议按返回的时段同步。不写导入批次或打卡记录，不返回员工、外部人员、打卡编号、原始载荷或令牌。
       operationId: precheckAttendanceSync
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/AttendanceSyncRequest" }
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/AttendanceSyncRequest"
+                - type: object
+                  required: [month]
+                  additionalProperties: false
+                  properties:
+                    month: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
       responses:
         "200": { description: 去身份化只读预检结果, content: { application/json: { schema: { $ref: "#/components/schemas/AttendanceSyncPrecheckResponse" } } } }
         "400": { $ref: "#/components/responses/ValidationError" }
@@ -7085,7 +7261,7 @@ components:
         days: { type: array, items: { type: object, additionalProperties: true } }
         summary: { type: object, additionalProperties: true }
         payrollEstimate: { type: [object, "null"], additionalProperties: true }
-        estimateStatus: { type: string, enum: [available, policy_not_published, attendance_not_available] }
+        estimateStatus: { type: string, enum: [available, policy_not_published, attendance_not_available, rate_unavailable] }
         estimateLabel: { type: string }
         selfView: { type: boolean }
         generatedAt: { type: string, format: date-time }
@@ -7103,12 +7279,13 @@ components:
       properties:
         status: { type: string, enum: [approved, adjusted, rejected] }
         explanation: { type: string, minLength: 1 }
-        adjustedWorkMinutes: { type: [integer, "null"], minimum: 0 }
+        adjustedWorkMinutes: { type: [integer, "null"], minimum: 0, maximum: 1440 }
+        expectedPunchIds: { type: array, items: { type: string } }
         evidenceAttachmentIds: { type: array, items: { type: string } }
     AttendanceSyncPrecheckResponse:
       type: object
       additionalProperties: false
-      required: [status, ready, provider, rangeStart, rangeEnd, summary, employeeMappingCoverage, blockingReasons, importRecommended, safeguards, checkedAt]
+      required: [status, ready, provider, rangeStart, rangeEnd, summary, employeeMappingCoverage, blockingReasons, importRecommended, coverageConfirmationNeeded, safeguards, checkedAt]
       properties:
         status: { type: string, enum: [passed, blocked] }
         ready: { type: boolean }
@@ -7149,6 +7326,7 @@ components:
               message: { type: string }
               count: { type: integer, minimum: 0 }
         importRecommended: { type: boolean }
+        coverageConfirmationNeeded: { type: boolean }
         safeguards:
           type: object
           additionalProperties: { type: boolean }
@@ -7224,9 +7402,17 @@ components:
     PayrollLineAdjustmentRequest:
       type: object
       additionalProperties: false
-      required: [performanceAward, leaveDeduction, otherDeduction, reason]
+      required: [performanceAward, leaveDeduction, otherDeduction, reason, expectedValues]
       description: performanceAward、leaveDeduction 或 otherDeduction 相对当前工资行发生变化时，evidenceAttachmentIds 至少包含 1 个已上传的图片或 PDF 调整凭证；未变化的幂等保存不强制新增凭证。
       properties:
+        expectedValues:
+          type: object
+          description: 打开调整表单时读取的原值，用于防止覆盖别人的修改。
+          required: [performanceAward, leaveDeduction, otherDeduction]
+          properties:
+            performanceAward: { type: number }
+            leaveDeduction: { type: number }
+            otherDeduction: { type: number }
         performanceAward: { type: number, minimum: 0, maximum: 100000000 }
         leaveDeduction: { type: number, minimum: 0, maximum: 100000000 }
         otherDeduction: { type: number, minimum: 0, maximum: 100000000 }
@@ -17639,6 +17825,9 @@ components:
         sourceNormalizedForOcr:
           type: boolean
           description: true 表示 contentDataUrl 是从原图自动生成的 OCR 识别副本。
+        pdfAttachmentId:
+          type: string
+          description: 每个 PDF 转图片页面另附同一拍单内上传的原始 PDF 附件编号，整份留档，不另计入识别页数。
         pdfPageNumber:
           type: integer
           minimum: 1
@@ -17702,6 +17891,15 @@ components:
           type: string
         fileName:
           type: string
+        sourceFileDigest:
+          type: string
+          description: 导入文件原始字节的 SHA-256，用于识别重复上传。
+        periodStart:
+          type: string
+          format: date
+        periodEnd:
+          type: string
+          format: date
         note:
           type: string
         statementResult:
@@ -17739,12 +17937,16 @@ components:
 
     RawMaterialSupplierPaymentConfirmRequest:
       type: object
+      description: 本次实付大于零时，至少填写一个付款流水号或财务凭证号。仅抹零时可留空。
       properties:
         operatorId:
           type: string
         paidAmount:
           type: number
-          description: V1 第一版必须等于应付草稿金额。
+          description: 本次实付金额，精确到分，不得超过应付余额。
+        roundingAmount:
+          type: number
+          description: 尾款支付时经确认的抹零金额，精确到分，实付加抹零必须结清余额。
         paymentMethod:
           type: string
           example: 银行转账
@@ -17755,7 +17957,7 @@ components:
           description: 银行流水号或转账参考号。
         paymentVoucherNo:
           type: string
-          description: 财务凭证号。
+          description: 财务凭证号，现金付款可使用内部财务凭证号。
         paidAt:
           type: string
           format: date-time
@@ -17806,6 +18008,15 @@ components:
           type: string
         fileName:
           type: string
+        periodStart:
+          type: string
+          description: 账期开始日，未填写的历史草稿为留空。
+        periodEnd:
+          type: string
+          description: 账期结束日，未填写的历史草稿为留空。
+        supplierReturnPeriodRequired:
+          type: boolean
+          description: 存在待按账期归属的退货，需先补填账期。
         status:
           type: string
           enum: [可确认, 待人工复核, 阻断-待重传, 已人工复核/一致, 已人工复核/有差异, 已确认对账/待付款, 已生成应付/待付款确认, 已确认付款/已完成]
@@ -18228,6 +18439,33 @@ components:
           type: string
         sourceAttachmentId:
           type: string
+        sourcePdfDocuments:
+          type: array
+          description: 原 PDF 留档及保留页与原件页码的对应关系。历史记录和纯图片单据可无此项。
+          items:
+            type: object
+            properties:
+              attachmentId:
+                type: string
+              fileName:
+                type: string
+              fileSize:
+                type: integer
+              contentDigest:
+                type: string
+              pageCount:
+                type: integer
+              pages:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    sourcePageIndex:
+                      type: integer
+                      minimum: 0
+                    pdfPageNumber:
+                      type: integer
+                      minimum: 1
         sourceFileName:
           type: string
         sourceMimeType:
@@ -19944,13 +20182,23 @@ components:
             - type: "null"
         noteReadiness:
           type: object
-          description: 本批货按当前生产、打包和实数证据能否进入销售纸单打印。执行打印时由服务端再次核验。
+          description: 本批货在普通入口能否打正式纸单。服务端按当前备货或生产打包证据再次核验。
           required: [ready, reason]
           properties:
             ready: { type: boolean }
             reason:
               type: string
               description: 可以打单时为空，暂不能打单时说明原因。
+        stockPreparationRequired:
+          type: boolean
+          description: 当前是否属于需先登记备货的现货批次。
+        stockPreparationQty:
+          type: [integer, "null"]
+          description: 常规现货本批现行应出数量。
+        stockPreparation:
+          oneOf:
+            - $ref: "#/components/schemas/StockPreparation"
+            - type: "null"
         packageCount:
           type: integer
         package:
@@ -20058,6 +20306,106 @@ components:
         dispatchRemark:
           type: string
 
+    StockPreparationRequest:
+      type: object
+      required: [employeeId, preparedQty, expectedRevision, idempotencyKey]
+      properties:
+        employeeId:
+          type: string
+          minLength: 1
+          description: 员工档案中实际备货人的编号。
+        preparedQty:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+        location:
+          type: string
+          maxLength: 80
+        note:
+          type: string
+          maxLength: 200
+          description: 实点数量与应出数量不一致时必填。
+        expectedRevision:
+          $ref: "#/components/schemas/ExpectedRevision"
+        idempotencyKey:
+          type: string
+          minLength: 1
+
+    StockPreparationResponse:
+      type: object
+      required: [fulfillmentId, status, operationLogId]
+      properties:
+        fulfillmentId: { type: string }
+        status: { type: string }
+        operationLogId: { type: string }
+        replayed: { type: boolean, description: 同一请求已处理时返回 true。 }
+
+    StockPreparation:
+      type: object
+      required: [quantity, requiredQty, employeeId, employeeName, recordedBy, recordedAt, confirmed, operationLogId]
+      properties:
+        quantity: { type: integer, minimum: 0 }
+        requiredQty: { type: integer, minimum: 1 }
+        employeeId: { type: string }
+        employeeName: { type: string }
+        recordedBy: { type: string }
+        recordedAt: { type: string, format: date-time }
+        location: { type: string }
+        note: { type: string }
+        confirmed:
+          type: boolean
+          description: 这次实点记录与当前发货批次的要求相符。
+        operationLogId: { type: string }
+
+    FulfillmentNoteCorrectionRequest:
+      type: object
+      required: [reason, idempotencyKey]
+      properties:
+        expectedRevision:
+          $ref: "#/components/schemas/ExpectedRevision"
+          description: 已扣库存但尚未实物出库的数量更正必填。
+        correctedQty:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+          description: 本批更正后数量。未出库的更正应与已处理差异认可的实数一致。
+        correctedUnitPrice:
+          oneOf:
+            - type: number
+              exclusiveMinimum: 0
+              maximum: 1000
+              multipleOf: 0.0001
+            - type: string
+              pattern: '^\d+(\.\d{1,4})?$'
+          description: 已进入可更正对账单的改单价流程使用。单价须大于 0 且不超过 1000 元。
+        address: { type: string, maxLength: 120 }
+        pickerName: { type: string }
+        voidWhole: { type: boolean, default: false }
+        reason: { type: string, minLength: 1, maxLength: 200 }
+        idempotencyKey: { type: string, minLength: 8 }
+
+    FulfillmentNoteCorrectionResponse:
+      type: object
+      required: [fulfillmentId, operationLogId, changes, voidWhole, reprint, previousPrintRecordId, documentType, statementNeedsResend]
+      properties:
+        fulfillmentId: { type: string }
+        operationLogId: { type: string }
+        changes:
+          type: array
+          items: { type: string }
+        voidWhole: { type: boolean }
+        reprint:
+          type: boolean
+          description: true 表示需另发起重打。
+        previousPrintRecordId: { type: string }
+        documentType:
+          type: string
+          enum: [outbound_note, pickup_note, delivery_note]
+        statementNeedsResend: { type: boolean }
+        preDepartureQuantityCorrection:
+          type: boolean
+          description: true 表示未实物出库的改量及退补库存已保存。重打前须重新核对备货和相关包裹。
+
     PrintFulfillmentRequest:
       type: object
       required:
@@ -20073,6 +20421,11 @@ components:
         printAction:
           type: string
           enum: [preview, first_print, reprint]
+        onSitePickupEmployeeId:
+          type: string
+          description: >
+            客户已在场且库房已核对实物时选用。仅适用于现货自提首次打印，
+            另须 fulfillment.warehouse.execute，使用实际经手人的在职员工编号。
         packageIds:
           type: array
           deprecated: true
@@ -22557,7 +22910,18 @@ components:
         qualifiedQty:
           type: integer
           minimum: 1
-          description: 合格成品数量；这是入库和订单占用的唯一数量来源。
+          description: 本次最终完工总数量，包含已报合格数和本次新增数。
+        previousQualifiedQty:
+          type: integer
+          minimum: 0
+          description: 提交时核对的已报合格累计，若与服务器不一致则需重新核对。
+        additionalQualifiedQty:
+          type: integer
+          minimum: 0
+          description: 本次新增合格数，已有日报时未传按 0 处理。
+        quantityCorrectionReason:
+          type: string
+          description: 最终完工数与已报累计加本次新增不一致时必须填写校正原因。
         exceptionQty:
           type: integer
           minimum: 0
@@ -23177,8 +23541,9 @@ components:
         packageCount:
           type: integer
           minimum: 1
-          description: 未逐包传明细时，服务端按此数量拆分包裹。
+          description: 包数必须与实包明细一致。仅兼容旧通货请求按包数拆分。
         packages:
+          description: 定制和外加工须逐包填报实数、核对实物，并在 remark 填写核对依据。
           type: array
           items:
             $ref: "#/components/schemas/PackingPackageInput"
@@ -23207,6 +23572,9 @@ components:
     PackingPackageInput:
       type: object
       properties:
+        confirmed:
+          type: boolean
+          description: 定制及外加工订单须逐包确认实物，值为 true。
         packageId:
           type: string
         bizNo:
@@ -23216,7 +23584,7 @@ components:
           minimum: 1
         packedQty:
           type: integer
-          minimum: 0
+          minimum: 1
         labelPrintRecordId:
           type: string
         status:
@@ -23317,9 +23685,37 @@ components:
           format: date-time
         status:
           type: string
-          enum: [current_period, debt_or_variance, payment_pending, settled, voided]
+          enum: [current_period, debt_or_variance, overpayment_pending, payment_pending, settled, voided]
         statementId:
           type: string
+
+    StatementCustomerImageResponse:
+      type: object
+      required: [statementId, revision, customerId, customerName, receivable, received, currentUnpaid, historicalDebt, roundingAmount, statementLines]
+      properties:
+        statementId: { type: string }
+        revision: { type: integer, minimum: 1 }
+        customerId: { type: string }
+        customerName: { type: string }
+        period: { type: string }
+        receivable: { type: number }
+        received: { type: [number, "null"] }
+        currentUnpaid: { type: [number, "null"] }
+        historicalDebt: { type: [number, "null"] }
+        roundingAmount: { type: number }
+        statementLines:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [orderNo, productName, goodsSpec, deliveredQty, chargeableQty, finalAmount]
+            properties:
+              orderNo: { type: string }
+              productName: { type: string }
+              goodsSpec: { type: string }
+              deliveredQty: { type: integer, minimum: 0 }
+              chargeableQty: { type: integer, minimum: 0 }
+              finalAmount: { type: number, minimum: 0 }
 
     StatementDetailResponse:
       type: object
@@ -23376,13 +23772,47 @@ components:
           type: string
         status:
           type: string
-          enum: [待生成, 待发送, 已发送, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待生成, 待发送, 已发送, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         receivable:
           type: number
         received:
           type: number
         variance:
           type: number
+        overpaymentAmount:
+          type: number
+          minimum: 0
+          description: 尚未分配的多收金额，单位为元。
+        availableCredits:
+          type: array
+          items:
+            type: object
+            required: [creditId, statementId, remaining]
+            properties:
+              creditId: { type: string }
+              statementId: { type: string }
+              remaining: { type: number, minimum: 0.01 }
+        offsetTargets:
+          type: array
+          items:
+            type: object
+            required: [statementId, revision, unpaid]
+            properties:
+              statementId: { type: string }
+              period: { type: string }
+              revision: { type: integer, minimum: 1 }
+              unpaid: { type: number, minimum: 0.01 }
+        incomingOffsets:
+          type: array
+          items:
+            type: object
+            required: [sourceStatementId, varianceRecordId, amount]
+            properties:
+              sourceStatementId: { type: string }
+              varianceRecordId: { type: string }
+              amount: { type: number, minimum: 0.01 }
+              operatorId: { type: string }
+              recordedAt: { type: string, format: date-time }
         lineCount:
           type: integer
         lastSentAt:
@@ -23684,7 +24114,7 @@ components:
           type: string
         status:
           type: string
-          enum: [待发送, 已发送, 客户已确认, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待发送, 已发送, 客户已确认, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         sendRecordId:
           type: string
         operationLogId:
@@ -23703,7 +24133,7 @@ components:
           type: string
         status:
           type: string
-          enum: [待发送, 已发送, 客户已确认, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待发送, 已发送, 客户已确认, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         sendRecordId:
           type: string
         receiptStatus:
@@ -23806,7 +24236,7 @@ components:
           type: string
         status:
           type: string
-          enum: [待发送, 已发送, 客户已确认, 收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [待发送, 已发送, 客户已确认, 收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         sendRecordId:
           type: string
         receiptStatus:
@@ -23863,7 +24293,7 @@ components:
           $ref: "#/components/schemas/PaymentRecordSummary"
         statementStatus:
           type: string
-          enum: [收款待确认, 差额待确认, 有欠款, 已结清]
+          enum: [收款待确认, 多收待处理, 差额待确认, 有欠款, 已结清]
         statementRevision:
           $ref: "#/components/schemas/ExpectedRevision"
         varianceAmount:
@@ -23904,6 +24334,24 @@ components:
             - bill_needs_recalc
             - waiting_more_payments
             - other
+            - overpayment_credit
+            - overpayment_refund
+            - overpayment_offset
+            - apply_credit
+        refundMethod:
+          type: string
+          enum: [bank_transfer, wechat, alipay, cash, other]
+          description: 仅登记已完成退款，同时需要本单独立退款图片凭证。
+        creditId:
+          type: string
+        expectedCreditRemaining:
+          type: number
+          minimum: 0.01
+        targetStatementId:
+          type: string
+          description: 冲抵同一客户另一笔应收时使用。
+        targetRevision:
+          $ref: "#/components/schemas/ExpectedRevision"
         reason:
           type: string
         customerConfirmed:
@@ -24106,6 +24554,33 @@ components:
               type: string
               format: date-time
 
+    RawMaterialLabelPrinter:
+      type: object
+      additionalProperties: false
+      required: [printDeviceId, name, deviceType, status, paperWidthMm, paperHeightMm, latestFieldTestRecord]
+      properties:
+        printDeviceId: { type: string }
+        name: { type: string }
+        deviceType: { const: label_printer }
+        status: { const: active }
+        paperWidthMm: { const: 76 }
+        paperHeightMm: { const: 130 }
+        latestFieldTestRecord:
+          description: 只有验收通过的设备才可被选择。空值代表尚未通过当前配置的验收。
+          type: [object, "null"]
+          required: [printDeviceId, summary]
+          properties:
+            printDeviceId: { type: string }
+            summary:
+              type: object
+              required: [acceptance]
+              properties:
+                acceptance:
+                  type: object
+                  required: [ready]
+                  properties:
+                    ready: { const: true }
+
     PrintDeviceListResponse:
       type: object
       required: [items, total, page, pageSize]
@@ -24113,7 +24588,9 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/PrintDeviceSummary"
+            oneOf:
+              - $ref: "#/components/schemas/PrintDeviceSummary"
+              - $ref: "#/components/schemas/RawMaterialLabelPrinter"
         total:
           type: integer
         page:
@@ -28164,6 +28641,23 @@ components:
           type: string
         reason:
           type: string
+        fundsMovement:
+          type: object
+          description: 资金分配依据。余额以分为单位保存，原始收款流水继续保留。
+          required: [kind, customerId, recordedAt, receivedBefore]
+          properties:
+            kind: { type: string, enum: [overpayment_credit, overpayment_offset, overpayment_refund, apply_credit] }
+            customerId: { type: string }
+            recordedAt: { type: string, format: date-time }
+            receivedBefore: { type: number, minimum: 0 }
+            remainingCents: { type: integer, minimum: 0 }
+            refundMethod: { type: string }
+            targetStatementId: { type: string }
+            targetRevision: { type: integer, minimum: 1 }
+            creditId: { type: string }
+            creditStatementId: { type: string }
+            creditBeforeCents: { type: integer, minimum: 1 }
+            creditAfterCents: { type: integer, minimum: 0 }
 
     InventoryQuantitySnapshot:
       type: object

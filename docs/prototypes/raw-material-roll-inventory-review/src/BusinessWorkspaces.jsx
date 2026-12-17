@@ -12,7 +12,7 @@ import { OrderMutationDialog } from "./OrderMutationDialog.jsx";
 import { DeliveryEvidenceReviewPanel } from "../../../../src/features/fulfillment/DeliveryEvidenceReviewPanel.jsx";
 import {getOfficeProductionTaskDetail} from "../../../../src/services/officeProductionPackingLazyApi.js";
 import {refreshAfterProductionPhotoReview} from "./production-review-refresh.js";
-import {resolveTodoWorkspaceLink} from "./todo-workspace-link.js";
+import { resolveTodoWorkspaceLink, todoMatchesView } from "./todo-workspace-link.js";
 import { TodoReminderForm } from "../../../../src/features/todos/TodoReminderForm.jsx";
 import { STATUS_TONE_LABEL, statusTone } from "./status-tone.js";
 import { TODAY_GROUPS, buildTodayItems, todayStatus } from "./todayItems.js";
@@ -384,7 +384,7 @@ function buildFulfillmentRows(items = [], orderLines = []) {
 }
 
 function statementStatusLabel(status) {
-  return ({ current_period: "本期待对账", debt_or_variance: "有欠款/差异", payment_pending: "收款待确认", settled: "已结清", voided: "已作废" })[status] || status || "待确认";
+  return ({ current_period: "本期待对账", debt_or_variance: "有欠款/差异", overpayment_pending: "多收待处理", payment_pending: "收款待确认", settled: "已结清", voided: "已作废" })[status] || status || "待确认";
 }
 
 // 2026-11-07：对账的"本期未收"直接取权威 currentUnpaid；缺失显示待核实，
@@ -772,11 +772,11 @@ function FulfillmentWorkspace({ formal, onNavigate, focus = null }) {
 const supplierSettlementSteps = ["对账确认", "生成应付", "付款登记", "付款确认"];
 
 function supplierSettlementPeriod(record = {}) {
+  if (record.periodStart && record.periodEnd) return `${record.periodStart} 至 ${record.periodEnd}`;
   const explicit = String(record.statementPeriod || record.period || record.settlementPeriod || "").trim();
   if (explicit) return explicit;
-  const source = `${record.fileName || ""} ${record.createdAt || ""}`;
-  const match = source.match(/(20\d{2})[年._/-]?(0?[1-9]|1[0-2])/);
-  return match ? `${match[1]}年${String(match[2]).padStart(2, "0")}月` : "账期待确认";
+  const match = String(record.fileName || "").match(/(20\d{2})[年._/-]?(1[0-2]|0?[1-9])(?!\d)/u);
+  return match ? `文件标记 ${match[1]}年${String(match[2]).padStart(2, "0")}月` : "账期待确认";
 }
 
 function supplierSettlementState(record = {}) {
@@ -844,7 +844,7 @@ function SupplierSettlementWorkspace({ formal }) {
         <section className="business-detail-section"><h3>结算进度</h3><SettlementFlow completedCount={selected.settlementState.completedCount} /></section>
         <section className="business-detail-section"><h3>对账事实</h3><dl className="business-facts"><div><dt>对账期间</dt><dd>{selected.period}</dd></div><div><dt>对账文件</dt><dd>{selected.fileName || "待确认"}</dd></div><div><dt>匹配结果</dt><dd>{selected.summaryText || `匹配 ${selected.summary?.matchedRowCount || 0}，差异 ${(selected.summary?.unmatchedRowCount || 0) + (selected.summary?.candidateRowCount || 0)}`}</dd></div><div><dt>当前状态</dt><dd>{selected.status || selected.reviewStatus || "待复核"}</dd></div></dl></section>
         <section className="business-detail-section"><h3>应付与付款</h3><dl className="business-facts"><div><dt>应付草稿</dt><dd>{selected.supplierPayableId || "尚未生成"}</dd></div><div><dt>应付金额</dt><dd>{moneyText(selected.payableAmount)}</dd></div><div><dt>已付合计</dt><dd>{moneyText(selected.paidAmount)}</dd></div><div><dt>付款凭证</dt><dd>{selected.supplierPaymentRecord?.paymentReferenceNo || selected.supplierPaymentRecord?.paymentVoucherNo || "尚未登记"}</dd></div></dl><div className="business-boundary"><InfoCircleOutlined /><div><strong>{selected.demoReadOnly ? "本地评审只读样例" : "一张月结单对应一个结算对象"}</strong><p>{selected.demoReadOnly ? "用于核对完整结算链路的显示效果；不会执行对账、应付或付款写入。" : "对账确认、生成应付、付款登记和付款确认是四个独立阶段；本页只展示服务器已有证据，不代替财务操作。"}</p></div></div></section>
-        {formal.actions.confirmSupplierPayment ? <SupplierSettlementActionPanel formal={formal} onNotice={setNotice} record={selected} /> : null}
+        {formal.actions.confirmSupplierPayment ? <SupplierSettlementActionPanel key={`${formal.operatorId}:${selected.id}`} formal={formal} onNotice={setNotice} record={selected} /> : null}
         {notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}
       </> : <div className="business-empty"><FileTextOutlined /><strong>暂无月结复核草稿</strong><small>点「上传月结 Excel」开始对账。</small></div>}</div>
       <footer><button className="primary" disabled={!selected} onClick={() => setNotice(selected.summaryText || "当前结算对象暂无额外差异摘要。") } type="button">查看差异摘要</button></footer>
@@ -1000,19 +1000,6 @@ function todoArea(todo) {
   if (todo.refType === "maintenance_task") return "设备";
   return "其他";
 }
-
-function todoMatchesView(todo, view) {
-  if (view === "全部") return true;
-  if (view === "未处理") return !todo.handled;
-  if (view === "已处理") return Boolean(todo.handled);
-  if (view === "今天要发") return !todo.handled && String(todo.latest).includes("今天");
-  if (view === "异常/提醒") return !todo.handled && todo.urgency === "异常";
-  if (view === "待打印") return !todo.handled && String(todo.type).includes("打印");
-  if (view === "稍后提醒") return !todo.handled && Boolean(todo.snoozedUntil);
-  return true;
-}
-
-
 
 // 负责人 2026-11-08：工作台「今天」。分类按钮 + 一件事一行（客户 ｜ 订单 ｜ 卡在哪 ｜ 按钮），急的在上面。
 export function TodayWorkspace({ formal, onNavigate }) {

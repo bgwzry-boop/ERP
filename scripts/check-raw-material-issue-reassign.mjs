@@ -8,8 +8,8 @@ import { toRawMaterialInboundActionSlug } from "../shared/rawMaterialInboundActi
 
 const workspace = {
   productionTasks: [
-    { productionTaskId: "PT-A", id: "PT-A", orderLineId: "OL-A", machineId: "BAG-01", taskType: "制袋", taskStatus: "制袋中", plannedQty: 1000 },
-    { productionTaskId: "PT-B", id: "PT-B", orderLineId: "OL-B", machineId: "BAG-01", taskType: "制袋", taskStatus: "制袋中", plannedQty: 2000 },
+    { productionTaskId: "PT-A", id: "PT-A", orderLineId: "OL-A", machineId: "BAG-01", taskType: "制袋", taskStatus: "制袋中", publishedScheduleId: "SYNTHETIC-SCHEDULE", plannedQty: 1000 },
+    { productionTaskId: "PT-B", id: "PT-B", orderLineId: "OL-B", machineId: "BAG-01", taskType: "制袋", taskStatus: "制袋中", publishedScheduleId: "SYNTHETIC-SCHEDULE", plannedQty: 2000 },
     { productionTaskId: "PT-X", id: "PT-X", orderLineId: "OL-X", machineId: "BAG-01", taskType: "制袋", taskStatus: "已作废", plannedQty: 500 },
   ],
   orderLines: [
@@ -21,7 +21,7 @@ const workspace = {
 };
 const inbound = {
   id: "RMI-RE-1", materialType: "无纺布", productName: "大红无纺布", spec: "30g", factoryColor: "大红", unit: "kg", unitPrice: 2,
-  rolls: [{ id: "ROLL-1", supplierRollNo: "S-1", weightKg: 100, labelStatus: "已贴标/可用库存", inventoryStatus: "可用", location: "原料库-可用区" }],
+  rolls: [{ id: "ROLL-1", supplierRollNo: "S-1", widthCm: 90, weightKg: 100, labelStatus: "已贴标/可用库存", inventoryStatus: "可用", location: "原料库-可用区" }],
 };
 const common = { workspace, operatorId: "U-WORKER", operatorName: "制袋工" };
 assert.equal(toRawMaterialInboundActionSlug("转挂订单"), "reassign-issue");
@@ -33,11 +33,21 @@ const usedForA = applyRawMaterialTraceabilityAction({ action: "confirm_consumpti
 assert.equal(usedForA.rolls[0].weightKg, 80);
 
 // 2) 拒绝：没写原因、挂回同一单、挂到作废单、不在机边的卷
-const reassign = (before, body) => applyRawMaterialTraceabilityAction({ action: "reassign_issue", before, body, now: "2026-11-12T03:00:00.000Z", ...common });
+const reassign = (before, body, current = workspace) => applyRawMaterialTraceabilityAction({ action: "reassign_issue", before, body, now: "2026-11-12T03:00:00.000Z", ...common, workspace: current });
 assert.throws(() => reassign(usedForA, { rollId: "ROLL-1", productionTaskId: "PT-B" }), { code: "RAW_MATERIAL_REASSIGN_REASON_REQUIRED" });
 assert.throws(() => reassign(usedForA, { rollId: "ROLL-1", productionTaskId: "PT-A", reason: "试" }), { code: "RAW_MATERIAL_REASSIGN_SAME_TASK" });
 assert.throws(() => reassign(usedForA, { rollId: "ROLL-1", productionTaskId: "PT-X", reason: "试" }), { code: "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT" });
 assert.throws(() => reassign(inbound, { rollId: "ROLL-1", productionTaskId: "PT-B", reason: "试" }), { code: "RAW_MATERIAL_REASSIGN_REQUIRES_MACHINE_SIDE_ROLL" });
+
+// 30*37*10 要用 90cm 布。过往记录缺宽或错宽时不能把剩余布转给 B 单。
+for (const [widthCm, code] of [[0, "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_REQUIRED"], [88, "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_MISMATCH"]]) {
+  const invalid = structuredClone(usedForA);
+  Object.assign(invalid.rolls[0], { widthCm, ocrLineId: "L2", materialType: "无纺布" });
+  invalid.widthCm = 90;
+  const unchanged = structuredClone(invalid);
+  assert.throws(() => reassign(invalid, { rollId: "ROLL-1", productionTaskId: "PT-B", reason: "转挂复核" }), { code });
+  assert.deepEqual(invalid, unchanged, "拒绝时不改领料、已耗重量或原单归属");
+}
 
 // 3) A 单改了，剩下 80kg 转挂到 B 单
 const before = structuredClone(usedForA);
@@ -57,8 +67,33 @@ assert.equal(moved.rolls[0].inventoryStatus, "机边领用");
 assert.equal(moved.rolls[0].weightKg, 80, "转挂不改重量");
 assert.deepEqual(moved.rawMaterialConsumptionRecords, usedForA.rawMaterialConsumptionRecords, "已经用掉的 20kg 不动");
 
-// 转挂要在事务里核对新订单还有效；新订单作废了就拒绝
-assert.deepEqual(newConsumptionAssociations(usedForA, moved), [{ taskId: "PT-B", orderLineId: "OL-B" }]);
+// 剩余机边料会生成一条新领料记录。新任务必须已发布、仍在做，并且落在该任务对应的机台或丝印池。
+const destination = (change) => ({ ...workspace,
+  productionTasks: workspace.productionTasks.map((task) => task.id === "PT-B" ? { ...task, ...change } : task),
+});
+const transfer = { rollId: "ROLL-1", productionTaskId: "PT-B", reason: "B 单接着做" };
+for (const change of [{ publishedScheduleId: "" }, { taskStatus: "已完成" }, { taskStatus: "已关闭" }, { machineId: "" }]) {
+  const invalid = destination(change);
+  assert.throws(() => reassign(usedForA, transfer, invalid), { code: "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT" });
+  assert.throws(() => assertConsumptionProductionCurrent(invalid, usedForA, moved), { code: "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT" });
+  assert.deepEqual(usedForA, before, "转挂被拒绝时保留原卷、消耗及任务归属");
+}
+for (const [change, expected] of [
+  [{ machineId: "BAG-02" }, "BAG-02"],
+  [{ taskType: "丝印", machineId: "PRINT-02" }, "PRINT-02"],
+  [{ taskType: "丝印", machineId: "" }, "丝印车间"],
+]) {
+  const current = destination(change);
+  const reassigned = reassign(usedForA, transfer, current);
+  assert.equal(reassigned.rolls[0].machineId, expected);
+  assert.equal(reassigned.rawMaterialIssueRecords.at(-1).machineId, expected);
+  assert.equal(reassigned.rolls[0].weightKg, 80);
+  assert.deepEqual(reassigned.rawMaterialConsumptionRecords, usedForA.rawMaterialConsumptionRecords);
+  assert.doesNotThrow(() => assertConsumptionProductionCurrent(current, usedForA, reassigned));
+}
+assert.deepEqual(newConsumptionAssociations(usedForA, moved), [{
+  taskId: "PT-B", orderLineId: "OL-B", requirePublished: true, expectedMachineId: "BAG-01", issueMachineId: "1号机",
+}]);
 assert.doesNotThrow(() => assertConsumptionProductionCurrent(workspace, usedForA, moved));
 const voidedB = { ...workspace, orderLines: workspace.orderLines.map((line) => line.id === "OL-B" ? { ...line, lineStatus: "已作废" } : line) };
 assert.throws(() => assertConsumptionProductionCurrent(voidedB, usedForA, moved), { code: "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT" });
@@ -96,4 +131,13 @@ const { buildReassignCandidates } = await import("../docs/prototypes/raw-materia
 const options = buildReassignCandidates({ roll: { ...issued.rolls[0], factoryColor: "大红" }, productionTasks: workspace.productionTasks,
   orderLines: [...workspace.orderLines, { id: "OL-W", orderLineId: "OL-W", bagColor: "白色", qty: 1, lineStatus: "制袋中" }] });
 assert.deepEqual(options.map((row) => row.productionTaskId), ["PT-B"]);
+const candidateTasks = [
+  { id: "DRAFT", publishedScheduleId: "" },
+  { id: "DONE", taskStatus: "已完成" },
+  { id: "UNASSIGNED", machineId: "" },
+  { id: "SILK-POOL", taskType: "丝印", machineId: "" },
+  { id: "MACHINE-2", machineId: "BAG-02" },
+].map((change) => ({ ...workspace.productionTasks[1], ...change, productionTaskId: change.id }));
+const eligible = buildReassignCandidates({ roll: issued.rolls[0], productionTasks: candidateTasks, orderLines: workspace.orderLines });
+assert.deepEqual(eligible.map((item) => item.productionTaskId).sort(), ["MACHINE-2", "SILK-POOL"]);
 console.log("reassign candidates ok: 只列同颜色、还在做的订单");

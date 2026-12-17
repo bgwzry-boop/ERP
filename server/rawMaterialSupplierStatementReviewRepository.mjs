@@ -1,14 +1,19 @@
+import { duplicateSupplierRollIssues, matchSupplierReceipt, statementControlKind, statementItemControlKind, suppliersAreEquivalent, verifyStatementControls } from "../shared/supplierStatementVerification.js";
 import { resolveStoreMode } from "./storeMode.mjs";
-import { buildPostgresIdempotencyRequest } from "./idempotency.mjs";
+import { buildIdempotencyConflictError, buildIdempotencyRequestHash, buildPostgresIdempotencyRequest, normalizeIdempotencyKey, readPostgresIdempotencyReplay, resolveRepositoryIdempotencyKey } from "./idempotency.mjs";
 import { supplierSettlementState } from "../shared/reviewListSemantics.js";
+import { hasSupplierPaymentReference, supplierAmountCents, sumSupplierAmountCents } from "../shared/supplierSettlementMoney.js";
+import { supplierDayInPeriod, supplierStatementDay, supplierStatementPeriod } from "../shared/supplierStatementPeriod.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 import { createPostgresParameterBinder } from "./postgresSqlParameters.mjs";
-import { mergeReviewedSupplierReturnsIntoStatement } from "./services/rawMaterialSupplierReturnReconciliationService.mjs";
+import { hasUnaccountedSupplierReturn, mergeReviewedSupplierReturnsIntoStatement } from "./services/rawMaterialSupplierReturnReconciliationService.mjs";
+import { buildSupplierReturnCoverageSql, assertSupplierPaymentReferenceUnclaimed, assertSupplierStatementSourceUnclaimed, buildSupplierSettlementClaimsSql, supplierSettlementClaimError } from "./supplierSettlementClaims.mjs";
 
 export const rawMaterialSupplierStatementReviewStoreKey = "metadata/raw-material-supplier-statement-reviews.json";
+const settlementScope = "raw-material.supplier-review.command";
 
 export function createRawMaterialSupplierStatementReviewRepository(options = {}) {
   const mode = resolveStoreMode({
@@ -41,6 +46,25 @@ export function createRawMaterialSupplierStatementReviewRepository(options = {})
 export function createLocalRawMaterialSupplierStatementReviewRepository(options = {}) {
   const storageRoot = options.storageRoot ?? getLocalStorageRoot();
 
+  function save(input, command, decide) {
+    const key = normalizeIdempotencyKey(input.idempotencyKey);
+    const state = loadPersistentReviewState(storageRoot);
+    const receipts = state.settlementReceipts ?? [];
+    const requestHash = key ? buildIdempotencyRequestHash(settlementRequest(input, command)) : "";
+    const replay = key && receipts.find((receipt) => receipt.key === key);
+    if (replay) {
+      if (replay.requestHash !== requestHash) throw buildIdempotencyConflictError();
+      return settlementReplay(replay.result, command);
+    }
+    const result = decide(input);
+    const reviews = result.reviews ?? [result.review, ...normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews)
+      .filter((review) => review.reviewId !== result.review.reviewId)];
+    if (key) receipts.push({ key, requestHash, result: { review: result.review, operationLogId: result.operationLogId } });
+    persistReviewState(storageRoot, reviews, receipts);
+    input.workspace.rawMaterialSupplierStatementReviews = reviews;
+    return result;
+  }
+
   return {
     kind: "local_json",
 
@@ -55,39 +79,27 @@ export function createLocalRawMaterialSupplierStatementReviewRepository(options 
     },
 
     createReviewDraft(input = {}) {
-      const result = createReviewDraftPayload(input);
-      const reviews = normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews);
-      input.workspace.rawMaterialSupplierStatementReviews = [result.review, ...reviews.filter((item) => item.reviewId !== result.review.reviewId)];
-      persistReviewState(storageRoot, input.workspace.rawMaterialSupplierStatementReviews);
-      return result;
+      return save(input, "create", createReviewDraftPayload);
     },
 
     confirmReview(input = {}) {
-      const result = applyReviewConfirmation(input);
-      input.workspace.rawMaterialSupplierStatementReviews = result.reviews;
-      persistReviewState(storageRoot, result.reviews);
-      return result;
+      return save(input, "review", applyReviewConfirmation);
+    },
+
+    setPeriod(input = {}) {
+      return save(input, "period", applySupplierStatementPeriod);
     },
 
     confirmStatement(input = {}) {
-      const result = applyStatementConfirmation(input);
-      input.workspace.rawMaterialSupplierStatementReviews = result.reviews;
-      persistReviewState(storageRoot, result.reviews);
-      return result;
+      return save(input, "statement", applyStatementConfirmation);
     },
 
     generatePayableDraft(input = {}) {
-      const result = applyPayableDraftGeneration(input);
-      input.workspace.rawMaterialSupplierStatementReviews = result.reviews;
-      persistReviewState(storageRoot, result.reviews);
-      return result;
+      return save(input, "payable", applyPayableDraftGeneration);
     },
 
     confirmPayment(input = {}) {
-      const result = applySupplierPaymentConfirmation(input);
-      input.workspace.rawMaterialSupplierStatementReviews = result.reviews;
-      persistReviewState(storageRoot, result.reviews);
-      return result;
+      return save(input, "payment", applySupplierPaymentConfirmation);
     },
   };
 }
@@ -103,25 +115,58 @@ export function createPostgresRawMaterialSupplierStatementReviewRepository(optio
     options.queryJson ??
     ((text, values) => postgresClient.transactionJson(text, values));
 
-  async function guardedTransaction(text, values, resultContext) {
+  async function save(input, command, decide) {
+    const key = normalizeIdempotencyKey(input.idempotencyKey);
+    const payload = settlementRequest(input, command);
+    if (key && typeof postgresClient?.idempotentTransactionJson !== "function") {
+      throw Object.assign(new Error("月结操作需要支持幂等回执的数据库执行器。"), { statusCode: 503, code: "RAW_MATERIAL_SUPPLIER_REVIEW_ATOMIC_EXECUTOR_REQUIRED" });
+    }
+    if (key) {
+      const replay = await readPostgresIdempotencyReplay({ queryJson, scope: settlementScope, idempotencyKey: key, payload });
+      if (replay) return settlementReplay(replay, command);
+    }
+    const resultContext = decide(input);
+    const expectedReview = command === "create" ? undefined : normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews)
+      .find((review) => review.reviewId === resultContext.review.reviewId);
+    const sourceIds = new Set([
+      ...collectSupplierReturnIds(resultContext.review),
+      ...resultContext.review.rows.filter(row => row.matchingStatus === "matched").map(row => row.matchedInboundId),
+    ].filter(Boolean));
+    const sourceVersions = command === "payment" ? [] : (input.workspace?.rawMaterialInbounds ?? [])
+      .filter(source => sourceIds.has(source.id))
+      .map(source => ({
+        id: source.id, revision: Number(source.revision || 1), status: source.status,
+        supplier_name: cleanText(source.supplierName), delivery_note_no: cleanText(source.deliveryNoteNo),
+        direction: cleanText(source.documentDirection) || "supplier_delivery",
+      }));
+    const query = buildUpsertReviewPayloadTransactionQuery(resultContext.review, resultContext.operationLog, { expectedReview, sourceVersions });
     try {
-      const returnIds = collectSupplierReturnIds(resultContext.review);
       const request = buildPostgresIdempotencyRequest({
-        scope: "raw-material.supplier-review.write",
-        idempotencyKey: resultContext.operationLog.id,
-        payload: resultContext.review,
+        scope: settlementScope,
+        idempotencyKey: resolveRepositoryIdempotencyKey(key, resultContext.operationLog.id),
+        payload,
         operatorId: resultContext.operationLog.operatorId,
         targetType: "raw_material_supplier_statement_review",
         targetId: resultContext.review.reviewId,
-        resourceLocks: [`supplier-review:${resultContext.review.reviewId}`, ...returnIds.map((id) => `raw-material:${id}`)],
-        query: { text, values },
+        // Claims across rows must serialize before the transaction statement
+        // reads other reviews (including legacy JSON without claim columns).
+        resourceLocks: ["supplier-settlement-claims", `supplier-review:${resultContext.review.reviewId}`, ...Array.from(sourceIds, id => `raw-material:${id}`)],
+        query,
       });
-      const result = typeof postgresClient?.idempotentTransactionJson === "function"
-        ? await postgresClient.idempotentTransactionJson(request)
-        : await transactionJson(text, values);
-      if (!result?.review) throw supplierReviewConflict();
-      return result;
+      const receipt = typeof postgresClient?.idempotentTransactionJson === "function"
+        ? await postgresClient.idempotentTransactionJson({ ...request, includeReplayMetadata: true })
+        : { value: await transactionJson(query.text, query.values), replayed: false };
+      const saved = normalizeReviewTransactionResult(receipt.value);
+      if (!saved.review) throw supplierReviewConflict();
+      if (receipt.replayed) return settlementReplay(saved, command);
+      input.workspace.rawMaterialSupplierStatementReviews = [saved.review,
+        ...normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).filter((review) => review.reviewId !== saved.review.reviewId)];
+      return { ...resultContext, ...saved };
     } catch (error) {
+      if (/ERP_SUPPLIER_RETURN_PERIOD_REQUIRED/.test(error?.message ?? "")) throw supplierReturnPeriodRequired();
+      if (/ERP_SUPPLIER_RETURNS_CHANGED/.test(error?.message ?? "")) throw supplierReturnsChanged();
+      if (/ERP_SUPPLIER_STATEMENT_SOURCE_USED/.test(error?.message ?? "")) throw supplierSettlementClaimError("statement");
+      if (/ERP_SUPPLIER_PAYMENT_REFERENCE_USED/.test(error?.message ?? "")) throw supplierSettlementClaimError("payment");
       if (error?.code === "BUSINESS_WRITE_CONFLICT" || /ERP_SUPPLIER_REVIEW.*CONFLICT/.test(error?.message ?? "")) throw supplierReviewConflict();
       throw error;
     }
@@ -143,91 +188,45 @@ export function createPostgresRawMaterialSupplierStatementReviewRepository(optio
     },
 
     async createReviewDraft(input = {}) {
-      const result = createReviewDraftPayload(input);
-      const builtQuery = buildUpsertReviewPayloadTransactionQuery(result.review, result.operationLog);
-      const saved = normalizeReviewTransactionResult(
-        await guardedTransaction(builtQuery.text, builtQuery.values, result),
-      );
-      input.workspace.rawMaterialSupplierStatementReviews = [
-        saved.review ?? result.review,
-        ...normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).filter(
-          (item) => item.reviewId !== result.review.reviewId,
-        ),
-      ];
-      return {
-        review: saved.review ?? result.review,
-        operationLogId: saved.operationLogId || result.operationLog.id,
-        operationLog: result.operationLog,
-      };
+      return save(input, "create", createReviewDraftPayload);
     },
 
     async confirmReview(input = {}) {
-      const result = applyReviewConfirmation(input);
-      const builtQuery = buildUpsertReviewPayloadTransactionQuery(result.review, result.operationLog, { expectedReview: normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).find((item) => item.reviewId === result.review.reviewId) });
-      const saved = normalizeReviewTransactionResult(
-        await guardedTransaction(builtQuery.text, builtQuery.values, result),
-      );
-      input.workspace.rawMaterialSupplierStatementReviews = [
-        saved.review ?? result.review,
-        ...result.reviews.filter((item) => item.reviewId !== result.review.reviewId),
-      ];
-      return {
-        ...result,
-        review: saved.review ?? result.review,
-        operationLogId: saved.operationLogId || result.operationLog.id,
-      };
+      return save(input, "review", applyReviewConfirmation);
+    },
+
+    async setPeriod(input = {}) {
+      return save(input, "period", applySupplierStatementPeriod);
     },
 
     async confirmStatement(input = {}) {
-      const result = applyStatementConfirmation(input);
-      const builtQuery = buildUpsertReviewPayloadTransactionQuery(result.review, result.operationLog, { expectedReview: normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).find((item) => item.reviewId === result.review.reviewId) });
-      const saved = normalizeReviewTransactionResult(
-        await guardedTransaction(builtQuery.text, builtQuery.values, result),
-      );
-      input.workspace.rawMaterialSupplierStatementReviews = [
-        saved.review ?? result.review,
-        ...result.reviews.filter((item) => item.reviewId !== result.review.reviewId),
-      ];
-      return {
-        ...result,
-        review: saved.review ?? result.review,
-        operationLogId: saved.operationLogId || result.operationLog.id,
-      };
+      return save(input, "statement", applyStatementConfirmation);
     },
 
     async generatePayableDraft(input = {}) {
-      const result = applyPayableDraftGeneration(input);
-      const builtQuery = buildUpsertReviewPayloadTransactionQuery(result.review, result.operationLog, { expectedReview: normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).find((item) => item.reviewId === result.review.reviewId) });
-      const saved = normalizeReviewTransactionResult(
-        await guardedTransaction(builtQuery.text, builtQuery.values, result),
-      );
-      input.workspace.rawMaterialSupplierStatementReviews = [
-        saved.review ?? result.review,
-        ...result.reviews.filter((item) => item.reviewId !== result.review.reviewId),
-      ];
-      return {
-        ...result,
-        review: saved.review ?? result.review,
-        operationLogId: saved.operationLogId || result.operationLog.id,
-      };
+      return save(input, "payable", applyPayableDraftGeneration);
     },
 
     async confirmPayment(input = {}) {
-      const result = applySupplierPaymentConfirmation(input);
-      const builtQuery = buildUpsertReviewPayloadTransactionQuery(result.review, result.operationLog, { expectedReview: normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).find((item) => item.reviewId === result.review.reviewId) });
-      const saved = normalizeReviewTransactionResult(
-        await guardedTransaction(builtQuery.text, builtQuery.values, result),
-      );
-      input.workspace.rawMaterialSupplierStatementReviews = [
-        saved.review ?? result.review,
-        ...result.reviews.filter((item) => item.reviewId !== result.review.reviewId),
-      ];
-      return {
-        ...result,
-        review: saved.review ?? result.review,
-        operationLogId: saved.operationLogId || result.operationLog.id,
-      };
+      return save(input, "payment", applySupplierPaymentConfirmation);
     },
+  };
+}
+
+function settlementRequest(input, command) {
+  const {
+    workspace: _workspace, idFactory: _idFactory, idempotencyKey: _idempotencyKey,
+    operatorName: _operatorName, ...values
+  } = input;
+  return { command, ...values };
+}
+
+function settlementReplay(value, command) {
+  const { review, operationLogId } = normalizeReviewTransactionResult(value);
+  return {
+    review, operationLogId, operationLog: null,
+    ...(command === "payment" ? { paymentRecord: review?.supplierPaymentRecord } : {}),
+    ...(command === "payable" ? { payableDraft: review?.supplierPayableDraft } : {}),
   };
 }
 
@@ -265,14 +264,16 @@ export function buildUpsertReviewPayloadTransactionSql(review, operationLog = nu
   return buildUpsertReviewPayloadTransactionQuery(review, operationLog).text;
 }
 
-export function buildUpsertReviewPayloadTransactionQuery(review, operationLog = null, { expectedReview } = {}) {
+export function buildUpsertReviewPayloadTransactionQuery(review, operationLog = null, { expectedReview, sourceVersions = [] } = {}) {
   const safeReview = normalizeReview(review);
   if (!safeReview?.reviewId) throw new Error("raw material supplier statement review id is required");
   const safeOperationLog = normalizeOperationLog(operationLog);
   const parameters = createPostgresParameterBinder();
   const operationLogSql = safeOperationLog ? buildInsertOperationLogSql(safeOperationLog, parameters) : "";
+  const settlementClaimGuard = buildSupplierSettlementClaimsSql(safeReview, safeOperationLog?.action, parameters);
   const expected = expectedReview ? normalizeReview(expectedReview) : null;
   const returnIds = collectSupplierReturnIds(safeReview);
+  const coverageGuard = buildSupplierReturnCoverageSql(safeReview, safeOperationLog?.action, returnIds, parameters);
   const hasReturnClaim = returnIds.length && (safeReview.statementConfirmationId || safeReview.supplierPayableId);
   const returnIdsSql = hasReturnClaim ? parameters.textArray(returnIds) : "";
   const reviewIdSql = hasReturnClaim ? parameters.text(safeReview.reviewId) : "";
@@ -290,6 +291,19 @@ export function buildUpsertReviewPayloadTransactionQuery(review, operationLog = 
       )`
     : "true";
 
+  // The command validates the current workspace. Also pin every matched receipt
+  // in the transaction so a stale workspace cannot authorize a changed source.
+  const sourceGuard = sourceVersions.length ? `AND (
+    SELECT count(*) FROM (
+      SELECT r.id FROM raw_material_inbounds r
+      INNER JOIN jsonb_to_recordset(${parameters.json(sourceVersions)}::jsonb) AS expected(
+        id text, revision integer, status text, supplier_name text, delivery_note_no text, direction text
+      ) ON r.id = expected.id AND r.revision = expected.revision AND r.status = expected.status
+        AND btrim(r.supplier_name) = expected.supplier_name AND btrim(r.delivery_note_no) = expected.delivery_note_no
+        AND COALESCE(NULLIF(btrim(r.payload_json->>'documentDirection'), ''), 'supplier_delivery') = expected.direction
+      ORDER BY r.id FOR SHARE OF r
+    ) AS locked_receipts
+  ) = ${parameters.integer(sourceVersions.length)}` : "";
   const conflictClause = expected
     ? `DO UPDATE SET
         supplier_name = EXCLUDED.supplier_name, file_name = EXCLUDED.file_name,
@@ -327,6 +341,9 @@ WITH upserted_review AS (
   )) AS candidate
   WHERE ${expected ? `EXISTS (SELECT 1 FROM raw_material_supplier_statement_reviews WHERE id = ${parameters.text(safeReview.reviewId)})` : 'true'}
     AND ${returnClaimGuard}
+    ${sourceGuard}
+    ${settlementClaimGuard}
+    ${coverageGuard}
   ON CONFLICT (id) ${conflictClause}
   RETURNING payload_json AS result
 )
@@ -405,13 +422,42 @@ export function buildReviewListResponse(reviews = [], query = new URLSearchParam
 }
 
 export function createReviewDraftPayload(input = {}) {
-  const rawStatementResult = input.statementResult ?? input.result ?? {};
+  const submitted = input.statementResult ?? input.result ?? {};
+  const owner = cleanText(input.supplierName ?? input.body?.supplierName ?? submitted.supplierName);
+  const sourceRows = normalizePrecheckRows(submitted.rows).map(omitReturnTrace).map(row => {
+    const match = matchSupplierReceipt(row, input.workspace?.rawMaterialInbounds, owner);
+    return { ...row, supplierName: row.supplierName || owner, ...match };
+  });
+  assertUniqueStatementRolls(sourceRows, input.workspace?.rawMaterialInbounds);
+  const sourceAdjustments = normalizeAdjustments(submitted.adjustments).map(omitReturnTrace);
+  const rawStatementResult = {
+    ...submitted, rows: sourceRows,
+    adjustments: sourceAdjustments.map(item => {
+      if (statementItemControlKind(item, sourceRows, sourceAdjustments)) return { ...item, adjustmentType: "statement_control", isCurrentPeriod: false,
+        typeLabel: "合计核对", calculationStatus: "not_calculated", requiresManualReview: false };
+      if (item.adjustmentType !== "return_adjustment") return item;
+      return { ...item, supplierName: owner, isCurrentPeriod: true, calculationStatus: "return_unconfirmed",
+        confirmedAmountAt: "", confirmedAmountBy: "", confirmedAmountByUserId: "" };
+    }),
+    summary: { ...submitted.summary,
+      matchedRowCount: sourceRows.filter(row => row.matchingStatus === "matched").length,
+      candidateRowCount: sourceRows.filter(row => row.matchingStatus === "candidate").length,
+      unmatchedRowCount: sourceRows.filter(row => row.matchingStatus === "unmatched").length,
+    },
+  };
+  const controls = verifyStatementControls(rawStatementResult.rows, rawStatementResult.adjustments);
+  if (controls.length) throw Object.assign(new Error(controls[0].message), {
+    statusCode: 422, code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT", details: { issues: controls },
+  });
+  const period = confirmableSupplierPeriod(input.periodStart ?? rawStatementResult.periodStart, input.periodEnd ?? rawStatementResult.periodEnd, rawStatementResult.rows);
   const statementResult = mergeReviewedSupplierReturnsIntoStatement(
     rawStatementResult,
     input.workspace?.rawMaterialInbounds,
     {
       supplierName: input.supplierName ?? input.body?.supplierName ?? rawStatementResult.supplierName,
       fileName: input.fileName ?? input.body?.fileName ?? rawStatementResult.fileName,
+      periodStart: period?.from,
+      periodEnd: period?.through,
     },
   );
   const summary = statementResult.summary ?? {};
@@ -427,6 +473,10 @@ export function createReviewDraftPayload(input = {}) {
     reviewId,
     supplierName,
     fileName,
+    sourceFileDigest: cleanText(input.sourceFileDigest ?? input.body?.sourceFileDigest),
+    periodStart: period?.from,
+    periodEnd: period?.through,
+    supplierReturnPeriodRequired: statementResult.supplierReturnPeriodRequired,
     adapter: {
       key: cleanText(statementResult.adapter?.key),
       label: cleanText(statementResult.adapter?.label),
@@ -467,16 +517,96 @@ export function createReviewDraftPayload(input = {}) {
   return { review, operationLog, operationLogId: operationLog.id };
 }
 
+function confirmableSupplierPeriod(start, end, rows = [], required = false) {
+  if (!start && !end && !required) return null;
+  const period = supplierStatementPeriod(start, end);
+  if (!period) throw Object.assign(new Error("请按供应商月结单填写有效账期起止日期。"), {
+    statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_INVALID",
+  });
+  const outside = (Array.isArray(rows) ? rows : []).filter((row) => supplierStatementDay(row?.documentDate) && !supplierDayInPeriod(row.documentDate, period));
+  if (outside.length) throw Object.assign(new Error(`有明细日期超出所填账期：${outside.slice(0, 4).map((row) => row.documentNo || row.documentDate).join("、")}。请核对原单。`), {
+    statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_ROW_OUTSIDE",
+  });
+  return period;
+}
+
+function omitReturnTrace(item) {
+  const {
+    sourceReturnInboundId: _returnId, sourceAttachmentId: _attachmentId,
+    sourceFileName: _fileName, sourceMimeType: _mimeType, sourceDocumentNo: _documentNo,
+    sourceDocumentDate: _documentDate, sourceDocumentDirection: _direction,
+    returnDedupeKey: _dedupeKey, returnMatchStatus: _matchStatus, sourceEvidence: _evidence, ...original
+  } = item;
+  return original;
+}
+
+export function applySupplierStatementPeriod(input = {}) {
+  const reviews = normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews);
+  const index = reviews.findIndex((item) => item.reviewId === cleanText(input.reviewId));
+  if (index < 0) throw Object.assign(new Error("未找到月结草稿。"), { statusCode: 404 });
+  const before = reviews[index];
+  if (before.statementConfirmationId || before.supplierPayableId || !["draft", "reviewed"].includes(before.reviewStatus)) {
+    throw Object.assign(new Error("已确认对账的历史记录不能修改账期。"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_FINALIZED" });
+  }
+  if (Number(input.expectedRevision) !== before.revision) throw supplierReviewConflict();
+  const period = confirmableSupplierPeriod(input.periodStart, input.periodEnd, before.rows, true);
+  const addedByErp = (item) => item.returnMatchStatus === "erp_return_adjustment" || before.addedSupplierReturnIds.includes(item.sourceReturnInboundId);
+  const excludedConfirmed = before.adjustments.find((item) => item.sourceReturnInboundId && item.calculationStatus === "manual_confirmed" &&
+    !supplierDayInPeriod(item.sourceDocumentDate, period));
+  if (excludedConfirmed) throw Object.assign(new Error(`已人工确认的退货扣项 ${excludedConfirmed.sourceDocumentNo || excludedConfirmed.label} 超出新账期。请保留原复核记录并用正确账期重新上传月结。`), {
+    statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_CONFIRMED_ADJUSTMENT_OUTSIDE",
+  });
+  const now = cleanText(input.now) || new Date().toISOString();
+  const updated = mergeReviewedSupplierReturnsIntoStatement({
+    ...before,
+    rows: before.rows.map(omitReturnTrace),
+    adjustments: before.adjustments.filter((item) => !addedByErp(item))
+      .map(item => ({ ...omitReturnTrace(item), supplierName: item.supplierName || before.supplierName })),
+    issues: before.issues.filter((issue) => !issue.id.startsWith("issue-return-amount-")),
+  }, input.workspace?.rawMaterialInbounds, { supplierName: before.supplierName, periodStart: period.from, periodEnd: period.through });
+  const preserved = new Map(before.adjustments.filter((item) => item.sourceReturnInboundId && item.calculationStatus === "manual_confirmed")
+    .map((item) => [item.sourceReturnInboundId, item]));
+  const resolvedAdjustments = updated.adjustments.map((item) => preserved.get(item.sourceReturnInboundId) ?? item);
+  if ([...preserved.keys()].some((id) => !resolvedAdjustments.some((item) => item.sourceReturnInboundId === id))) {
+    throw Object.assign(new Error("已人工确认的退货扣项无法与原单重新关联，未保存新账期。请先核对原单。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_RETURN_LINK_CHANGED",
+    });
+  }
+  const review = normalizeReview({
+    ...before,
+    ...updated,
+    adjustments: resolvedAdjustments,
+    periodStart: period.from,
+    periodEnd: period.through,
+    revision: before.revision + 1,
+    updatedAt: now,
+    summaryText: buildSummaryText(updated.summary),
+    status: "待人工复核",
+    reviewStatus: "draft",
+    reviewedAt: "", reviewedBy: "", reviewedByUserId: "",
+  });
+  const operationLog = buildOperationLog({ targetId: review.reviewId, action: "set_raw_material_supplier_statement_period",
+    operatorId: input.operatorId, operatorName: input.operatorName, before: summarizeReview(before), after: summarizeReview(review),
+    reason: `核对账期 ${period.from} 至 ${period.through}，重新匹配本期退货并留待人工复核。`, now, idFactory: input.idFactory });
+  const nextReviews = [...reviews];
+  nextReviews[index] = review;
+  return { review, reviews: nextReviews, operationLog, operationLogId: operationLog.id };
+}
+
 export function applyReviewConfirmation(input = {}) {
   const reviews = normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews);
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (before.reviewStatus !== "draft" || before.statementConfirmationId || before.supplierPayableId || before.supplierPaymentConfirmationId) {
-    throw Object.assign(new Error(`Raw material supplier statement review already reviewed: ${reviewId}`), { statusCode: 409 });
+    throw Object.assign(new Error("这张月结单已复核，请刷新后查看。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_REVIEW_ALREADY_REVIEWED",
+    });
   }
   const now = cleanText(input.now ?? input.body?.now) || new Date().toISOString();
   const operatorId = cleanText(input.operatorId ?? input.body?.operatorId);
@@ -493,7 +623,10 @@ export function applyReviewConfirmation(input = {}) {
     operatorName,
     now,
   });
-  validateReviewedSupplierReturnFacts(before.rows, reviewedAdjustments);
+  if (decision === "一致") {
+    validateReviewedSupplierReturnFacts(before.rows, reviewedAdjustments);
+    assertSupplierStatementReady({ ...before, adjustments: reviewedAdjustments }, input.workspace?.rawMaterialInbounds);
+  }
   const status = decision === "一致" ? "已人工复核/一致" : "已人工复核/有差异";
   const review = normalizeReview({
     ...before,
@@ -541,9 +674,17 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
   );
   return current.map((adjustment) => {
     const submitted = submittedById.get(adjustment.id);
-    if (!submitted) return adjustment;
+    if (!submitted || isReferenceAdjustment(adjustment)) return adjustment;
     const submittedAmount = nullableNumber(submitted.amount);
-    const isSupplierReturn = adjustment.adjustmentType === "return_adjustment" && Boolean(adjustment.sourceReturnInboundId);
+    const isSupplierReturn = adjustment.adjustmentType === "return_adjustment";
+    if (isSupplierReturn && (!submittedAmount || supplierAmountCents(submitted.amount) === null
+        || (!adjustment.sourceReturnInboundId && (submitted.confirmed !== true || !cleanText(submitted.note))))) {
+      throw Object.assign(new Error("请核实实际退货扣款，填写非零金额和退货依据。"), {
+        statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_RETURN_CONFIRMATION_REQUIRED",
+      });
+    }
+    const explicitlyResolved = (submitted.confirmed === true && supplierAmountCents(submitted.amount) !== null && Boolean(cleanText(submitted.note)))
+      || (isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0);
     const amount = isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0
       ? -Math.abs(submittedAmount)
       : Number.isFinite(submittedAmount)
@@ -552,17 +693,83 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
     return normalizeAdjustments([{
       ...adjustment,
       amount,
-      calculationStatus: isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0
+      calculationStatus: explicitlyResolved
         ? "manual_confirmed"
         : adjustment.calculationStatus,
-      requiresManualReview: isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0
+      requiresManualReview: explicitlyResolved
         ? false
         : adjustment.requiresManualReview,
       note: cleanText(submitted.note) || adjustment.note,
-      confirmedAmountBy: isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0 ? context.operatorName : "",
-      confirmedAmountByUserId: isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0 ? context.operatorId : "",
-      confirmedAmountAt: isSupplierReturn && Number.isFinite(submittedAmount) && submittedAmount !== 0 ? context.now : "",
+      confirmedAmountBy: explicitlyResolved ? context.operatorName : "",
+      confirmedAmountByUserId: explicitlyResolved ? context.operatorId : "",
+      confirmedAmountAt: explicitlyResolved ? context.now : "",
     }])[0];
+  });
+}
+
+function assertUniqueStatementRolls(rows, inbounds) {
+  const issues = duplicateSupplierRollIssues(rows, inbounds);
+  if (issues.length) throw Object.assign(new Error(issues[0].message), {
+    statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL", details: { issues },
+  });
+}
+
+function supplierReturnsChanged() {
+  return Object.assign(new Error("本账期有新复核的退货单，请在“更正账期”里重新保存账期，核对抵扣后再确认。"), {
+    statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_RETURNS_CHANGED",
+  });
+}
+
+function supplierReturnPeriodRequired() {
+  return Object.assign(new Error("请先补填账期，核对哪些退货属于本期。"), {
+    statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_REQUIRED",
+  });
+}
+
+function assertSupplierStatementReady(review, inbounds = []) {
+  // Do not reopen or silently recalculate a previously confirmed statement.
+  const missingReturn = !review.statementConfirmationId
+    && hasUnaccountedSupplierReturn(review, inbounds, collectSupplierReturnIds(review));
+  if ((missingReturn || review.supplierReturnPeriodRequired || review.addedSupplierReturnIds?.length)
+    && !supplierStatementPeriod(review.periodStart, review.periodEnd)) throw supplierReturnPeriodRequired();
+  if (missingReturn) throw supplierReturnsChanged();
+  const rows = review.rows ?? [];
+  const validReturn = item => inbounds.some(source => source.id === item.sourceReturnInboundId
+    && source.documentDirection === "supplier_return" && source.status === "退货单已复核"
+    && suppliersAreEquivalent(source.supplierName, review.supplierName)
+    && (!item.documentNo || !source.deliveryNoteNo || item.documentNo === source.deliveryNoteNo)
+    && (!item.totalWeightKg || !source.totalWeightKg || Math.abs(Math.abs(item.totalWeightKg) - Math.abs(source.totalWeightKg)) <= 0.1));
+  const matchedShipments = [];
+  const unresolvedRows = rows.filter(row => {
+    if (row.lineType === "return" || row.sourceReturnInboundId) {
+      return row.lineType !== "return" || !validReturn(row) || !(row.amount < 0);
+    }
+    const match = matchSupplierReceipt(row, inbounds, review.supplierName);
+    matchedShipments.push({ ...row, ...match });
+    return row.matchingStatus !== "matched" || match.matchingStatus !== "matched"
+      || row.matchedInboundId !== match.matchedInboundId || (row.matchedRollId && row.matchedRollId !== match.matchedRollId);
+  });
+  assertUniqueStatementRolls(matchedShipments, inbounds);
+  const controls = verifyStatementControls(rows, review.adjustments ?? []);
+  if (controls.length) throw Object.assign(new Error(controls[0].message), {
+    statusCode: 422, code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT", details: { issues: controls },
+  });
+  const currentAdjustments = (review.adjustments ?? []).filter((item) => !isReferenceAdjustment(item));
+  const unresolvedAdjustments = currentAdjustments.filter((item) =>
+    supplierAmountCents(item.amount) === null || ["different", "missing_amount", "return_unconfirmed"].includes(item.calculationStatus)
+    || (item.adjustmentType === "return_adjustment" && (!(item.amount < 0)
+      || (item.sourceReturnInboundId ? !validReturn(item)
+        : item.calculationStatus !== "manual_confirmed" || !item.confirmedAmountAt || !item.note))));
+  const hardErrors = (review.issues ?? []).some((issue) => issue.severity === "error");
+  if (review.summary?.status !== "blocked" && !unresolvedRows.length && !unresolvedAdjustments.length && !hardErrors
+    && (rows.length > 0 || currentAdjustments.length > 0)) return;
+  throw Object.assign(new Error("月结仍有未匹配明细、未确认扣项或导入错误。请逐项核对后再标记一致。"), {
+    statusCode: 422,
+    code: "RAW_MATERIAL_SUPPLIER_REVIEW_UNRESOLVED",
+    details: {
+      rowIds: unresolvedRows.map((row) => row.id),
+      adjustmentIds: unresolvedAdjustments.map((item) => item.id),
+    },
   });
 }
 
@@ -600,17 +807,22 @@ export function applyStatementConfirmation(input = {}) {
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (before.reviewStatus === "statement_confirmed" || before.statementConfirmationId) {
-    throw Object.assign(new Error(`Raw material supplier statement already confirmed: ${reviewId}`), { statusCode: 409 });
-  }
-  if (before.reviewStatus !== "reviewed" || before.status !== "已人工复核/一致") {
-    throw Object.assign(new Error(`Raw material supplier statement must be reviewed as consistent before confirmation: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error("这张月结单已确认对账，请勿重复确认。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_ALREADY_CONFIRMED",
     });
   }
+  if (before.reviewStatus !== "reviewed" || before.status !== "已人工复核/一致") {
+    throw Object.assign(new Error("请先核对月结明细并标记一致，再确认对账。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_REVIEW_REQUIRED",
+    });
+  }
+  assertSupplierStatementReady(before, input.workspace?.rawMaterialInbounds);
   const returnIds = collectSupplierReturnIds(before);
   const duplicateReview = reviews.find((item) =>
     item.reviewId !== before.reviewId
@@ -628,6 +840,7 @@ export function applyStatementConfirmation(input = {}) {
       },
     });
   }
+  assertSupplierStatementSourceUnclaimed(before, reviews);
   const now = cleanText(input.now ?? input.body?.now) || new Date().toISOString();
   const operatorId = cleanText(input.operatorId ?? input.body?.operatorId);
   const operatorName = cleanText(input.operatorName ?? input.body?.operatorName ?? operatorId);
@@ -678,17 +891,23 @@ export function applyPayableDraftGeneration(input = {}) {
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (before.supplierPayableId || before.payableStatus) {
-    throw Object.assign(new Error(`Raw material supplier payable draft already generated: ${reviewId}`), { statusCode: 409 });
-  }
-  if (before.reviewStatus !== "statement_confirmed" || before.statementStatus !== "已确认对账") {
-    throw Object.assign(new Error(`Raw material supplier statement must be confirmed before payable draft generation: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error("这张月结单已生成应付，请勿重复生成。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_ALREADY_GENERATED",
     });
   }
+  if (before.reviewStatus !== "statement_confirmed" || before.statementStatus !== "已确认对账") {
+    throw Object.assign(new Error("请先确认对账，再生成应付。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_CONFIRMATION_REQUIRED",
+    });
+  }
+  assertSupplierStatementReady(before, input.workspace?.rawMaterialInbounds);
+  assertSupplierStatementSourceUnclaimed(before, reviews);
   const now = cleanText(input.now ?? input.body?.now) || new Date().toISOString();
   const operatorId = cleanText(input.operatorId ?? input.body?.operatorId);
   const operatorName = cleanText(input.operatorName ?? input.body?.operatorName ?? operatorId);
@@ -746,44 +965,59 @@ export function applySupplierPaymentConfirmation(input = {}) {
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (!before.supplierPayableId || !before.supplierPayableDraft) {
-    throw Object.assign(new Error(`Raw material supplier payable draft must be generated before payment confirmation: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error("请先生成应付，再登记付款。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_REQUIRED",
     });
   }
   if (before.paymentStatus === "已确认付款") {
-    throw Object.assign(new Error(`Raw material supplier payment already confirmed: ${reviewId}`), { statusCode: 409 });
+    throw Object.assign(new Error("这笔应付已付清，请勿重复登记。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED",
+    });
   }
   // 2026-10-29 owner decision: suppliers are often paid in several installments,
   // and most settlements round off (抹零) the last few yuan. Installments add up;
   // 抹零 is recorded in its own column, only on the payment that clears the
   // balance, and never rewrites the payable amount.
-  const payableAmount = round2(before.supplierPayableDraft?.payableAmount) ?? 0;
+  const payableCents = supplierAmountCents(before.supplierPayableDraft?.payableAmount);
   const priorRecords = listSupplierPaymentRecords(before);
-  const priorPaid = round2(priorRecords.reduce((sum, record) => sum + (Number(record.paidAmount) || 0), 0)) ?? 0;
-  const priorRounding = round2(priorRecords.reduce((sum, record) => sum + (Number(record.roundingAmount) || 0), 0)) ?? 0;
-  const remaining = round2(payableAmount - priorPaid - priorRounding) ?? 0;
-  const roundingAmount = round2(nullableNumber(input.roundingAmount ?? input.body?.roundingAmount) ?? 0) ?? 0;
-  const requestedPaid = nullableNumber(input.paidAmount ?? input.amount ?? input.body?.paidAmount ?? input.body?.amount);
-  const paidAmount = round2(requestedPaid ?? remaining - roundingAmount) ?? 0;
-  if (!Number.isFinite(paidAmount) || paidAmount < 0 || !Number.isFinite(roundingAmount) || roundingAmount < 0 || paidAmount + roundingAmount <= 0) {
-    throw Object.assign(new Error("Raw material supplier payment amount must be greater than zero"), { statusCode: 422 });
+  const priorPaidCents = sumSupplierAmountCents(priorRecords, "paidAmount");
+  const priorRoundingCents = sumSupplierAmountCents(priorRecords, "roundingAmount");
+  if (payableCents === null || priorPaidCents === null || priorRoundingCents === null || payableCents < 0
+    || priorPaidCents > payableCents || priorRoundingCents > payableCents - priorPaidCents) {
+    throw Object.assign(new Error("历史应付或付款金额待核对，暂不能登记新付款。"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_BALANCE_INVALID" });
   }
-  if (paidAmount + roundingAmount - remaining > 0.01) {
-    throw Object.assign(new Error(`Raw material supplier payment exceeds the remaining payable: ${reviewId}`), {
-      statusCode: 409,
-      details: { payableAmount, paidBefore: priorPaid, roundingBefore: priorRounding, remaining },
+  const remainingCents = payableCents - priorPaidCents - priorRoundingCents;
+  const roundingCents = supplierAmountCents(input.roundingAmount ?? input.body?.roundingAmount ?? 0);
+  const requestedPaid = input.paidAmount ?? input.amount ?? input.body?.paidAmount ?? input.body?.amount;
+  const paidCents = requestedPaid === undefined && roundingCents !== null
+    ? remainingCents - roundingCents : supplierAmountCents(requestedPaid);
+  if (paidCents === null || paidCents < 0 || roundingCents === null || roundingCents < 0 || paidCents + roundingCents <= 0) {
+    throw Object.assign(new Error("请明确填写本次实付和抹零金额，最多两位小数且合计大于零。"), { statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_AMOUNT_INVALID" });
+  }
+  if (paidCents > remainingCents || roundingCents > remainingCents - paidCents) {
+    throw Object.assign(new Error(`实付与抹零合计超过剩余应付 ${(remainingCents / 100).toFixed(2)} 元，请核对金额。`), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING",
+      details: { payableAmount: payableCents / 100, paidBefore: priorPaidCents / 100, roundingBefore: priorRoundingCents / 100, remaining: remainingCents / 100 },
     });
   }
-  const clearsBalance = Math.abs(paidAmount + roundingAmount - remaining) <= 0.01;
-  if (roundingAmount > 0 && !clearsBalance) {
-    throw Object.assign(new Error(`Raw material supplier rounding (抹零) is only allowed on the payment that clears the balance: ${reviewId}`), {
-      statusCode: 409,
-      details: { remaining },
+  const nextRemainingCents = remainingCents - paidCents - roundingCents;
+  const clearsBalance = nextRemainingCents === 0;
+  if (roundingCents > 0 && !clearsBalance) {
+    throw Object.assign(new Error(`抹零只能在付清时登记，请核对剩余应付 ${(remainingCents / 100).toFixed(2)} 元。`), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ROUNDING_NOT_FINAL",
+      details: { remaining: remainingCents / 100 },
     });
+  }
+  const paymentReferenceNo = input.paymentReferenceNo ?? input.body?.paymentReferenceNo;
+  const paymentVoucherNo = input.paymentVoucherNo ?? input.body?.paymentVoucherNo;
+  if (paidCents > 0 && !hasSupplierPaymentReference(paymentReferenceNo, paymentVoucherNo)) {
+    throw Object.assign(new Error("请填写付款流水号或财务凭证号。"), { statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_REFERENCE_REQUIRED" });
   }
   const now = cleanText(input.now ?? input.body?.now) || new Date().toISOString();
   const operatorId = cleanText(input.operatorId ?? input.body?.operatorId);
@@ -795,23 +1029,24 @@ export function applySupplierPaymentConfirmation(input = {}) {
     sourceReviewId: before.reviewId,
     supplierPayableId: before.supplierPayableId,
     supplierName: before.supplierName,
-    paidAmount,
-    roundingAmount,
+    paidAmount: paidCents / 100,
+    roundingAmount: roundingCents / 100,
     installmentNo: priorRecords.length + 1,
     currency: before.supplierPayableDraft?.currency || "CNY",
     paymentMethod: input.paymentMethod ?? input.body?.paymentMethod,
     paymentAccount: input.paymentAccount ?? input.body?.paymentAccount,
-    paymentReferenceNo: input.paymentReferenceNo ?? input.body?.paymentReferenceNo,
-    paymentVoucherNo: input.paymentVoucherNo ?? input.body?.paymentVoucherNo,
+    paymentReferenceNo,
+    paymentVoucherNo,
     paidAt: input.paidAt ?? input.body?.paidAt ?? now,
     confirmedBy: operatorName,
     confirmedByUserId: operatorId,
     confirmedAt: now,
     note: input.note ?? input.body?.note,
   });
+  assertSupplierPaymentReferenceUnclaimed(before, paymentRecord, reviews);
   const paymentRecords = [...priorRecords, paymentRecord];
-  const paidTotal = round2(priorPaid + paidAmount) ?? 0;
-  const roundingTotal = round2(priorRounding + roundingAmount) ?? 0;
+  const paidTotal = (priorPaidCents + paidCents) / 100;
+  const roundingTotal = (priorRoundingCents + roundingCents) / 100;
   const review = normalizeReview({
     ...before,
     revision: before.revision + 1,
@@ -823,7 +1058,7 @@ export function applySupplierPaymentConfirmation(input = {}) {
     supplierPaymentRecords: paymentRecords,
     supplierPaidTotal: paidTotal,
     supplierRoundingTotal: roundingTotal,
-    supplierPayableRemaining: clearsBalance ? 0 : round2(payableAmount - paidTotal - roundingTotal),
+    supplierPayableRemaining: nextRemainingCents / 100,
     supplierPaymentConfirmedBy: operatorName,
     supplierPaymentConfirmedByUserId: operatorId,
     supplierPaymentConfirmedAt: now,
@@ -842,8 +1077,8 @@ export function applySupplierPaymentConfirmation(input = {}) {
     before: summarizeReview(before),
     after: summarizeReview(review),
     reason: clearsBalance
-      ? `财务确认供应商应付已付清（第 ${paymentRecord.installmentNo} 笔${roundingAmount > 0 ? `，抹零 ${roundingAmount}` : ""}）；记录付款确认号、金额和凭证，不写库存。`
-      : `财务登记供应商第 ${paymentRecord.installmentNo} 笔付款 ${paidAmount}，尚余 ${review.supplierPayableRemaining}；不写库存。`,
+      ? `财务确认供应商应付已付清（第 ${paymentRecord.installmentNo} 笔${roundingCents > 0 ? `，抹零 ${paymentRecord.roundingAmount}` : ""}）；记录付款确认号、金额和凭证，不写库存。`
+      : `财务登记供应商第 ${paymentRecord.installmentNo} 笔付款 ${paymentRecord.paidAmount}，尚余 ${review.supplierPayableRemaining}；不写库存。`,
     now,
     idFactory: input.idFactory,
   });
@@ -874,6 +1109,10 @@ function normalizeReview(input = {}) {
     revision: Math.max(1, Math.trunc(Number(input.revision) || 1)),
     supplierName: cleanText(input.supplierName),
     fileName: cleanText(input.fileName),
+    sourceFileDigest: /^[a-f0-9]{64}$/u.test(cleanText(input.sourceFileDigest)) ? cleanText(input.sourceFileDigest) : "",
+    periodStart: supplierStatementDay(input.periodStart),
+    periodEnd: supplierStatementDay(input.periodEnd),
+    supplierReturnPeriodRequired: input.supplierReturnPeriodRequired === true,
     adapter: {
       key: cleanText(input.adapter?.key),
       label: cleanText(input.adapter?.label),
@@ -959,11 +1198,15 @@ function normalizePrecheckRows(rows = []) {
     spec: cleanText(row.spec),
     color: cleanText(row.color),
     rollLabel: cleanText(row.rollLabel),
+    // Preserve multi-roll subtotals across draft normalization and revalidation.
+    // A 2-roll subtotal of 50 kg is not a second claim on one 50 kg roll.
+    quantity: nullableNumber(row.quantity),
     totalWeightKg: nullableNumber(row.totalWeightKg),
     rollWeightKg: nullableNumber(row.rollWeightKg),
     unitPrice: nullableNumber(row.unitPrice),
     amount: nullableNumber(row.amount),
     matchingStatus: cleanText(row.matchingStatus),
+    matchReasons: Array.isArray(row.matchReasons) ? row.matchReasons.map(cleanText) : [],
     matchedInboundId: cleanText(row.matchedInboundId),
     matchedRollId: cleanText(row.matchedRollId),
     confidence: cleanText(row.confidence),
@@ -975,6 +1218,9 @@ function normalizePrecheckRows(rows = []) {
 function normalizeAdjustments(items = []) {
   return (Array.isArray(items) ? items : []).map((item, index) => ({
     id: cleanText(item.id) || `adjustment-${index + 1}`,
+    supplierName: cleanText(item.supplierName),
+    totalWeightKg: nullableNumber(item.totalWeightKg),
+    sourceSheet: cleanText(item.sourceSheet), sourceRow: toNumber(item.sourceRow),
     label: cleanText(item.label),
     adjustmentType: cleanText(item.adjustmentType),
     typeLabel: cleanText(item.typeLabel),
@@ -1084,6 +1330,9 @@ function normalizeSupplierPaymentRecord(input = {}) {
 function normalizePayableAdjustmentRefs(items = []) {
   return (Array.isArray(items) ? items : []).map((item, index) => ({
     id: cleanText(item.id) || `adjustment-${index + 1}`,
+    supplierName: cleanText(item.supplierName),
+    totalWeightKg: nullableNumber(item.totalWeightKg),
+    sourceSheet: cleanText(item.sourceSheet), sourceRow: toNumber(item.sourceRow),
     label: cleanText(item.label),
     adjustmentType: cleanText(item.adjustmentType),
     typeLabel: cleanText(item.typeLabel),
@@ -1163,6 +1412,9 @@ function summarizeReview(review = {}) {
     reviewId: review.reviewId,
     supplierName: review.supplierName,
     fileName: review.fileName,
+    periodStart: review.periodStart,
+    periodEnd: review.periodEnd,
+    addedSupplierReturnIds: review.addedSupplierReturnIds,
     status: review.status,
     reviewStatus: review.reviewStatus,
     summary: review.summary,
@@ -1301,6 +1553,8 @@ function buildSupplierPayableDraft(review = {}, input = {}) {
 }
 
 function isReferenceAdjustment(adjustment = {}) {
+  if (adjustment.adjustmentType === "return_adjustment") return false;
+  if (statementControlKind(adjustment.label)) return true;
   if (adjustment.isCurrentPeriod === false || adjustment.adjustmentType === "reference_balance") return true;
   return /历史|欠款|余额|总欠款|上期|期初/.test(`${adjustment.label || ""} ${adjustment.note || ""}`);
 }
@@ -1339,13 +1593,14 @@ function loadPersistentReviewState(storageRoot) {
       rawMaterialSupplierStatementReviews: normalizeReviews(
         parsed.rawMaterialSupplierStatementReviews ?? parsed.items ?? [],
       ),
+      settlementReceipts: Array.isArray(parsed.settlementReceipts) ? parsed.settlementReceipts : [],
     };
   } catch {
     return { rawMaterialSupplierStatementReviews: [] };
   }
 }
 
-function persistReviewState(storageRoot, reviews = []) {
+function persistReviewState(storageRoot, reviews = [], settlementReceipts = []) {
   const filePath = getReviewFilePath(storageRoot);
   mkdirSync(dirname(filePath), { recursive: true });
   writeFileSync(
@@ -1354,6 +1609,7 @@ function persistReviewState(storageRoot, reviews = []) {
       {
         updatedAt: new Date().toISOString(),
         rawMaterialSupplierStatementReviews: normalizeReviews(reviews),
+        settlementReceipts,
       },
       null,
       2,

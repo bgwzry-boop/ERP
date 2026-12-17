@@ -1,4 +1,5 @@
 import { rawMaterialRecordIdentitySuffix } from "../../shared/rawMaterialRecordIdentity.js";
+import { supplierReturnStageBlocker } from "../../shared/rawMaterialSupplierReturnStock.js";
 import { suppliersAreEquivalent } from "./rawMaterialSupplierReturnReconciliationService.mjs";
 
 export function applyStageRawMaterialSupplierReturn(input = {}) {
@@ -16,11 +17,9 @@ export function applyStageRawMaterialSupplierReturn(input = {}) {
   if (!rollId || !sourceReturnInboundId) {
     throw businessError(422, "RAW_MATERIAL_SUPPLIER_RETURN_LINK_REQUIRED", "供应商退货暂存必须同时扫描库存卷码并关联已复核退货单。");
   }
-  const targetRoll = (before.rolls ?? []).find((roll) => cleanText(roll.id) === rollId);
-  if (!targetRoll) throw businessError(404, "RAW_MATERIAL_ROLL_NOT_FOUND", `Raw material roll not found: ${rollId}`);
-  if (cleanText(targetRoll.inventoryStatus) !== "可用") {
-    throw businessError(409, "RAW_MATERIAL_SUPPLIER_RETURN_REQUIRES_AVAILABLE_ROLL", "只有已贴标并确认可用的库存卷/件才能转入供应商退货暂存区。");
-  }
+  const targetRoll = requireSingleRoll(before, rollId);
+  const blocker = supplierReturnStageBlocker(targetRoll, before.status);
+  if (blocker) throw businessError(409, "RAW_MATERIAL_SUPPLIER_RETURN_REQUIRES_AVAILABLE_ROLL", blocker);
   const sourceReturn = inbounds.find((item) => cleanText(item.id) === sourceReturnInboundId);
   if (!sourceReturn || cleanText(sourceReturn.documentDirection) !== "supplier_return" || cleanText(sourceReturn.status) !== "退货单已复核") {
     throw businessError(409, "RAW_MATERIAL_SUPPLIER_RETURN_SOURCE_NOT_REVIEWED", "关联的供应商退货单不存在或尚未完成人工复核。");
@@ -88,15 +87,14 @@ export function applyConfirmRawMaterialSupplierReturnShipment(input = {}) {
   if (!rollId || (body.physicalReturnConfirmed !== true && cleanText(body.confirmation) !== "已退厂")) {
     throw businessError(422, "RAW_MATERIAL_SUPPLIER_RETURN_PHYSICAL_CONFIRMATION_REQUIRED", "确认退厂必须扫描暂存卷码，并明确确认实物已经交还供应商。");
   }
-  const targetRoll = (before.rolls ?? []).find((roll) => cleanText(roll.id) === rollId);
-  if (!targetRoll) throw businessError(404, "RAW_MATERIAL_ROLL_NOT_FOUND", `Raw material roll not found: ${rollId}`);
+  const targetRoll = requireSingleRoll(before, rollId);
   if (cleanText(targetRoll.inventoryStatus) !== "供应商退货暂存" || !cleanText(targetRoll.supplierReturnRecordId)) {
     throw businessError(409, "RAW_MATERIAL_SUPPLIER_RETURN_REQUIRES_STAGED_ROLL", "只有供应商退货暂存区内、已关联退货单的卷/件才能确认退厂。");
   }
   const existingRecords = normalizeRawMaterialSupplierReturnRecords(before.rawMaterialSupplierReturnRecords);
-  const record = existingRecords.find((item) => item.supplierReturnRecordId === cleanText(targetRoll.supplierReturnRecordId));
-  if (!record || record.status !== "供应商退货暂存") {
-    throw businessError(409, "RAW_MATERIAL_SUPPLIER_RETURN_RECORD_NOT_PENDING", "供应商退货暂存记录不存在或已经确认退厂。");
+  const record = matchedSupplierReturnRecord(before, targetRoll, existingRecords);
+  if (!record) {
+    throw businessError(409, "RAW_MATERIAL_SUPPLIER_RETURN_RECORD_NOT_PENDING", "暂存记录与当前卷料不一致，请核对入库单、退货单、卷码及重量。");
   }
   const shippedLocation = cleanText(body.location) || "已退厂/供应商已收回";
   const rolls = (before.rolls ?? []).map((roll) => cleanText(roll.id) === rollId ? {
@@ -128,6 +126,24 @@ export function applyConfirmRawMaterialSupplierReturnShipment(input = {}) {
     rolls,
     rawMaterialSupplierReturnRecords: records,
   };
+}
+
+function requireSingleRoll(inbound, rollId) {
+  const matches = (inbound.rolls ?? []).filter((roll) => cleanText(roll.id) === rollId);
+  if (!matches.length) throw businessError(404, "RAW_MATERIAL_ROLL_NOT_FOUND", `Raw material roll not found: ${rollId}`);
+  if (matches.length !== 1) throw businessError(409, "RAW_MATERIAL_SUPPLIER_RETURN_AMBIGUOUS_ROLL", "卷码重复，请先核对原收货单和实物标签。");
+  return matches[0];
+}
+
+export function matchedSupplierReturnRecord(inbound, roll, records = inbound.rawMaterialSupplierReturnRecords ?? []) {
+  const id = cleanText(roll.supplierReturnRecordId);
+  if (!id) return null;
+  const matches = records.filter(record => record.supplierReturnRecordId === id);
+  const [record] = matches;
+  if (matches.length !== 1 || record.status !== roll.inventoryStatus || record.rollId !== roll.id
+    || record.stockInboundId !== inbound.id || record.sourceReturnInboundId !== roll.sourceReturnInboundId
+    || !(Number(roll.weightKg) > 0) || Number(record.weightKg) !== Number(roll.weightKg)) return null;
+  return record;
 }
 
 function normalizeRawMaterialSupplierReturnRecords(records = []) {

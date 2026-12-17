@@ -4,7 +4,12 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import { chromium, devices } from "playwright";
+import { navViewMap } from "../docs/prototypes/raw-material-roll-inventory-review/src/navigation.js";
+import { execFileSync } from "node:child_process";
+import { strict as assert } from "node:assert";
+
+const expectedCommit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 
 const outDir = process.argv[2] ?? "screenshots/ui-compare";
 const baseUrl = (process.argv[3] ?? "http://127.0.0.1:4174/").replace(/\/?$/, "/");
@@ -55,7 +60,8 @@ async function rootIsEmpty(page) {
 }
 
 async function capture({ width, height, viewport, name }, hash, label, fullPage) {
-  const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
+  const handset = viewport === "mobile" ? devices["iPhone 13"] : {};
+  const page = await browser.newPage({ ...handset, viewport: { width, height }, deviceScaleFactor: 1 });
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error?.message ?? error)));
   page.on("console", (message) => { if (message.type() === "error") errors.push(`console: ${message.text()}`.slice(0, 300)); });
@@ -70,6 +76,16 @@ async function capture({ width, height, viewport, name }, hash, label, fullPage)
     // 应用会在后台轮询，不等 networkidle；等加载提示消失再截。
     await page.getByText("正在读取", { exact: false }).first().waitFor({ state: "hidden", timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(500);
+    // Under 760px the desktop sidebar is a closed drawer. Check the actual
+    // business page, not the visibility of its menu.
+    const readySelector = viewport === "mobile" ? ".raw-material-mobile-capture-card"
+      : `.app-shell[data-active-view="${navViewMap[hash]}"]`;
+    await page.locator(readySelector)
+      .first().waitFor({ state: "visible", timeout: 10_000 });
+    const identity = await page.locator("html").evaluate(el => ({ ...el.dataset }));
+    assert.equal(identity.erpAppId, "bagwin-complete-review-4174");
+    assert.equal(identity.erpRuntimeFamily, viewport);
+    assert.equal(identity.erpPreviewBaseCommit, expectedCommit);
     await page.screenshot({ path: join(outDir, file), fullPage });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     // Name the widest elements that stick out, so an overflow can be traced to its cause.
@@ -104,3 +120,7 @@ for (const [hash, label] of mobilePages) {
 await browser.close();
 await writeFile(join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
 console.log(`Captured ${report.filter((item) => item.file).length}/${report.length} UI screenshots into ${outDir}`);
+if (report.some(item => item.blank || item.error)) {
+  console.error("预览来源、设备界面或页面内容核对失败，请查看 report.json。");
+  process.exitCode = 1;
+}

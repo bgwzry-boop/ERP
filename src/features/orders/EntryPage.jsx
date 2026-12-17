@@ -288,7 +288,7 @@ export function EntryPage({ entryText, onEntryTextChange, draftRows, draftStatus
                 />
                 <div className="entry-customer-note">
                   <dt>客户备注</dt>
-                  <dd><input disabled={selectedCancelled} value={selected.note ?? ""} onChange={(event) => onDraftFieldChange(selected.id, "note", event.target.value)} placeholder="请输入客户备注（选填）" /></dd>
+                  <dd><input disabled={selectedCancelled} value={selected.customerNote ?? selected.note ?? ""} onChange={(event) => onDraftFieldChange(selected.id, "note", event.target.value)} placeholder="请输入客户备注（选填）" /></dd>
                 </div>
                 <Fact label="单价快照" value={`${getUnitPrice(selected)} / 个`} wide />
               </dl>
@@ -348,7 +348,7 @@ export function EntryPage({ entryText, onEntryTextChange, draftRows, draftStatus
                 </label>
                 <label className="entry-note-field">
                   <span>备注</span>
-                  <textarea disabled={selectedCancelled} value={selected.note ?? ""} onChange={(event) => onDraftFieldChange(selected.id, "note", event.target.value)} placeholder="请输入备注（选填）" />
+                  <textarea disabled={selectedCancelled} value={selected.customerNote ?? selected.note ?? ""} onChange={(event) => onDraftFieldChange(selected.id, "note", event.target.value)} placeholder="请输入备注（选填）" />
                 </label>
               </div>
 

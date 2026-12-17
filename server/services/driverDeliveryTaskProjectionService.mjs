@@ -68,6 +68,7 @@ export function buildDriverDeliveryTask(workspace = {}, fulfillment, options = {
     nextStep: getDriverDeliveryNextStep(status),
     customerNote: getLineRemark(orderLine) || cleanText(fulfillment.customerNote) || "无",
     officeNote:
+      cleanText(workspace.orderLineInstructions?.[orderLineId]?.officeNote) ||
       cleanText(fulfillment.exceptionReason) ||
       (Array.isArray(orderLine.exceptions) ? orderLine.exceptions.map(cleanText).filter(Boolean).join("、") : "") ||
       "无",

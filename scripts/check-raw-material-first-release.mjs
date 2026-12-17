@@ -18,6 +18,13 @@ assert.doesNotThrow(() => assertRawMaterialFirstReleaseBuildEnv({
   VITE_ERP_RUNTIME_MODE: "production",
   VITE_RAW_MATERIAL_FIRST_RELEASE: "true",
 }));
+assert.throws(
+  () => assertRawMaterialFirstReleaseBuildEnv({
+    VITE_ERP_RUNTIME_MODE: "production", VITE_RAW_MATERIAL_FIRST_RELEASE: "true",
+    VITE_ERP_STAGING_AUTH_BYPASS: " TRUE ",
+  }),
+  (error) => error?.code === "VITE_PREVIEW_AUTH_FORBIDDEN",
+);
 for (const firstReleaseValue of [undefined, "", "false", "0"]) {
   assert.throws(
     () => assertRawMaterialFirstReleaseBuildEnv({
@@ -71,9 +78,19 @@ assert.match(
   /已出库到 3号机/,
 );
 
+for (const productionTaskId of ["", "PT-1"]) {
+  assert.throws(() => applyRawMaterialInboundAction({
+    inbounds: [availableInbound],
+    workspace: { firstReleaseScope: "raw_material_only", rawMaterialInbounds: [availableInbound] },
+    inboundId: availableInbound.id, action: "扫码出库", operatorId: "U-WAREHOUSE-A",
+    body: { expectedRevision: 1, rollId: "RM-FIRST-001", machineId: "3号机", productionTaskId },
+  }), (error) => error.code === "FIRST_RELEASE_SCOPE_BLOCKED");
+}
+assert.equal(availableInbound.rolls[0].inventoryStatus, "可用");
+// Only a separate full trial may explicitly allow unassigned test movements.
 const issued = applyRawMaterialInboundAction({
   inbounds: [availableInbound],
-  workspace: { rawMaterialInbounds: [availableInbound] },
+  workspace: { rawMaterialInbounds: [availableInbound], rawMaterialUntaskedIssueAllowed: true },
   inboundId: availableInbound.id,
   action: "扫码出库",
   operatorId: "U-WAREHOUSE-A",
@@ -167,4 +184,4 @@ assert.match(packageJson.scripts?.["build:staging:first-release"] ?? "", /VITE_E
 assert.match(backendServiceEnv, /^ERP_FIRST_RELEASE_SCOPE=raw_material$/m);
 assert.match(inboundPageSource, /系统不会记成已打印/);
 
-console.log("raw-material first-release checks passed: label barcode, standalone scan outbound, traceability, and rollout flag are covered.");
+console.log("raw-material first-release checks passed: barcode, blocked first-batch issue, separate full-trial movement, and rollout flag are covered.");

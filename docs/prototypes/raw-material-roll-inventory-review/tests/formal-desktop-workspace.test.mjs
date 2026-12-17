@@ -23,10 +23,18 @@ test("4174 has one immutable local preview identity", async () => {
 });
 
 test("bare root workbench navigation cannot masquerade as the 4174 review", async () => {
-  const rootViteSource = await readFile(new URL("../../../../vite.config.mjs", import.meta.url), "utf8");
-  assert.match(rootViteSource, /ERP_INTERNAL_WORKBENCH_EXPLICIT_ACCESS_REQUIRED/);
-  assert.match(rootViteSource, /searchParams\.get\("internalWorkbench"\) === "1"/);
-  assert.match(rootViteSource, /http:\/\/127\.0\.0\.1:4174\/\?source=review-guard/);
+  const { guardWorkbenchDocument } = await import("../../../../scripts/guardWorkbenchPreview.mjs");
+  const guard = guardWorkbenchDocument(async () => {});
+  const headers = {};
+  const response = { setHeader(key, value) { headers[key] = value; }, end() {} };
+  const headersIn = { accept: "text/html" };
+  await guard({ url: "/", headers: headersIn }, response, () => assert.fail("bare root was served"));
+  assert.equal(response.statusCode, 307);
+  assert.equal(headers["x-erp-preview-guard"], "ERP_INTERNAL_WORKBENCH_EXPLICIT_ACCESS_REQUIRED");
+  assert.equal(headers.location, "http://127.0.0.1:4174/?source=review-guard");
+  let internal = false;
+  await guard({ url: "/?internalWorkbench=1", headers: headersIn }, response, () => { internal = true; });
+  assert.equal(internal, true);
 });
 
 test("4174 mobile review uses a signed passwordless preview session", async () => {

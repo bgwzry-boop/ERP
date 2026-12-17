@@ -28,7 +28,7 @@ npm run release:check
 
 检查实时 GitHub 默认分支、远端基线、staging 前端/API 的提交/目标/版本/锁摘要，以及主目录分支、提交和未提交修改。非零退出即阻断，不可把断网当成一致。主目录有修改或分叉时先保留、审核；禁止自动 reset、stash、强推或覆盖。
 
-任务树可用 `--main-dir <original-project-path>` 明确主目录；默认从同一 Git 仓库的 worktree 清单识别。CI/服务器使用 `--scope repository`，只验仓库和线上，报告会明确未检查用户电脑。若交付本地页面，先 `npm run review:dev`、`npm run review:check`，再可补 `release:check -- --preview-url http://127.0.0.1:4174 --preview-root <preview-worktree>`；这个补充检查核对应用身份、提交、修改标识和 API，不宣称能区分同 SHA 的不同脏工作树。
+任务树可用 `--main-dir <original-project-path>` 明确主目录；默认从同一 Git 仓库的 worktree 清单识别。CI/服务器使用 `--scope repository`，只验仓库和线上，报告会明确未检查用户电脑。若交付本地页面，先 `npm run review:dev`、`npm run review:check`，再可补 `release:check -- --preview-url http://127.0.0.1:4174 --preview-root <preview-worktree>`；此检查核对实际工作目录的摘要、提交、修改标记和页面资源，还核对前端与本地测试 API 是否为同一次启动。即便两个目录的提交号相同也不能互用。
 
 旧分支的 ahead/behind 数量不等于缺失代码。合并旧工作前必须逐个判断提交是否已是当前基线祖先，并检查文件差异；不要重复 cherry-pick 已集成工作。2026-10-22 已核对的旧 64 个提交全部进入 955bb605 的历史，不能继续当作待整合清单。
 
@@ -57,7 +57,16 @@ npm run controlled-release:build -- \
   --expected-commit <full-sha> --root-dir <clean-checkout>
 ```
 
-先在根目录和完整评审应用目录分别 `npm ci`。受控 build 对 staging/review 同时构建根应用及完整评审入口，二者使用同一把锁。生产保持严格认证，绝不能使用 staging 的登录例外。服务器从 Git bundle 恢复时，clone 后先将 origin 设为受控 GitHub 仓库；bundle 是传输载体，不是新的源仓库。
+先在根目录和完整评审应用目录分别 `npm ci`。每次受控构建只生成一个与目标对应的前端，传输和验收必须使用下表中的目录与应用标识。禁止在两个目录复用同一发布锁。正式站保持严格认证，不能使用测试站的登录例外。
+
+| 发布目标 | 受控构建调用 | 传输目录 | 应用标识 |
+| --- | --- | --- | --- |
+| staging、review-site | `build:staging:full` | `docs/prototypes/raw-material-roll-inventory-review/dist/client` | `bagwin-complete-review-4174` |
+| tencent-production | `build:formal` | `dist` | `bagwin-formal-workbench-root` |
+
+本地 `dev` 与 `preview` 统一调用 `review:dev`。旧链接跳转前核实目标来自当前目录，无法核实时停止跳转。内部 `dev:internal` 仅供开发验证，首发范围诊断包写入 `.erp-local-storage/first-release-preview`，不能交给发布流程。
+
+服务器从 Git bundle 恢复时，clone 后先将 origin 设为受控 GitHub 仓库；bundle 是传输载体，不是新的源仓库。
 
 ## 统一部署入口
 

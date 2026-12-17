@@ -6,7 +6,7 @@ import { applyRawMaterialOcrReview } from '../server/rawMaterialInboundOcrSuppor
 // Execute the component's actual callback with controlled props/state.
 const source = readFileSync(new URL('../src/features/raw-materials/RawMaterialMobileOcrReview.jsx', import.meta.url), 'utf8');
 const callback = source.slice(source.indexOf('  function syncDocumentSummary('), source.indexOf('  function excludePendingRoll('));
-const values = { productName: '无纺布卷料', materialType: '无纺布', factoryColor: '本白', supplierColor: '白色', spec: '90g*1.6米', rollCount: 1, totalWeightKg: 10, rollWeightsKg: [10], unit: 'kg', unitPrice: 10, amount: 100 };
+const values = { productName: '无纺布卷料', materialType: '无纺布', factoryColor: '本白', supplierColor: '白色', spec: '90g*160cm', rollCount: 1, totalWeightKg: 10, rollWeightsKg: [10], unit: 'kg', unitPrice: 10, amount: 100 };
 const lines = [{ lineId: 'L1', values }, { lineId: 'L2', values }];
 for (const amount of [200, 100, 0]) {
   const documentDraft = { ...values, supplierName: '合成厂家', rollCount: 2, totalWeightKg: 20, amount };

@@ -1,10 +1,11 @@
+import { resolveRawMaterialReceiptStage } from "../../shared/rawMaterialReceiptStage.js";
 export const RAW_MATERIAL_INBOUND_VIEW_KEYS = ["入库单", "退货单", "待贴标", "机边领料", "供应商对账"];
 
 export function buildRawMaterialInboundMetrics(inbounds = []) {
   inbounds = getOperationalRawMaterialInbounds(inbounds);
   const pendingReview = inbounds.filter((item) => ["已拍照待识别", "已识别待复核", "待补充/待确认"].includes(item.status)).length;
   const pendingPrint = inbounds.filter((item) => ["已复核待打印标签", "已入库待补打标签"].includes(item.status)).length;
-  const pendingAttach = inbounds.filter((item) => item.status === "已打印待贴标" || item.status === "部分贴标").length;
+  const pendingAttach = inbounds.filter((item) => resolveRawMaterialReceiptStage(item) === "待贴标").length;
   const supplierReturnCount = inbounds.filter((item) => item.documentDirection === "supplier_return").length;
   const availablePieces = inbounds.reduce(
     (total, item) => total + (item.rolls ?? []).filter((roll) => roll.inventoryStatus === "可用").length,
@@ -121,7 +122,7 @@ export function formatRawMaterialDeliveryNoteNo(item = {}) {
 export function filterRawMaterialInboundsByTab(inbounds = [], tab) {
   const operationalInbounds = getOperationalRawMaterialInbounds(inbounds);
   if (tab === "退货单") return operationalInbounds.filter((item) => item.documentDirection === "supplier_return");
-  if (tab === "待贴标") return operationalInbounds.filter((item) => item.documentDirection !== "supplier_return" && (item.status === "已打印待贴标" || item.status === "部分贴标"));
+  if (tab === "待贴标") return operationalInbounds.filter((item) => item.documentDirection !== "supplier_return" && (resolveRawMaterialReceiptStage(item) === "待贴标"));
   if (tab === "机边领料") {
     return operationalInbounds.filter((item) => item.documentDirection !== "supplier_return" && (
       item.status.includes("领料/机边") ||

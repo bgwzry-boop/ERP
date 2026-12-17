@@ -66,6 +66,7 @@ export function findCustomer(workspace, customerId) {
 
 function mapStatementCustomerStatus(statement) {
   if (isVoidedStatement(statement)) return "voided";
+  if (statement.status === "多收待处理") return "overpayment_pending";
   if (statement.status.includes("欠款") || statement.status.includes("差额")) return "debt_or_variance";
   if (statement.status.includes("收款")) return "payment_pending";
   if (statement.status.includes("已核销") || statement.status.includes("已结清")) return "settled";

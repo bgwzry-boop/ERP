@@ -101,6 +101,7 @@ export function createEarlyShipmentSplitService({ buildOperationLog, completePro
         operatorId,
         body: {
           qualifiedQty: plan.readyQty,
+          ...(plan.carryQty ? { quantityCorrectionReason: `已确认先发 ${plan.readyQty} 个，已做好未装包的 ${plan.carryQty} 个转入续做任务。` } : {}),
           orderLineId: plan.line.id,
           processType: plan.task.taskType,
           expectedRevision: Number(saved.productionTask?.revision),

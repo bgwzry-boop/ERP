@@ -47,7 +47,7 @@ try {
   assert.ok(login.permissions.actionPermissions.includes("order.quantity.adjust"));
   const recognized = await api("/order-drafts/recognize", { customerId: "C003", sourceText: "王五包装 30*38红5000个 明天自提", idempotencyKey: "r5-group-shell-recognize" });
   const first = recognized.lines[0];
-  const lines = [{ ...first, orderType: "custom_print", product: "合成完整电脑测试袋", productName: "合成完整电脑测试袋", artworkStatus: "已上传",
+  const lines = [{ ...first, orderType: "custom_print", product: "合成完整电脑测试袋", productName: "合成完整电脑测试袋", artworkStatus: "已有稿件",
     print: "是", printFlag: true, printSide: "单面", printColor: "黑色", printContent: "合成完整电脑同稿件", qty: 5000 }];
   lines.push({ ...lines[0], id: `${first.id ?? first.draftLineId}-02`, draftLineId: `${first.draftLineId}-02`, color: "白色", bagColor: "白色" });
   const draftId = recognized.draft.draftId;

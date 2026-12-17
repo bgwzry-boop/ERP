@@ -7,6 +7,7 @@ import { findRawMaterialRollByScan, getRawMaterialScanOutboundBlocker } from "..
 const inbound = {
   id: "I-1", revision: 3, supplierName: "供应商", factoryColor: "白色", widthCm: 70, gramWeightGsm: 78,
   unitPrice: 99, totalAmount: 1234, sourceAttachmentId: "PRIVATE-ATTACHMENT", sourceAttachmentIds: ["PRIVATE-ATTACHMENT"],
+  sourcePdfDocuments: [{ attachmentId: "PRIVATE-PDF" }],
   ocrTables: [{ text: "PRIVATE-OCR" }], futurePrivateField: "PRIVATE-FUTURE",
   rolls: [{ id: "R-1", weightKg: 5, inventoryStatus: "可用", labelStatus: "已贴标/可用库存", unitPrice: 99, auditSecret: "PRIVATE-ROLL" }],
   rawMaterialIssueRecords: [{ issueRecordId: "ISS-1", rollId: "R-1", productionTaskId: "TASK-1", issuedWeightKg: 5, unitPrice: 99, secret: "PRIVATE-ISSUE" }],

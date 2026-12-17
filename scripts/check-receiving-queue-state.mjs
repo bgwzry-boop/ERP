@@ -44,6 +44,7 @@ try {
         builder.onResolve({ filter: /^(react(?:\/.*)?|react-test-renderer)$/ }, (args) => ({ path: require.resolve(args.path), external: true }));
         builder.onResolve({ filter: /^@ant-design\/icons$/ }, () => ({ path: "queue-icons", namespace: "queue-mock" }));
         builder.onLoad({ filter: /.*/, namespace: "queue-mock" }, () => ({ contents: "export const PlusOutlined=()=>null, ReloadOutlined=()=>null, SearchOutlined=()=>null, FileTextOutlined=()=>null, WarningOutlined=()=>null;" }));
+        builder.onLoad({ filter: /BusinessWorkspaces\.jsx$/ }, () => ({ contents: "export const StatusToneLegendRow = () => null;" }));
         builder.onLoad({ filter: /FormalReceivingWorkspace\.jsx$/ }, () => ({ loader: "jsx", contents: `
           import {useEffect, useState} from 'react';
           export function FormalReceivingWorkspace({selectedId}) {

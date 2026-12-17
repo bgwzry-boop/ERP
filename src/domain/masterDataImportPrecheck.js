@@ -1,3 +1,4 @@
+import { parseCustomerSettlementCycle, settlementCycleHelp } from "../../shared/customerSettlementCycle.js";
 import {
   MASTER_DATA_IMPORT_TEMPLATE_VERSION,
   getMasterDataImportWorksheetSpecs,
@@ -251,6 +252,8 @@ function checkBusinessRules(spec, row, sheetIssues, allIssues) {
     addIssue("error", row, "", "检测到未替换的模板示例标记；请填写真实资料，不要导入示例数据。", sheetIssues, allIssues);
   }
   if (spec.key === "customers") {
+    const cycle = cleanText(row.values["结算周期"]);
+    if (cycle && !parseCustomerSettlementCycle(cycle)) addIssue("error", row, "结算周期", settlementCycleHelp, sheetIssues, allIssues);
     checkAllowedValue(row, "风险状态", ["正常", "关注", "暂停接单", "黑名单"], "warning", sheetIssues, allIssues);
     checkAllowedValue(row, "启用状态", ["启用", "停用"], "warning", sheetIssues, allIssues);
   }

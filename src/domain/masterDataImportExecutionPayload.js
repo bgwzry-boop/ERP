@@ -1,3 +1,4 @@
+import { parseCustomerSettlementCycle, settlementCycleHelp } from "../../shared/customerSettlementCycle.js";
 import {
   normalizeV1RuntimeEmployeeRoleKey,
   normalizeV1RuntimeEmployeeRoleKeys,
@@ -125,6 +126,8 @@ function mapRowToTargetRecords(sheet, row, configuredMachines) {
 function mapCustomerRow(row) {
   const name = cleanText(row.values["客户名称"]);
   if (!name) return { failedReason: "客户名称为空，不能生成客户主数据。" };
+  const cycle = parseCustomerSettlementCycle(cleanText(row.values["结算周期"]) || "未设置");
+  if (!cycle) return { failedReason: settlementCycleHelp };
   const customerId = cleanText(row.values["客户编号"]) || stableId("C-IMP", name);
   const contactName = cleanText(row.values["联系人姓名"]);
   const phone = cleanText(row.values["手机号"]);
@@ -135,7 +138,7 @@ function mapCustomerRow(row) {
     bizNo: customerId,
     name,
     shortName: name.slice(0, 12),
-    settlementCycle: cleanText(row.values["结算周期"]) || "未设置",
+    settlementCycle: cycle.label,
     riskStatus: cleanText(row.values["风险状态"]) || "正常",
     enabled: normalizeEnabled(row.values["启用状态"]),
   });

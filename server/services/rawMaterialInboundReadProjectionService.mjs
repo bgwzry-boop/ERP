@@ -46,9 +46,9 @@ export function buildRawMaterialInboundMetrics(inbounds = []) {
   return {
     totalCount: items.length,
     pendingReviewCount: items.filter((item) => item.status.includes("待复核")).length,
-    pendingLabelCount: items.filter((item) => item.status.includes("待打印") || item.status.includes("待贴标")).length,
-    partiallyLabeledCount: items.filter((item) => item.status === "部分贴标").length,
-    availableCount: items.filter((item) => item.status === "已贴标入库/可用").length,
+    pendingLabelCount: items.filter((item) => ["待打印", "待贴标"].includes(resolveRawMaterialReceiptStage(item))).length,
+    partiallyLabeledCount: items.filter((item) => resolveRawMaterialReceiptStage(item) === "待贴标" && item.rolls?.some(roll => roll.labelStatus?.includes("已贴标"))).length,
+    availableCount: items.filter((item) => ["已贴标/可用库存", "已贴标入库/可用"].includes(item.status)).length,
     issuedCount: items.filter((item) => item.status.includes("领料/机边")).length,
     consumptionConfirmedCount: items.filter((item) => item.status.includes("消耗确认")).length,
     leftoverPendingCount: items.filter((item) => item.status.includes("余料")).length,

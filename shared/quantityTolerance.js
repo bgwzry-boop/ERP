@@ -14,6 +14,43 @@ export function isProductionMadeOrderLine(orderLine) {
   return PRODUCTION_MADE_TYPES.has(normalizeOrderType(orderLine.orderType ?? orderLine.order_type));
 }
 
+// Packing, printing and billing must use the same decision, including the
+// tie-breaker used by the PostgreSQL paper transaction.
+export function latestQuantityResolution(workspace, fulfillmentId) {
+  return (workspace.fulfillmentQuantityVarianceResolutions ?? []).filter(row => row.fulfillmentId === fulfillmentId)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+      || String(b.id ?? b.quantityVarianceResolutionId).localeCompare(String(a.id ?? a.quantityVarianceResolutionId)))[0];
+}
+
+export function matchesQuantityResolution(resolution, expectedQty, actualQty) {
+  return Boolean(resolution?.businessDecisionId && Number(resolution.expectedQty) === expectedQty
+    && Number(resolution.actualQty) === actualQty
+    && (resolution.resolutionResult === "按实际数量出库" || (resolution.resolutionResult === "赠送数量" && actualQty >= expectedQty)));
+}
+
+// Compare this shipment with its own approved quantity, never the full order or other batches.
+export function requiresPackingQuantityReview(workspace, fulfillment, orderLine, actualQty = fulfillment?.actualQty) {
+  if (!fulfillment || !isProductionMadeOrderLine(orderLine)) return false;
+  return requiresPackageGroupReview(workspace, fulfillment, orderLine, actualQty);
+}
+
+export function requiresPackageGroupReview(workspace, fulfillment, orderLine, actualQty = fulfillment.actualQty) {
+  const id = fulfillment.fulfillmentId ?? fulfillment.id;
+  const expectedQty = Number(fulfillment.expectedQty ?? fulfillment.qty);
+  const actual = Number(actualQty);
+  if (fulfillment.status === "数量差异待处理" || (workspace.fulfillmentExceptions ?? []).some(row =>
+    row.fulfillmentId === id && row.exceptionType === "quantity_mismatch" && !["已解决", "已作废"].includes(row.status))) return true;
+  const latest = latestQuantityResolution(workspace, id);
+  if (!latest) {
+    if (actual === expectedQty && expectedQty > 0) return false;
+    return !autoQuantityDifference({ orderLine, expectedQty, actualQty: actual });
+  }
+  if (!matchesQuantityResolution(latest, expectedQty, actual)) return true;
+  // PostgreSQL checks the decision under the print transaction's resource locks.
+  return workspace.fulfillmentActionTransactionRepository?.kind !== "postgres" && !(workspace.businessDecisionRecords ?? []).some(row =>
+    row.id === latest.businessDecisionId && row.businessId === id && row.decisionScope === "fulfillment_quantity_variance" && row.status === "active");
+}
+
 /** The largest difference handled automatically for this planned quantity (5000 → 50). */
 export function autoQuantityToleranceFor(expectedQty) {
   const expected = Number(expectedQty);

@@ -20,6 +20,8 @@ If canonical was already advanced before deployment, ordinary releases remain bl
 
 Local port `4174` is permanently reserved for the complete desktop review app at `docs/prototypes/raw-material-roll-inventory-review`, whose application identity is `bagwin-complete-review-4174`. The root ERP workbench uses `5173` and must refuse to start on `4174`; the complete review app must refuse any other port. Start the accepted review through the root `npm run review:dev`, and verify it with `npm run review:check` before showing it. A URL or HTTP 200 alone is not identity evidence: delivery must verify the app-id marker, complete business navigation, desktop shell and API health. If the process behind a local origin changes, use a fresh cache-busting URL or reload; both development apps also poll their served HTML identity and reload themselves when that identity changes, so a still-running old document cannot silently masquerade as the new server.
 
+2026-12-16 负责人要求彻底解决反复打开错误前端的问题。默认开发和预览命令统一从完整 ERP 启动。展示本地页面或复用已有服务前，必须核实当前工作目录、页面资源、提交、修改标记及本次配套的测试接口。另一个目录即使提交相同也不得沿用。发布按目标核对唯一产物、应用标识、版本和发布锁。正式账号及原料首发范围继续独立校验，不借用测试站身份。
+
 The `4174` review entry must also isolate viewport families. If an already-mounted phone flow crosses into desktop width (or a desktop flow crosses into phone width), the document must reload through the canonical complete-review entry instead of allowing the root mobile application to expand into its legacy desktop shell. The phone raw-material flow remains available at phone width, but its historical desktop navigation is never an accepted `4174` desktop review surface and must not appear merely because an in-app pane or browser window was resized.
 
 Bare local navigation to the root `5173` workbench is never an accepted review entry and must redirect to the verified `4174` complete review app. The internal root workbench is reachable only through the explicit developer marker `?internalWorkbench=1`; never show that internal URL to the owner as an ERP preview. Browser delivery uses a fresh `4174` URL only after `npm run review:check` passes.
@@ -31,6 +33,10 @@ Before asking the user to restate a business rule, search `AGENTS.md`, `DECISION
 When implementing from a selected generated mock, treat that image as the source of truth for layout, component anatomy, density, spacing, color, typography, visible content, and hierarchy.
 
 Prototype-specific design decisions:
+
+- 2026-12-16 负责人确认完整 ERP 都要开发并验收，按业务分批启用，首批先上原料。首批正式开放办公室收货、逐卷打印及贴标入库、供应商退货和对账付款。首批不开放车间领料，等排产启用后再按真实订单和任务扫码领料。已有权限的原料退厂扫码暂存、核实交还后扫码确认退厂继续保留，不能误当作生产领料关闭。订单、生产、打包、交付、收款和工资等继续在隔离环境验收。分批启用范围不代表已通过现场验收或获准切换生产，版本更新仍只由既有「部署-更新」对话执行。
+
+- 2026-11-18 负责人确认：常规现货由库房按备货小票先备货，办公室或有权账号登记实际备货数量和经手人后，才可生成和确认该发货批次的正式送货单、自提单或出库单。备货登记只记实物核对，不扣在库或入账。已经在场、核对实物后立刻取货的现货继续走明确的现场快捷自提。已正式打印并扣库、货仍未交接时，获授权的数量更正按该批实际库存流水退回或补扣差额，作废旧纸单，再按更正后的实数核对及重打；实际出库前不形成应收，现场实物尚未出库时不得借更正提前确认交付。
 
 - 2026-11-13 负责人同意按发货批次校验正式送货单、自提单和出库单。需要生产的货以该批对应的完工报工、已完成打包、有效实包和确认实数为据；先发的批次可独立打单。标准通货缺货排产也遵守此规则，补库单完工入本厂库存。已有现货沿用库房备货、打印规则，已出库单据仍可按原单作废更正重打。电脑「今天」和「发货安排」使用服务器返回的打单条件。
 - 客户档案以正式客户资料和登记的结算周期为准，新客即使还没下单也能查到。订单描述区分补库、特殊尺寸、通货排产和现货；原材料手机「最近完成」以「退货 1 件 144.7kg」显示供应商退货，账务和原始重量保留方向。成品规格与销售价格分开维护，「上线状态」保留为管理诊断入口。

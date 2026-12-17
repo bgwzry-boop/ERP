@@ -1,4 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getDraftFieldReviews, getPendingDraftFieldReviews, confirmDraftFieldReview, getRowFieldValue, reopenChangedDraftFieldReviews } from "../../../../shared/orderDraftFieldReview.mjs";
+import { getDraftMissingFields, isCustomPrintDraft } from "../../../../src/domain/officeRules.js";
+import { createPrintArtworkAttachmentInput, getAttachmentPurposeRule, uploadOfficeAttachmentFile } from "../../../../src/services/officeAttachmentApiClient.js";
+import { confirmInApp } from "../../../../src/shared/ui/confirmDialog.js";
 import { getAuthWorkspaceIdentity } from "../../../../src/app/useSignedPreviewSessionRenewal.js";
 import { addOfficeCustomerDeliveryAddress, createOfficeCustomer, getOfficeCustomerDeliveryAddresses, getOfficeCustomerProfile, getOfficeDraft, searchOfficeCustomers } from "../../../../src/services/officeOrderApiClient.js";
 import { quoteOfficeOrderDraft } from "../../../../src/services/officeOrderPricingApiClient.js";
@@ -253,6 +257,10 @@ function OrderPricingEditor({
     selected?.sourceChannel,
   );
   const invalidate = () => {
+    // A shortage decision belongs to this revision of these lines only.
+    setShortageChoice("");
+    setShortageNote("");
+    setShortageAsked(false);
     setQuote(null);
     setAffected([]);
     setSplitPlan(null);
@@ -263,15 +271,64 @@ function OrderPricingEditor({
     invalidate();
     setSource(value);
   };
-  const update = (index, key, value) => {
-    if (frozenRequest.current || splitPlan) return;
+  const editLine = (index, transform) => {
+    if (editingLocked || locked || inFlight.current || frozenRequest.current) return;
     invalidate();
-    setRows((current) =>
-      current.map((line, i) =>
-        i === index ? { ...line, [key]: value } : line,
-      ),
-    );
+    setRows(current => current.map((line, i) => i === index ? transform(line) : line));
   };
+  const update = (index, key, value) => editLine(index, line => {
+    const next = { ...line, [key]: value };
+    if (key === "orderType" && ["custom_print", "external_print"].includes(value)) next.print = "是";
+    if (key === "printContent" && value.trim()) {
+      next.print = "是";
+      if (normalizeOrderType(line.orderType) === "stock") next.orderType = "custom_print";
+    }
+    if (key === "printContent" && value !== line.printContent && isCustomPrintDraft(next)) {
+      next.artworkStatus = "待上传";
+      next.artworkAttachment = undefined;
+    }
+    if (key === "artworkStatus" && value !== "已上传") next.artworkAttachment = undefined;
+    if (key === "customerNote" || key === "officeNote") {
+      next.customerNote ??= line.note ?? "";
+      next.note = [...new Set([next.customerNote, next.officeNote].map(v => String(v ?? "").trim()).filter(Boolean))].join("、");
+    }
+    return reopenChangedDraftFieldReviews(next);
+  });
+  async function uploadArtwork(index, file) {
+    const line = rows[index];
+    if (!file || !draftId || !line?.id || editingLocked || locked || inFlight.current || frozenRequest.current) return;
+    inFlight.current = true;
+    setBusy("上传稿件");
+    setNotice("正在上传印刷稿件…");
+    try {
+      const result = await uploadOfficeAttachmentFile({
+        ...createPrintArtworkAttachmentInput({ draftId, draftLine: line, operatorId: formal.operatorId, file }),
+        authState: formal.authState,
+      }, { serverRequired: true });
+      if (!mounted.current) return;
+      const attachment = result.attachment;
+      if (result.source !== "api" || !attachment?.attachmentId) {
+        setNotice(result.error?.message || "稿件未上传成功，请重新上传。");
+        return;
+      }
+      invalidate();
+      setRows(current => current.map(row => row.id !== line.id ? row : {
+        ...row,
+        artworkStatus: "已上传",
+        artworkAttachment: {
+          attachmentId: attachment.attachmentId, fileName: attachment.fileName || file.name,
+          mimeType: attachment.mimeType || file.type, fileSize: attachment.fileSize ?? file.size,
+          status: attachment.status || "uploaded", version: Number(row.artworkAttachment?.version ?? 0) + 1,
+        },
+      }));
+      setNotice("稿件已上传，请核对本行并保存或开单。");
+    } catch {
+      if (mounted.current) setNotice("稿件上传失败，请核对后重试。");
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy("");
+    }
+  }
   // 整单填一次的字段（交付、需要日期、客户）：改一次，每一行都跟着改。
   const updateAll = (key, value) => {
     if (frozenRequest.current || splitPlan) return;
@@ -291,13 +348,33 @@ function OrderPricingEditor({
     [registerOrderEntryEditor, hasUnsavedChanges, newOrderBlocked]);
   // 消息开头或结尾写的客户名字（识别回执带回）；系统里没有时提示新建。
   const [customerHint, setCustomerHint] = useState(initial?.customerHint ?? null);
-  const pickCustomer = (customer) => {
-    if (frozenRequest.current || splitPlan || !customer?.customerId) return;
+  const pickCustomer = async (customer) => {
+    if (editingLocked || inFlight.current || frozenRequest.current || splitPlan || !customer?.customerId) return false;
+    const clearsAddress = rows.some(line => line.customerId !== customer.customerId && (line.deliveryAddress || line.deliveryAddressId));
+    if (clearsAddress) {
+      inFlight.current = true;
+      setBusy("核对送货地址");
+      try {
+        const accepted = await confirmInApp({
+          title: "更换客户并清除旧地址",
+          message: `改选「${customer.name}」后将使用新客户的默认地址，也可在「更多」中另选送货地址。`,
+          confirmLabel: "更换并清除旧地址",
+        });
+        if (!accepted || !mounted.current) return false;
+      } finally {
+        inFlight.current = false;
+        if (mounted.current) setBusy("");
+      }
+    }
     setPickedCustomer({ customerId: customer.customerId, name: customer.name, selectionSource: "manual" });
     setCustomerHint(null);
     if (!rows.length) return;
     invalidate();
-    setRows((current) => current.map((line) => ({ ...line, customerId: customer.customerId, customer: customer.name, customerName: customer.name })));
+    if (clearsAddress) setNotice("原客户的送货地址已清除，请核对新客户的送货地址。");
+    setRows(current => current.map(line => ({
+      ...line, customerId: customer.customerId, customer: customer.name, customerName: customer.name,
+      ...(line.customerId !== customer.customerId ? { deliveryAddressId: "", deliveryAddress: "" } : {}),
+    })));
   };
   const override = (id, key, value) => {
     if (frozenRequest.current || splitPlan) return;
@@ -360,7 +437,7 @@ function OrderPricingEditor({
           new Error(
             result.error?.message || `${kind}未取得完整回执，请按原内容重试。`,
           ),
-          { status: result.error?.status, code: result.error?.code },
+          { status: result.error?.status, code: result.error?.code, details: result.error?.details },
         );
       accept(result);
       frozenRequest.current = null;
@@ -372,7 +449,13 @@ function OrderPricingEditor({
         request.uncertain = true;
         return;
       }
-      if (!request.uncertain && error.status >= 400 && error.status < 500) {
+      // A blocked receipt identifies the exact committed write, including
+      // an idempotent replay after the first response failed to arrive.
+      const receipt = error.details;
+      const blockedReceipt = kind === "确认" && error.status === 409 && error.code === "ORDER_DRAFT_BLOCKED"
+        && receipt?.draftId === request.input.draftId && receipt?.operationLogId
+        && receipt.clientRevision === request.input.clientRevision + 1;
+      if ((!request.uncertain || blockedReceipt) && error.status >= 400 && error.status < 500) {
         frozenRequest.current = null;
         unresolvedWrites.delete(recoveryKey);
         setPendingKind("");
@@ -385,8 +468,10 @@ function OrderPricingEditor({
           setSplitPlan(null);
           setShortageAsked(true);
         } else if (["确认", "拆单确认"].includes(kind)) {
-          setQuote(null);
-          setSplitPlan(null);
+          // A blocked confirmation can itself save the checked draft. Never
+          // adopt a concurrent editor's revision from a generic conflict.
+          if (blockedReceipt) setRevision(receipt.clientRevision);
+          invalidate();
         }
         setNotice(error.message);
       } else {
@@ -525,6 +610,7 @@ function OrderPricingEditor({
         )
           throw new Error("没有取得完整报价回执。");
         setQuote(result.quote);
+        if (Array.isArray(result.quote.stockChecks)) setShortageAsked(false);
         setRevision(result.quote.clientRevision);
         setSavedSource(draftSource);
         setSavedRows(rows);
@@ -564,14 +650,16 @@ function OrderPricingEditor({
         setConfirmedLineIds(result.confirmation.orderLines.map((line) => line.id).filter(Boolean));
         // 负责人 2026-11-08：开单即出库——全是现货、客户自提的，下面直接打自提单、点「客户已拿走」。
         const pickupTasks = (result.confirmation.fulfillmentTasks ?? [])
-          .filter((task) => ["自提", "pickup"].includes(String(task.method ?? "").trim()) && task.fulfillmentId);
+          .filter(task => ["自提", "pickup"].includes(String(task.method ?? "").trim()) && task.status === "待出库" && task.fulfillmentId);
         const walkInOrder = pickupTasks.length > 0 && rows.every((line) => isStockOrderType(line.orderType));
         setWalkIn(walkInOrder ? { fulfillmentIds: pickupTasks.map((task) => task.fulfillmentId), customerId: rows[0]?.customerId ?? "" } : null);
-        setNotice(walkInOrder
-          ? "正式订单已生成。客户在现场就点下面「打印自提单」，打出来后点「客户已拿走」。"
+        const partial = (result.confirmation.inventoryChecks ?? []).filter(check => check.stockQty > 0 && check.shortageQty > 0);
+        const partialSummary = partial.length ? `部分缺货明细：现货 ${partial.reduce((sum, check) => sum + check.stockQty, 0)} 个，缺 ${partial.reduce((sum, check) => sum + check.shortageQty, 0)} 个已${shortageChoice === "ship_available" ? "取消" : "转待排产"}。` : "";
+        setNotice(`正式订单已生成。${partialSummary}${walkInOrder
+          ? "客户已到厂可在下方办现场自提。常规现货到「发货安排」先确认备货。"
           : shortageChoice === "ship_available" && shortageVisible
-          ? "正式订单已生成：有货的照常下单，缺货的明细已按客户意见取消。"
-          : "正式订单已生成，办公室仍需安排出库或生产排单。");
+          ? "能发的数量已开单，缺的按客户意见取消。"
+          : "办公室仍需安排出库或生产排单。"}`);
         void Promise.resolve(formal.actions.refreshAll()).catch(() =>
           setNotice("正式订单已生成，请刷新订单池核对。"),
         );
@@ -662,10 +750,12 @@ function OrderPricingEditor({
       privatePrint(line) &&
       !/已交付|已完成|已作废|取消/u.test(line.status || ""),
   );
-  const missing = rows.some((line) => missingQuoteFields(line).length > 0);
+  const missing = rows.some((line) => missingQuoteFields(line, locked).length > 0);
+  const multipleCustomers = customerIdsOf(rows.filter(line => !line.excludedFromConfirmation)).length > 1;
   // Lines converted from a hold use the held stock; only the server can judge them, and it
   // answers ORDER_SHORTAGE_DECISION_REQUIRED if the hold no longer covers them.
-  const shortageVisible = shortageAsked || rows.some(isLocalShortage);
+  const quotedStockChecks = new Map((quote?.stockChecks ?? []).map(check => [check.draftLineId, check]));
+  const shortageVisible = shortageAsked || [...quotedStockChecks.values()].some(check => check.inventory.startsWith("缺货"));
   const shortageMissing = shortageVisible && !shortageChoice;
   // A choice left over from an earlier shortage must not travel once the block is hidden.
   const currentShortageDecision = () => shortageVisible
@@ -687,11 +777,12 @@ function OrderPricingEditor({
     autoConfirm.current = false;
     if (pendingKind || !quote || complete) return;
     if (mode === "preview") { void previewSplit(); return; }
+    if (multipleCustomers) return;
     if (!acknowledge) {
       setNotice(`价格已算好。有 ${quote.affectedOrders.length} 张原单受影响，请在右边逐条核对勾选后，再点「${rows.every((line) => isStockOrderType(line.orderType)) ? "开单" : "确认下单"}」。`);
       return;
     }
-    if ((shortageAsked || rows.some(isLocalShortage)) && !shortageChoice) {
+    if (shortageVisible && !shortageChoice) {
       setNotice("价格已算好。库存不够，请先按客户说的选缺货怎么办，再点「开单」或「确认下单」。");
       return;
     }
@@ -702,6 +793,7 @@ function OrderPricingEditor({
   const allStock = rows.length > 0 && rows.every((line) => isStockOrderType(line.orderType));
   const actionLabel = allStock ? "开单" : "确认下单";
   const placeOrder = () => {
+    if (multipleCustomers) return;
     // 上次算价没拿到完整回执：按原内容重试只算价，算好后再点一次下单，免得重试时直接下单。
     if (pendingKind === "报价") { autoConfirm.current = false; void pricing(); return; }
     if (pendingKind === "确认") { void confirm(); return; }
@@ -802,9 +894,9 @@ function OrderPricingEditor({
             hint={customerHint}
             fulfillment={commonValue(rows, "fulfillment", "送货")}
             latest={commonValue(rows, "latest", "")}
-            onFulfillment={(value) => {
+            onFulfillment={async (value) => {
               // 负责人 2026-11-08：补库单记在内部客户「本厂补库」名下，做好入库、不发货、不收费。
-              if (value === REPLENISHMENT_FULFILLMENT) pickCustomer({ customerId: REPLENISHMENT_CUSTOMER_ID, name: "本厂补库" });
+              if (value === REPLENISHMENT_FULFILLMENT && (await pickCustomer({ customerId: REPLENISHMENT_CUSTOMER_ID, name: "本厂补库" })) === false) return;
               updateAll("fulfillment", value);
             }}
             onLatest={(value) => updateAll("latest", value)}
@@ -834,7 +926,7 @@ function OrderPricingEditor({
               </div>
             {rows.map((line, index) => {
               const open = expandedRows.includes(line.id);
-              const tags = lineStatusTags(line, rows, overrides[line.id]);
+              const tags = lineStatusTags(line, rows, overrides[line.id], quotedStockChecks.get(line.id));
               return (
               <fieldset key={line.id} disabled={editingLocked || locked} className={open ? "pricing-line-row open" : "pricing-line-row"}>
                 <legend className="pricing-sr">第 {index + 1} 行</legend>
@@ -864,10 +956,7 @@ function OrderPricingEditor({
                       disabled={!privatePrint(line) && line.orderType !== "stock"}
                       placeholder={privatePrint(line) ? "【】里的字" : "不印"}
                       value={line.printContent || ""}
-                      onChange={(e) => {
-                        update(index, "printContent", e.target.value);
-                        if (e.target.value.trim() && line.print !== "是") update(index, "print", "是");
-                      }}
+                      onChange={(e) => update(index, "printContent", e.target.value)}
                     />
                   </label>
                   <label className="pricing-cell">
@@ -987,6 +1076,20 @@ function OrderPricingEditor({
                     {open ? "收起 ▴" : "更多 ▾"}
                   </button>
                 </div>
+                {!locked && getDraftFieldReviews(line).map(review => {
+                  const value = String(getRowFieldValue(line, review.field) ?? "").trim();
+                  const edited = value !== review.suggestedValue;
+                  return <div className="pricing-field-review" key={review.reviewId}>
+                    <span>{review.fieldLabel}原文「{review.originalValue}」，当前「{value || "待填"}」</span>
+                    {review.status === "confirmed" ? <span>已确认</span> : (
+                      <button type="button" disabled={!canEditDraft || !value || value === "待确认"}
+                        aria-label={`第${index + 1}行确认${review.fieldLabel}`}
+                        onClick={() => editLine(index, row => confirmDraftFieldReview(row, review.reviewId, { method: edited ? "edited" : "accepted" }))}>
+                        确认{review.fieldLabel}
+                      </button>
+                    )}
+                  </div>;
+                })}
                 {open ? (
                 <div className="pricing-line-more">
                   <div className="pricing-line-fields">
@@ -1023,6 +1126,7 @@ function OrderPricingEditor({
                   </div>
                   {line.fulfillment === "送货" ? (
                     <DeliveryAddressField
+                      key={line.customerId}
                       authState={formal.authState}
                       disabled={editingLocked || locked}
                       index={index}
@@ -1030,6 +1134,20 @@ function OrderPricingEditor({
                       onChange={(key, value) => update(index, key, value)}
                     />
                   ) : null}
+                  <div className="pricing-line-fields">
+                    <label>客户要求
+                      <input aria-label={`第${index + 1}行客户要求`} value={line.customerNote ?? line.note ?? ""}
+                        onChange={e => update(index, "customerNote", e.target.value)} />
+                    </label>
+                    <label>办公室备注
+                      <input aria-label={`第${index + 1}行办公室备注`} value={line.officeNote ?? ""}
+                        onChange={e => update(index, "officeNote", e.target.value)} />
+                    </label>
+                    <label>提手颜色
+                      <input aria-label={`第${index + 1}行提手颜色`} value={line.handleColor ?? ""}
+                        onChange={e => update(index, "handleColor", e.target.value)} />
+                    </label>
+                  </div>
                   <label className="pricing-check-inline">
                     是否印刷
                     <select
@@ -1043,6 +1161,26 @@ function OrderPricingEditor({
                   </label>
                   {privatePrint(line) ? (
                     <div className="pricing-print-fields">
+                      {isCustomPrintDraft(line) ? <>
+                        <label>印刷稿件
+                          <select aria-label={`第${index + 1}行稿件状态`} value={["已有稿件", "已上传"].includes(line.artworkStatus) ? line.artworkStatus : "待上传"}
+                            onChange={e => update(index, "artworkStatus", e.target.value)}>
+                            <option>待上传</option>
+                            <option value="已有稿件">已核对已有稿件</option>
+                            {line.artworkStatus === "已上传" ? <option value="已上传">{line.artworkAttachment?.fileName || "已上传"}</option> : null}
+                          </select>
+                        </label>
+                        <label>上传印刷稿件
+                          <input type="file" aria-label={`第${index + 1}行上传印刷稿件`}
+                            disabled={!actionPermissions.includes("attachment.create") || !draftId}
+                            accept={getAttachmentPurposeRule("print_artwork").allowedExtensions.map(ext => "." + ext).join(",")}
+                            onChange={event => {
+                              const file = event.target.files?.[0];
+                              event.target.value = "";
+                              void uploadArtwork(index, file);
+                            }} />
+                        </label>
+                      </> : null}
                       {/* 负责人 2026-11-08：印刷工艺目前只有丝印，以后有别的工艺再加选项。 */}
                       <label>
                         印刷工艺
@@ -1301,13 +1439,14 @@ function OrderPricingEditor({
                 !!busy ||
                 complete ||
                 missing ||
+                multipleCustomers ||
                 !rows.length ||
                 (!locked && !draftId) ||
                 (!locked && !!quote && !acknowledge) ||
                 (shortageMissing && (locked || !!quote)) ||
                 (!!pendingKind && !["报价", "确认"].includes(pendingKind))
               }
-              title={shortageMissing ? "库存不够，请先按客户意见选缺货怎么办" : !locked && quote && !acknowledge ? "请先在右边核对勾选受影响的原单" : "按价格表算价，算好直接下单"}
+              title={multipleCustomers ? "不同客户请按客户拆单，或先统一客户" : shortageMissing ? "库存不够，请先按客户意见选缺货怎么办" : !locked && quote && !acknowledge ? "请先在右边核对勾选受影响的原单" : "按价格表算价，算好直接下单"}
               onClick={placeOrder}
             >
               {busy === "报价"
@@ -1464,13 +1603,9 @@ function splitLineBlockedReason(line) {
   return "";
 }
 
-function isLocalShortage(line) {
-  return !line?.sourceHoldId && String(line?.inventory ?? "").startsWith("缺货");
-}
-
 const SHORTAGE_CHOICES = [
   ["cancel_whole", "整单取消", "这单不做了，不生成正式订单。"],
-  ["ship_available", "有什么发什么，缺的取消", "有货的照常下单，缺货的明细取消。"],
+  ["ship_available", "有什么发什么，缺的取消", "能发的数量照常下单，只取消缺少的数量。"],
   ["split_produce", "同意分批，缺的安排生产", "有货的先发，缺的转生产，做好再发。"],
 ];
 
@@ -1485,12 +1620,12 @@ function commonValue(rows, key, fallback) {
 }
 
 // 明细行右边的状态：缺什么、库存、印刷信息、改价、跟整单不同的交付。客户在表头，不在这里提示。
-function lineStatusTags(line, rows, lineOverride) {
+function lineStatusTags(line, rows, lineOverride, stockCheck) {
   const tags = [];
   const lacks = missingQuoteFields(line).filter((item) => item !== "客户");
   if (lacks.length) tags.push({ tone: "warn", text: `${lacks.join("、")}待填` });
-  if (isLocalShortage(line)) tags.push({ tone: "warn", text: "库存不够" });
-  else if (isStockOrderType(line.orderType) && !["", "待确认"].includes(String(line.inventory ?? "").trim()) && !lacks.length) tags.push({ tone: "ok", text: String(line.inventory).trim() });
+  if (stockCheck?.inventory.startsWith("缺货")) tags.push({ tone: "warn", text: `现货 ${stockCheck.stockQty} 个 · 缺 ${stockCheck.shortageQty} 个` });
+  else if (stockCheck && !lacks.length) tags.push({ tone: stockCheck.inventory === "可用" ? "ok" : "warn", text: stockCheck.inventory });
   if (privatePrint(line) && ["", "待确认"].includes(String(line.printColor ?? "").trim())) tags.push({ tone: "info", text: "印刷颜色待填" });
   if (printSideMissing(line)) tags.push({ tone: "warn", text: "印刷面待选" });
   if (lineOverride?.enabled) tags.push({ tone: "info", text: "本单改价" });
@@ -1541,7 +1676,7 @@ function WalkInPickupPanel({ walkIn, formal }) {
   };
   async function print() {
     setState((current) => ({ ...current, busy: "print", message: "正在打开打印窗口，请选针式打印机…" }));
-    const result = await printWalkInPickupNote({ fulfillmentIds: walkIn.fulfillmentIds, pickerName, ...auth });
+    const result = await printWalkInPickupNote({ fulfillmentIds: walkIn.fulfillmentIds, pickerName, executorEmployeeId: executorId, ...auth });
     if (!live.current) return;
     if (result.printed) {
       await readPaper();
@@ -1554,7 +1689,7 @@ function WalkInPickupPanel({ walkIn, formal }) {
     const result = await readWalkInPickupConfirmation({ fulfillmentIds: walkIn.fulfillmentIds, ...auth });
     if (!live.current) return;
     const done = result.rows.length > 0 && result.rows.every((row) => row.done);
-    setState({ busy: "", confirmation: result.rows, attempt: null, done, message: result.message ?? "" });
+    setState({ busy: "", confirmation: result.rows, attempt: null, done, readAgain: !result.rows.length, message: result.message ?? (done ? "客户已完成提货。" : "") });
   }
   async function finish() {
     setState((current) => ({ ...current, busy: "finish", message: "正在出库…" }));
@@ -1564,10 +1699,11 @@ function WalkInPickupPanel({ walkIn, formal }) {
     if (!live.current) return;
     setState((current) => ({
       ...current, busy: "", done: result.done, message: result.message, attempt: result.attempt ?? null,
-      confirmation: result.refreshRequired ? [] : current.confirmation, readAgain: result.refreshRequired === true,
+      confirmation: result.refreshRequired ? [] : result.attempt?.rows.map((row) => row.snapshot) ?? current.confirmation, readAgain: result.refreshRequired === true,
     }));
     if (result.done) void Promise.resolve(formal.actions.refreshAll()).catch(() => {});
   }
+  const executorValid = executors.some((employee) => employee.employeeId === executorId);
   const paperReady = state.confirmation.length > 0;
   return (
     <section className="pricing-walk-in" aria-label="客户现场拿货">
@@ -1583,20 +1719,20 @@ function WalkInPickupPanel({ walkIn, formal }) {
       </div>
       {paperReady && !state.done ? (
         <div aria-label="自提单出库数量">
-          <p>请按自提单顺序核对实际拿走的数量。</p>
+          <p>请逐项核对当前自提单和实物，客户拿走后再确认。</p>
           <ul>{state.confirmation.map(({ fulfillment, quantity, done }, index) => (
-            <li key={fulfillment.id}>第 {index + 1} 项 · {done ? "已提货" : `${quantity} 个`}</li>
+            <li key={fulfillment.id}>第 {index + 1} 项 · {fulfillment.goods || fulfillment.orderNo} · <strong>{done ? "已提货" : `${quantity} 个`}</strong></li>
           ))}</ul>
         </div>
       ) : null}
       {state.message ? <p role="status">{state.message}</p> : null}
       <div className="pricing-walk-in-actions">
-        <button type="button" className={paperReady ? "secondary-button" : "primary-button"} disabled={paperReady || state.done || !!state.busy} onClick={() => void print()}>
-          {state.busy === "print" ? "正在打印…" : paperReady ? "自提单已打印" : "打印自提单"}
+        <button type="button" className={paperReady ? "secondary-button" : "primary-button"} disabled={!executorValid || paperReady || state.done || !!state.busy} onClick={() => void print()}>
+          {state.busy === "print" ? "正在打印…" : paperReady ? "自提单已打印" : "客户已到厂，打印自提单"}
         </button>
         {state.readAgain ? <button type="button" className="secondary-button" disabled={!!state.busy} onClick={() => void readPaper()}>重新读取自提单</button> : null}
-        <button type="button" className={paperReady ? "primary-button" : "secondary-button"} disabled={!paperReady || !executorId || state.done || !!state.busy}
-          title={!paperReady ? "先打印自提单并确认打出来" : !executorId ? "先选经手人" : undefined} onClick={() => void finish()}>
+        <button type="button" className={paperReady ? "primary-button" : "secondary-button"} disabled={!paperReady || !executorValid || state.done || !!state.busy}
+          title={!paperReady ? "先打印自提单并确认打出来" : !executorValid ? "先选经手人" : undefined} onClick={() => void finish()}>
           {state.busy === "finish" ? "正在出库…" : state.done ? "已出库，客户已拿走" : "客户已拿走"}
         </button>
       </div>
@@ -1750,7 +1886,7 @@ function OrderCustomerHeader({ authState, operatorId, disabled, rows, picked, on
             <span>结算：{profile.settlementCycle || "未设置"}</span>
           </p>
         ) : multiple ? (
-          <p className="pricing-customer-info warn">各行客户不同：{rows.map((line) => line.customer || line.customerName).filter(Boolean).filter((name, index, all) => all.indexOf(name) === index).join("、")}。要分开下单请用「按客户/交付拆单」。</p>
+          <p className="pricing-customer-info warn">各行客户不同：{rows.map((line) => line.customer || line.customerName).filter(Boolean).filter((name, index, all) => all.indexOf(name) === index).join("、")}。请用「按客户/交付拆单」，或先统一客户。</p>
         ) : null}
       </div>
       <label>
@@ -1778,11 +1914,21 @@ function printSideMissing(line) {
   return privatePrint(line) && !["单面", "双面", "双面不同"].includes(String(line.printSide ?? "").trim());
 }
 
-function missingQuoteFields(line) {
+function missingQuoteFields(line, locked = false) {
   const lacks = [];
-  if (!line.customerId) lacks.push("客户");
-  if (!line.size) lacks.push("规格");
-  if (!(line.color || line.bagColor)) lacks.push("袋身颜色");
+  const absent = value => ["", "待确认"].includes(String(value ?? "").trim());
+  if (absent(line.customerId)) lacks.push("客户");
+  if (absent(line.size)) lacks.push("规格");
+  if (absent(line.color || line.bagColor)) lacks.push("袋身颜色");
+  if (!locked && getPendingDraftFieldReviews(line).length) lacks.push("人工复核");
+  if (!locked && isCustomPrintDraft(line)) {
+    if (line.artworkStatus === "已上传" && !line.artworkAttachment?.attachmentId) lacks.push("稿件（点「更多」）");
+    for (const field of getDraftMissingFields(line)) {
+      if (["印刷内容/品名", "印刷颜色", "印刷面", "印刷图/稿件"].includes(field)) {
+        lacks.push(field === "印刷图/稿件" ? "稿件（点「更多」）" : field);
+      }
+    }
+  }
   if (byIncomingRolls(line)) {
     const rolls = Number(line.incomingRollCount);
     if (!Number.isSafeInteger(rolls) || rolls < 1 || rolls > 9999) lacks.push("来料卷数");
@@ -1796,6 +1942,11 @@ function DeliveryAddressField({ authState, disabled, index, line, onChange }) {
   const [oneOff, setOneOff] = useState(Boolean(line.deliveryAddress));
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   // 客户资料随用随补：另填的地址可以顺手存进客户档案，下次直接选（负责人 2026-11-04）。
   const saveToCustomer = async () => {
     const address = String(line.deliveryAddress || "").trim();
@@ -1803,6 +1954,7 @@ function DeliveryAddressField({ authState, disabled, index, line, onChange }) {
     setSaving(true);
     setSaveNotice("");
     const result = await addOfficeCustomerDeliveryAddress({ customerId: line.customerId, address, source: "order_entry", authState }, { serverRequired: true });
+    if (!active.current) return;
     setSaving(false);
     if (result.blocked || !result.address?.addressId) { setSaveNotice(result.error?.message || "送货地址保存失败。"); return; }
     setBook((current) => current.addresses.some((item) => item.addressId === result.address.addressId)

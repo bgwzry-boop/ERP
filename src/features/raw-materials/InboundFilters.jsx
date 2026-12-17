@@ -6,16 +6,15 @@ const FIRST_RELEASE_VIEW_LABELS = Object.freeze({
   入库单: "入库核对",
   退货单: "退货记录",
   待贴标: "待贴标",
-  机边领料: "扫码出库",
   供应商对账: "月结对账",
 });
 
-export function InboundFilters({ activeTab, firstReleaseMode = false, inbounds, keyword, onKeywordChange, onTabChange, recordCount, visibleCount }) {
+export function InboundFilters({ activeTab, firstReleaseMode = false, inbounds, keyword, onKeywordChange, onTabChange, recordCount, visibleCount, statementReviewMeta }) {
   const viewItems = buildRawMaterialInboundViewItems(inbounds);
   return (
     <>
       <div className="raw-material-view-tabs" role="tablist" aria-label="原材料视图">
-        {viewItems.map((item) => (
+        {viewItems.filter(item => !firstReleaseMode || item.key !== "机边领料").map((item) => (
           <button
             type="button"
             role="tab"
@@ -25,7 +24,9 @@ export function InboundFilters({ activeTab, firstReleaseMode = false, inbounds, 
             onClick={() => onTabChange(item.key)}
           >
             <span>{firstReleaseMode ? FIRST_RELEASE_VIEW_LABELS[item.key] : item.label}</span>
-            <strong>{item.count}</strong>
+            <strong>{item.key === "供应商对账"
+              ? (statementReviewMeta?.source === "api" ? statementReviewMeta.total : "—")
+              : item.count}</strong>
           </button>
         ))}
       </div>
@@ -42,7 +43,7 @@ export function InboundFilters({ activeTab, firstReleaseMode = false, inbounds, 
         <label className="search small">
           <SearchOutlined />
           <input
-            placeholder="搜索供应商 / 供应商单号 / ERP 入库单 / 原料 / 颜色 / 批号"
+            placeholder="供应商、单号、原料或颜色"
             value={keyword}
             onChange={(event) => onKeywordChange(event.target.value)}
           />

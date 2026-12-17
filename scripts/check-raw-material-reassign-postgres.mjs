@@ -19,17 +19,17 @@ try {
     INSERT INTO order_lines (id, biz_no, order_id, customer_id, product_name, order_type, size, bag_color, handle_type, style, original_qty, fulfillment_method, line_status, created_by)
     VALUES ('OL-RE-A', 'OL-RE-A', 'ORD-0629-001', 'C001', '空白袋', '现货通货', '30*37*10', '红色', '普通提', '空白袋', 1000, '自提', '制袋中', 'U-OFFICE-A'),
            ('OL-RE-B', 'OL-RE-B', 'ORD-0629-001', 'C001', '空白袋', '现货通货', '30*37*10', '红色', '普通提', '空白袋', 2000, '自提', '制袋中', 'U-OFFICE-A');
-    INSERT INTO production_tasks (id, biz_no, order_line_id, task_type, machine_id, planned_qty, task_status, created_by)
-    VALUES ('PT-RE-A', 'PT-RE-A', 'OL-RE-A', '制袋', 'BAG-01', 1000, '制袋中', 'U-OFFICE-A'),
-           ('PT-RE-B', 'PT-RE-B', 'OL-RE-B', '制袋', 'BAG-01', 2000, '制袋中', 'U-OFFICE-A');`);
+    INSERT INTO production_tasks (id, biz_no, order_line_id, task_type, machine_id, planned_qty, task_status, published_schedule_id, created_by)
+    VALUES ('PT-RE-A', 'PT-RE-A', 'OL-RE-A', '制袋', 'BAG-01', 1000, '制袋中', 'SCH-RE-A', 'U-OFFICE-A'),
+           ('PT-RE-B', 'PT-RE-B', 'OL-RE-B', '制袋', 'BAG-01', 2000, '制袋中', 'SCH-RE-B', 'U-OFFICE-A');`);
   const inbound = { id: "RMI-RE", revision: 1, supplierName: "测试无纺布", status: "已贴标/可用库存", materialType: "无纺布", productName: "红色无纺布", factoryColor: "红色", rollCount: 1, totalWeightKg: 100, unit: "kg",
-    rolls: [{ id: "RMI-RE-01", weightKg: 100, inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }] };
+    rolls: [{ id: "RMI-RE-01", widthCm: 90, weightKg: 100, inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }] };
   await pool.query("INSERT INTO raw_material_inbounds(id,delivery_note_no,supplier_name,status,payload_json,revision) VALUES ($1,$1,$2,$3,$4::jsonb,1)", [inbound.id, inbound.supplierName, inbound.status, JSON.stringify(inbound)]);
   const line = (id, status = "制袋中") => ({ id, orderLineId: id, size: "30*37*10", bagColor: "红色", qty: 1000, lineStatus: status, status, revision: 1 });
-  const task = (id, lineId) => ({ productionTaskId: id, id, orderLineId: lineId, machineId: "BAG-01", taskType: "制袋", taskStatus: "制袋中", status: "制袋中", plannedQty: 1000, revision: 1 });
+  const task = (id, lineId) => ({ productionTaskId: id, id, orderLineId: lineId, machineId: "BAG-01", publishedScheduleId: id === "PT-RE-A" ? "SCH-RE-A" : "SCH-RE-B", taskType: "制袋", taskStatus: "制袋中", status: "制袋中", plannedQty: 1000, revision: 1 });
   const workspace = { rawMaterialInbounds: [structuredClone(inbound)], operationLogs: [], orderLines: [line("OL-RE-A"), line("OL-RE-B")], productionTasks: [task("PT-RE-A", "OL-RE-A"), task("PT-RE-B", "OL-RE-B")] };
   const repo = createPostgresRawMaterialInboundRepository({ postgresClient: client });
-  const run = (action, body, key) => createRawMaterialInboundOrchestrator(repo, { now: () => new Date(now) })
+  const run = (action, body, key, repository = repo) => createRawMaterialInboundOrchestrator(repository, { now: () => new Date(now) })
     .recordInboundAction({ workspace, inboundId: "RMI-RE", actionSlug: action, operatorId: "U-OFFICE-A", body: { idempotencyKey: key, ...body } });
   const stored = async () => (await pool.query("SELECT payload_json, revision FROM raw_material_inbounds WHERE id = 'RMI-RE'")).rows[0];
   const hasConsumption = async (lineId) => !(await pool.query(`SELECT ${orderRawMaterialConsumptionAbsentSql("$1")} AS absent`, [lineId])).rows[0].absent;
@@ -47,6 +47,42 @@ try {
   assert.equal(conflict.code, "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT", JSON.stringify(conflict));
   assert.deepEqual(await stored(), beforeConflict, "被拒绝时卷料一点不变");
   await pool.query("UPDATE order_lines SET line_status = '制袋中' WHERE id = 'OL-RE-B'");
+
+  // 请求所见的 B 单仍在生产，真实数据库已经撤排、完工或移走机台。
+  const transfer = { expectedRevision: 3, rollId: "RMI-RE-01", productionTaskId: "PT-RE-B", reason: "B 单接着做" };
+  const updateTask = (schedule, status, machine) => pool.query(
+    "UPDATE production_tasks SET published_schedule_id=$1, task_status=$2, machine_id=$3 WHERE id='PT-RE-B'",
+    [schedule, status, machine],
+  );
+  for (const [name, schedule, status, machine] of [
+    ["unpublished", null, "制袋中", "BAG-01"],
+    ["completed", "SCH-RE-B", "已完成", "BAG-01"],
+    ["unassigned", "SCH-RE-B", "制袋中", null],
+  ]) {
+    await updateTask(schedule, status, machine);
+    const denied = await run("reassign_issue", transfer, "re-denied-" + name);
+    assert.equal(denied.code, "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT", JSON.stringify(denied));
+    assert.deepEqual(await stored(), beforeConflict);
+  }
+  await updateTask("SCH-RE-B", "制袋中", "BAG-01");
+
+  // 在服务端读取任务后、写入事务前撤销发布，且不靠修订号变化兜底。
+  let publicationWithdrawn = false;
+  const stale = createPostgresRawMaterialInboundRepository({ postgresClient: {
+    ...client,
+    async idempotentTransactionJson(request) {
+      await updateTask(null, "制袋中", "BAG-01");
+      publicationWithdrawn = true;
+      return client.idempotentTransactionJson(request);
+    },
+  } });
+  const staleResult = await run("reassign_issue", transfer, "re-denied-race", stale);
+  assert.equal(publicationWithdrawn, true);
+  assert.equal(staleResult.statusCode, 409, JSON.stringify(staleResult));
+  assert.deepEqual(await stored(), beforeConflict);
+  assert.equal((await pool.query("SELECT count(*)::int FROM operation_logs WHERE target_id='RMI-RE' AND action='reassign_issue'")).rows[0].count, 0);
+  assert.equal((await pool.query("SELECT count(*)::int FROM operation_idempotency_keys WHERE idempotency_key LIKE 're-denied-%'")).rows[0].count, 0);
+  await updateTask("SCH-RE-B", "制袋中", "BAG-01");
 
   // 转挂到 B 单，再把剩下 80kg 用完：消耗挂在 B 单
   const moved = await run("reassign_issue", { expectedRevision: 3, rollId: "RMI-RE-01", productionTaskId: "PT-RE-B", reason: "A 单客户减量，剩下的布做 B 单" }, "re-move-b1");

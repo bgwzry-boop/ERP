@@ -41,6 +41,12 @@ import {
   positionRatePublished,
 } from "./payrollReadinessCopy.js";
 
+const adjustmentLabels = { performanceAward: "绩效", leaveDeduction: "请假扣款", otherDeduction: "其他扣款" };
+
+function adjustmentSnapshot(line) {
+  return Object.fromEntries(Object.keys(adjustmentLabels).map(key => [key, Number(line[key] ?? 0)]));
+}
+
 const runStatusLabels = Object.freeze({ draft: "工资草稿", reviewed: "会计已复核", locked: "已锁定", paid: "已发薪" });
 
 const workbookPositionRates = Object.freeze(PAYROLL_POSITION_CATALOG.map((position) => Object.freeze({
@@ -87,6 +93,7 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     setPayrollHistory(null);
     setAdjustmentEvidence([]);
     setEvidenceBusy(false);
+    setAdjustmentConflict(null);
     setAdjustmentForm({ performanceAward: "", leaveDeduction: "", otherDeduction: "", reason: "" });
     setError("");
     setNotice("");
@@ -112,6 +119,7 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
   const [paymentReference, setPaymentReference] = useState("");
   const [runDetail, setRunDetail] = useState(null);
   const [payrollHistory, setPayrollHistory] = useState(null);
+  const [adjustmentConflict, setAdjustmentConflict] = useState(null);
   const [adjustmentForm, setAdjustmentForm] = useState({ performanceAward: "", leaveDeduction: "", otherDeduction: "", reason: "" });
   const [adjustmentEvidence, setAdjustmentEvidence] = useState([]);
   const [evidenceBusy, setEvidenceBusy] = useState(false);
@@ -126,13 +134,13 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
   const canConfirmPayment = permissions.has("payroll.payment.confirm");
   const canPreviewPayroll = permissions.has("payroll.preview");
   const reviewDays = (employeeAttendance?.days ?? []).filter((day) =>
-    day.status === "pending_review" || day.minuteCalculation?.legacyReviewedMinutesPreserved ||
+    ["pending_review", "reviewed", "rejected"].includes(day.status) || day.minuteCalculation?.legacyReviewedMinutesPreserved ||
     day.minuteCalculation?.breakRule === "actual_rest_review",
   );
   const selectedReviewDay = reviewDays.find((day) => day.workDate === reviewForm.workDate);
   const selectedActualRestReview = selectedReviewDay?.minuteCalculation?.breakRule === "actual_rest_review";
 
-  async function refresh({ preserveSelection = true } = {}) {
+  async function refresh({ preserveSelection = true, conflictMessage = "" } = {}) {
     const requestVersion = ++refreshSequence.current;
     const life = lifetime.current;
     setLoading(true);
@@ -153,6 +161,10 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
       ? currentSelection
       : next.employees?.[0]?.employeeId || "";
     setSelectedEmployeeId(nextSelection);
+    if (conflictMessage) {
+      setError(conflictMessage);
+      setDetailRevision((revision) => revision + 1);
+    }
   }
 
   useEffect(() => {
@@ -204,6 +216,11 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     || rows[0]
     || null;
   const latestRun = workbench?.payrollRuns?.[0] || null;
+  const attendanceChanged = workbench?.summary?.latestAttendanceChanged === true;
+  const paidRuns = (workbench?.payrollRuns ?? []).filter((run) => run.status === "paid");
+  const paidRun = paidRuns[0] ?? null;
+  const correctionDraft = paidRun && latestRun?.status !== "paid";
+  const exportRun = paidRun ?? latestRun;
   const latestPayrollLine = runDetail?.payrollRun?.id === latestRun?.id ? runDetail?.payrollLines?.find((line) => line.employeeId === selectedEmployeeId) || null : null;
 
   useEffect(() => {
@@ -217,6 +234,7 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     setPayrollHistory(null);
     setAdjustmentEvidence([]);
     setEvidenceBusy(false);
+    setAdjustmentConflict(null);
     setAdjustmentForm({ performanceAward: "", leaveDeduction: "", otherDeduction: "", reason: "" });
     setPaymentReference("");
     Promise.all([
@@ -262,6 +280,25 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     setActionLoading("");
     if (!isCurrent()) return false;
     if (result.blocked) {
+      if (key === "payroll-adjustment" && result.error?.code === "PAYROLL_LINE_ADJUSTMENT_CONFLICT") {
+        setActionLoading("adjustment-reload");
+        const next = await getOfficePayrollRun({ authState, operatorId, payrollRunId: latestRun.id });
+        setActionLoading("");
+        if (!isCurrent()) return false;
+        const line = next.data?.payrollLines?.find(item => item.employeeId === selectedEmployeeId);
+        if (!next.blocked && next.data?.payrollRun?.id === latestRun.id && next.data.payrollRun.status === "draft" && line) {
+          setAdjustmentConflict({ detail: next.data, values: adjustmentSnapshot(line) });
+          setError("这份工资已被修改。请对照最新金额，核对后再保存。");
+        } else {
+          setError("工资明细已变化，无法重新读取草稿，请刷新核对。");
+        }
+        return false;
+      }
+      if (["PAYROLL_RUN_SUPERSEDED", "PAYROLL_RUN_TRANSITION_CONFLICT", "PAYROLL_MONTH_ALREADY_PAID",
+        "PAYROLL_ATTENDANCE_CHANGED", "ATTENDANCE_PUNCHES_CHANGED"].includes(result.error?.code)) {
+        await refresh({ conflictMessage: result.error.message || "数据已变化，请重新核对。" });
+        return false;
+      }
       const blockers = result.error?.details?.blockers;
       setError(Array.isArray(blockers) && blockers.length
         ? `${result.error.message} ${blockers.slice(0, 3).map((item) => `${item.employeeId}：${item.message}`).join("；")}${blockers.length > 3 ? "……" : ""}`
@@ -278,13 +315,10 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
   async function handleSync() {
     if (loading || actionLoading) return;
     const isCurrent = captureTarget();
-    const rangeStart = `${month}-01T00:00:00+08:00`;
-    const nextMonth = monthAfter(month);
-    const rangeEnd = `${nextMonth}-01T00:00:00+08:00`;
     setActionLoading("sync-precheck");
     setError("");
     setNotice("");
-    const precheck = await precheckOfficeAttendanceSync({ authState, operatorId, rangeStart, rangeEnd });
+    const precheck = await precheckOfficeAttendanceSync({ authState, operatorId, month });
     if (!isCurrent()) { setActionLoading(""); return; }
     if (precheck.blocked) {
       setActionLoading("");
@@ -302,7 +336,13 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     }
     if (!precheck.data?.importRecommended) {
       setActionLoading("");
-      setNotice("考勤只读预检通过，本时间范围没有新增打卡，无需重复导入。");
+      setNotice("考勤预检通过，此时段已核实，没有新增打卡。");
+      return;
+    }
+    const { rangeStart, rangeEnd } = precheck.data;
+    if (!rangeStart || !rangeEnd) {
+      setActionLoading("");
+      setError("未收到服务器确认的考勤时间范围，请重新同步。");
       return;
     }
     setActionLoading("sync");
@@ -313,10 +353,14 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
       setError(syncResult.error?.message || "考勤同步失败。");
       return;
     }
-    const importedCount = Number(syncResult.data?.batch?.importedCount ?? syncResult.data?.importedCount ?? 0);
-    setNotice(`考勤预检通过并完成导入：实际新增 ${importedCount} 条。`);
+    const importedCount = syncResult.data?.batch?.importedCount;
+    if (!Number.isSafeInteger(importedCount) || importedCount < 0) {
+      setError("未收到考勤同步结果，请刷新核对后重试。");
+      return;
+    }
+    setNotice(importedCount === 0 ? "考勤覆盖时段已核对，没有新增打卡。" : `考勤同步完成，新增 ${importedCount} 条打卡。`);
     await refresh();
-    setDetailRevision((revision) => revision + 1);
+    if (isCurrent()) setDetailRevision((revision) => revision + 1);
   }
 
   async function handlePolicyPublish(event) {
@@ -370,12 +414,18 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
 
   async function handleAttendanceReview(event) {
     event.preventDefault();
-    if (!selected || detailLoading || loading || !employeeAttendance?.days?.some((day) => day.workDate === reviewForm.workDate && day.status === "pending_review")) return;
+    if (!selected || detailLoading || loading || !selectedReviewDay) return;
+    if (reviewForm.status === "adjusted" && !(reviewForm.adjustedHours.trim() &&
+      Number(reviewForm.adjustedHours) >= 0 && Number(reviewForm.adjustedHours) <= 24)) {
+      setError("单日确认工时须在 0 到 24 小时之间。");
+      return;
+    }
     const success = await perform("attendance-review", () => reviewOfficeAttendanceDay({
       authState,
       operatorId,
       employeeId: selected.employeeId,
       workDate: reviewForm.workDate,
+      expectedPunchIds: selectedReviewDay.punches?.map(punch => punch.id),
       status: reviewForm.status,
       adjustedWorkMinutes: reviewForm.status === "adjusted" ? Math.round(Number(reviewForm.adjustedHours) * 60) : undefined,
       explanation: reviewForm.explanation,
@@ -384,7 +434,7 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
   }
 
   async function handleRunTransition(action) {
-    if (!latestRun || loading || actionLoading) return;
+    if (!latestRun || paidRun || attendanceChanged || loading || actionLoading) return;
     const confirmation = payrollTransitionConfirmation({ action, payrollRun: latestRun, paymentReference });
     if (!(await confirmInApp({ title: "确认工资批次操作", message: confirmation }))) return;
     const label = action === "review" ? "工资草稿已由会计复核。" : action === "lock" ? "工资批次已锁定。" : "发薪已确认并记录付款凭证。";
@@ -392,14 +442,33 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     if (success && action === "payment") setPaymentReference("");
   }
 
+  function compareAdjustment() {
+    if (!adjustmentConflict || !latestPayrollLine) return;
+    const original = adjustmentSnapshot(latestPayrollLine);
+    const values = adjustmentConflict.values;
+    setAdjustmentForm(current => {
+      const merged = { ...current };
+      for (const key of Object.keys(adjustmentLabels)) {
+        // Carry forward what the other accountant changed only on untouched fields.
+        if (Number(current[key]) === original[key]) merged[key] = String(values[key]);
+      }
+      return merged;
+    });
+    setRunDetail(adjustmentConflict.detail);
+    setAdjustmentConflict(null);
+    setError("");
+    setNotice("已载入最新明细，保留了您改过的金额。请再次核对后保存。");
+  }
+
   async function handleAdjustment(event) {
     event.preventDefault();
-    if (!latestRun || !selected || !latestPayrollLine || loading || evidenceBusy || latestRun.status !== "draft") return;
+    if (!latestRun || !selected || !latestPayrollLine || adjustmentConflict || loading || evidenceBusy || latestRun.status !== "draft") return;
     const success = await perform("payroll-adjustment", () => updateOfficePayrollLineAdjustment({
       authState,
       operatorId,
       payrollRunId: latestRun.id,
       employeeId: selected.employeeId,
+      expectedValues: adjustmentSnapshot(latestPayrollLine),
       performanceAward: Number(adjustmentForm.performanceAward || 0),
       leaveDeduction: Number(adjustmentForm.leaveDeduction || 0),
       otherDeduction: Number(adjustmentForm.otherDeduction || 0),
@@ -441,11 +510,11 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
   }
 
   async function handleExport() {
-    if (!latestRun || loading || actionLoading) return;
+    if (!exportRun || loading || actionLoading) return;
     const isCurrent = captureTarget();
     setActionLoading("export");
     setError("");
-    const result = await createOfficePayrollExport({ authState, operatorId, payrollRunId: latestRun.id });
+    const result = await createOfficePayrollExport({ authState, operatorId, payrollRunId: exportRun.id });
     setActionLoading("");
     if (!isCurrent()) return;
     if (result.blocked) {
@@ -465,8 +534,8 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
           {canSync ? <button disabled={loading || Boolean(actionLoading) || actionLoading === "sync" || actionLoading === "sync-precheck" || !workbench?.sourceStatus?.configured} onClick={handleSync} title={workbench?.sourceStatus?.configured ? "先只读预检，再同步真实打卡机数据" : "真实考勤来源尚未配置"} type="button"><ReloadOutlined />同步考勤</button> : null}
           {canManagePolicy ? <button onClick={() => setPolicyOpen(true)} type="button"><SettingOutlined />计薪规则</button> : null}
           {canPreviewPayroll ? <button onClick={() => setYearEndOpen(true)} type="button">年底结算</button> : null}
-          {latestRun && latestRun.status !== "draft" && canExportPayroll ? <button disabled={loading || Boolean(actionLoading)} onClick={handleExport} type="button"><DownloadOutlined />导出工资表</button> : null}
-          {canReviewPayroll ? <button className="primary" disabled={loading || Boolean(actionLoading) || actionLoading === "draft" || workbench?.summary?.draftReady !== true} onClick={() => perform("draft", () => generateOfficePayrollDraft({ authState, operatorId, month }), "工资草稿已生成。") } title={payrollDraftActionTitle(workbench)} type="button">生成工资草稿</button> : null}
+          {exportRun && exportRun.status !== "draft" && canExportPayroll ? <button disabled={loading || Boolean(actionLoading)} onClick={handleExport} type="button"><DownloadOutlined />{correctionDraft ? "导出已发工资表" : "导出工资表"}</button> : null}
+          {canReviewPayroll ? <button className="primary" disabled={loading || Boolean(actionLoading) || workbench?.summary?.draftReady !== true} onClick={() => perform("draft", () => generateOfficePayrollDraft({ authState, operatorId, month }), paidRun ? "更正草稿已生成，仅用于核对差额。" : "工资草稿已生成。")} title={payrollDraftActionTitle(workbench)} type="button">{paidRun ? "生成更正草稿" : "生成工资草稿"}</button> : null}
         </div> : <div className="payroll-position-summary"><strong>{workbookPositionRates.length} 个岗位</strong><span>原表岗位目录 · 非当前员工人数</span></div>}
       </header>
       <nav aria-label="工资核算工作台" className="payroll-workbench-tabs"><button aria-pressed={view === "employees"} className={view === "employees" ? "active" : ""} onClick={() => setView("employees")} type="button">员工工资核算</button><button aria-pressed={view === "positions"} className={view === "positions" ? "active" : ""} onClick={() => setView("positions")} type="button">岗位工资标准</button></nav>
@@ -523,13 +592,30 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
           <section className="payroll-estimate"><span>本月暂估工资</span><strong>{selected.estimate ? formatMoney(selected.estimate.netWage) : "—"}</strong><small>{selected.estimate ? `${formatHours(selected.estimate.totalWorkMinutes)} 已确认工时 · 非最终工资` : "发布计薪规则并补齐员工资料后计算"}</small></section>
           {selected.blockers?.length ? <section className="payroll-detail-warning"><WarningOutlined /><div><strong>生成草稿前还需处理</strong><p>{selected.blockers.join("；")}</p></div></section> : null}
           {latestPayrollLine ? <section className="payroll-detail-section"><header><h3>本期工资构成</h3><span>{runStatusLabels[latestRun?.status] || latestRun?.status}</span></header><dl className="payroll-line-breakdown"><div><dt>基础工资</dt><dd>{formatMoney(latestPayrollLine.baseWage)}</dd></div><div><dt>岗位补贴</dt><dd>{formatMoney(latestPayrollLine.positionAllowance)}</dd></div><div><dt>加班工资</dt><dd>{formatMoney(latestPayrollLine.overtimeWage)}</dd></div><div><dt>工龄奖</dt><dd>{formatMoney(latestPayrollLine.seniorityAward)}</dd></div><div><dt>绩效/奖励</dt><dd>{formatMoney(latestPayrollLine.performanceAward)}</dd></div><div><dt>请假/缺勤扣款</dt><dd>-{formatMoney(latestPayrollLine.leaveDeduction)}</dd></div><div><dt>其他扣款</dt><dd>-{formatMoney(latestPayrollLine.otherDeduction)}</dd></div><div><dt>实发工资</dt><dd>{formatMoney(latestPayrollLine.netWage)}</dd></div></dl></section> : null}
-          {latestPayrollLine && latestRun?.status === "draft" && canReviewPayroll ? <form className="payroll-adjustment-form" onSubmit={handleAdjustment}><header><h3>调整工资草稿</h3><span>复核后不可修改</span></header><div className="payroll-adjustment-amounts"><label><span>绩效/奖励</span><input aria-label="绩效或奖励" min="-100000" title="损耗扣款经管理协商后可扣成负数" onChange={(event) => setAdjustmentForm((current) => ({ ...current, performanceAward: event.target.value }))} required step="0.01" type="number" value={adjustmentForm.performanceAward} /></label><label><span>请假/缺勤扣款</span><input aria-label="请假或缺勤扣款" min="0" onChange={(event) => setAdjustmentForm((current) => ({ ...current, leaveDeduction: event.target.value }))} required step="0.01" type="number" value={adjustmentForm.leaveDeduction} /></label><label><span>其他扣款</span><input aria-label="其他扣款" min="0" onChange={(event) => setAdjustmentForm((current) => ({ ...current, otherDeduction: event.target.value }))} required step="0.01" type="number" value={adjustmentForm.otherDeduction} /></label></div><textarea aria-label="工资调整依据" maxLength={500} onChange={(event) => setAdjustmentForm((current) => ({ ...current, reason: event.target.value }))} placeholder="填写绩效、请假、缺勤或扣款依据" required value={adjustmentForm.reason} /><section className="payroll-adjustment-evidence" aria-label="工资调整凭证"><header><div><strong>调整凭证</strong><span>金额变化时必填</span></div><label className={adjustmentEvidence.length >= 5 || evidenceBusy ? "disabled" : ""}>＋ {evidenceBusy ? "上传中" : "选择图片 / PDF"}<input accept="image/*,.pdf,application/pdf" disabled={adjustmentEvidence.length >= 5 || evidenceBusy} onChange={handleAdjustmentEvidenceUpload} type="file" /></label></header>{adjustmentEvidence.length ? <div className="payroll-adjustment-evidence-list">{adjustmentEvidence.map((item) => <span key={item.attachmentId}><b>{item.fileName || "调整凭证"}</b><small>已上传</small></span>)}</div> : <p>至少 1 份，最多 5 份；凭证与本次调整一起留痕。</p>}</section><button className="primary" disabled={loading || Boolean(actionLoading) || evidenceBusy} type="submit">保存调整并留痕</button></form> : null}
+          {adjustmentConflict && latestPayrollLine ? <section className="payroll-detail-warning" role="alert"><div>
+            <strong>核对工资调整</strong>
+            {Object.entries(adjustmentLabels).map(([key, label]) => <p key={key}>
+              {label} · 最新 {formatMoney(adjustmentConflict.values[key])} · 您填写 {formatMoney(adjustmentForm[key])}
+            </p>)}
+            <button type="button" onClick={compareAdjustment}>载入最新值，保留我修改的项</button>
+          </div></section> : null}
+          {latestPayrollLine && latestRun?.status === "draft" && canReviewPayroll ? <form className="payroll-adjustment-form" onSubmit={handleAdjustment}><header><h3>调整工资草稿</h3><span>复核后不可修改</span></header><div className="payroll-adjustment-amounts"><label><span>绩效/奖励</span><input aria-label="绩效或奖励" min="-100000" title="损耗扣款经管理协商后可扣成负数" onChange={(event) => setAdjustmentForm((current) => ({ ...current, performanceAward: event.target.value }))} required step="0.01" type="number" value={adjustmentForm.performanceAward} /></label><label><span>请假/缺勤扣款</span><input aria-label="请假或缺勤扣款" min="0" onChange={(event) => setAdjustmentForm((current) => ({ ...current, leaveDeduction: event.target.value }))} required step="0.01" type="number" value={adjustmentForm.leaveDeduction} /></label><label><span>其他扣款</span><input aria-label="其他扣款" min="0" onChange={(event) => setAdjustmentForm((current) => ({ ...current, otherDeduction: event.target.value }))} required step="0.01" type="number" value={adjustmentForm.otherDeduction} /></label></div><textarea aria-label="工资调整依据" maxLength={500} onChange={(event) => setAdjustmentForm((current) => ({ ...current, reason: event.target.value }))} placeholder="填写绩效、请假、缺勤或扣款依据" required value={adjustmentForm.reason} /><section className="payroll-adjustment-evidence" aria-label="工资调整凭证"><header><div><strong>调整凭证</strong><span>金额变化时必填</span></div><label className={adjustmentEvidence.length >= 5 || evidenceBusy ? "disabled" : ""}>＋ {evidenceBusy ? "上传中" : "选择图片 / PDF"}<input accept="image/*,.pdf,application/pdf" disabled={adjustmentEvidence.length >= 5 || evidenceBusy} onChange={handleAdjustmentEvidenceUpload} type="file" /></label></header>{adjustmentEvidence.length ? <div className="payroll-adjustment-evidence-list">{adjustmentEvidence.map((item) => <span key={item.attachmentId}><b>{item.fileName || "调整凭证"}</b><small>已上传</small></span>)}</div> : <p>至少 1 份，最多 5 份；凭证与本次调整一起留痕。</p>}</section><button className="primary" disabled={loading || Boolean(actionLoading) || evidenceBusy || Boolean(adjustmentConflict)} type="submit">保存调整并留痕</button></form> : null}
           <section className="payroll-detail-section"><header><h3>考勤明细</h3><span>{detailLoading ? "读取中" : `${employeeAttendance?.days?.length || 0} 天`}</span></header>
-            {employeeAttendance?.days?.length ? <div className="payroll-attendance-days">{employeeAttendance.days.map((day) => <button className={day.status === "pending_review" ? "pending" : ""} key={day.workDate} onClick={() => setReviewForm((current) => ({ ...current, workDate: day.workDate }))} type="button"><span>{day.workDate.slice(5)}</span><span>{day.punchTimes.join(" · ") || "无打卡"}</span><strong>{formatHours(day.workMinutes)}</strong><small>{day.statusLabel}</small></button>)}</div> : <p className="payroll-detail-empty">{detailLoading ? "正在读取该员工本月考勤…" : "本月尚无已关联的正式打卡记录。"}</p>}
+            {employeeAttendance?.days?.length ? <div className="payroll-attendance-days">{employeeAttendance.days.map((day) => <button className={day.status === "pending_review" ? "pending" : ""} key={day.workDate} onClick={() => setReviewForm({ workDate: day.workDate, status: "approved", explanation: "", adjustedHours: "" })} type="button"><span>{day.workDate.slice(5)}</span><span>{day.punchTimes.join(" · ") || "无打卡"}</span><strong>{formatHours(day.workMinutes)}</strong><small>{day.statusLabel}</small></button>)}</div> : <p className="payroll-detail-empty">{detailLoading ? "正在读取该员工本月考勤…" : "本月尚无已关联的正式打卡记录。"}</p>}
           </section>
           {canReviewAttendance && reviewDays.length ? <form className="payroll-review-form" onSubmit={handleAttendanceReview}>
             <header><h3>复核考勤</h3><span>原始打卡保留不改</span></header>
-            <select aria-label="复核日期" onChange={(event) => setReviewForm((current) => ({ ...current, workDate: event.target.value }))} required value={reviewForm.workDate}><option value="">选择日期</option>{reviewDays.map((day) => <option key={day.workDate} value={day.workDate}>{day.workDate} · {day.actualPunchCount}/{day.expectedPunchCount}次{day.minuteCalculation?.legacyReviewedMinutesPreserved ? " · 沿用原复核工时" : day.status === "normal" ? " · 可按实休复核" : ""}</option>)}</select>
+            <select aria-label="复核日期" onChange={(event) => setReviewForm({ workDate: event.target.value, status: "approved", explanation: "", adjustedHours: "" })} required value={reviewForm.workDate}><option value="">选择日期</option>{reviewDays.map((day) => <option key={day.workDate} value={day.workDate}>{day.workDate} · {day.actualPunchCount}/{day.expectedPunchCount}次{day.reviewNeedsUpdate ? " · 复核后新增打卡" : day.minuteCalculation?.legacyReviewedMinutesPreserved ? " · 沿用原复核工时" : day.status === "normal" ? " · 可按实休复核" : day.review ? " · 重新复核" : ""}</option>)}</select>
+            {selectedReviewDay?.review ? <div className="payroll-minute-note">
+              {selectedReviewDay.reviewNeedsUpdate ? <strong>复核后新增打卡，请重新核对。</strong> : null}
+              <p>上次确认 {formatHours(selectedReviewDay.workMinutes)}，当前打卡推算 {formatHours(selectedReviewDay.minuteCalculation?.calculatedWorkMinutes)}。{selectedReviewDay.review.explanation}</p>
+              {selectedReviewDay.review.priorReviews?.length ? <details>
+                <summary>更早的复核记录</summary>
+                {selectedReviewDay.review.priorReviews.map((item, index) => <p key={index}>
+                  {formatDateTime(item.reviewedAt)} · {item.reviewedBy} · {item.status === "rejected" ? "暂不计薪" : item.adjustedWorkMinutes == null ? "按原始打卡" : formatHours(item.adjustedWorkMinutes)} · {item.explanation}
+                </p>)}
+              </details> : null}
+            </div> : null}
             <select aria-label="复核结果" onChange={(event) => setReviewForm((current) => ({ ...current, status: event.target.value }))} value={reviewForm.status}><option value="approved">{selectedActualRestReview ? "按真实打卡配对确认" : "按打卡及午休规则确认"}</option><option value="adjusted">{selectedActualRestReview ? "按实际休息复核工时" : "调整工时"}</option><option value="rejected">暂不计薪</option></select>
             {reviewForm.status === "approved" && selectedReviewDay?.minuteCalculation ? <>
               <dl className="payroll-minute-facts" aria-label="本次复核工时依据">
@@ -540,14 +626,27 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
               <p className="payroll-minute-note">{selectedActualRestReview ? "丝印不固定扣 12:00—13:00。按真实打卡配对确认；如有实际休息，选择“按实际休息复核工时”，填写最终工时和依据。无实际休息差异时，无需另行逐日复核。" : "已排除 12:00—13:00 内的午休。"}保存后保留本次确认工时；已生成的工资不变，更正工资须另建修订。</p>
             </> : null}
             {reviewForm.status === "adjusted" ? <p className="payroll-minute-note">{selectedActualRestReview ? "按实际工作与经复核的休息填写最终工时，并在说明中记录实际休息及核对依据；不预设休息 1 小时。" : ""}人工填写的是最终确认工时，系统不会再扣一次午休。</p> : null}
-            {reviewForm.status === "adjusted" ? <input aria-label="调整后工时" min="0" onChange={(event) => setReviewForm((current) => ({ ...current, adjustedHours: event.target.value }))} placeholder="调整后工时（小时）" required step="0.01" type="number" value={reviewForm.adjustedHours} /> : null}
+            {reviewForm.status === "adjusted" ? <input aria-label="调整后工时" min="0" max="24" onChange={(event) => setReviewForm((current) => ({ ...current, adjustedHours: event.target.value }))} placeholder="调整后工时（小时）" required step="0.01" type="number" value={reviewForm.adjustedHours} /> : null}
             <textarea aria-label="考勤复核说明" onChange={(event) => setReviewForm((current) => ({ ...current, explanation: event.target.value }))} placeholder="填写漏卡、临时离厂或调整依据" required value={reviewForm.explanation} />
             <button className="primary" disabled={loading || detailLoading || Boolean(actionLoading)} type="submit">保存复核</button>
           </form> : null}
-          <section className="payroll-detail-section"><header><h3>工资批次</h3><span>{latestRun ? `第 ${latestRun.revision} 版` : "尚未生成"}</span></header>{latestRun ? <dl><div><dt>批次状态</dt><dd>{runStatusLabels[latestRun.status] || latestRun.status}</dd></div><div><dt>计薪版本</dt><dd>{workbench?.policyVersion?.versionLabel || latestRun.policyVersionId}</dd></div><div><dt>生成时间</dt><dd>{formatDateTime(latestRun.generatedAt)}</dd></div><div><dt>付款凭证</dt><dd>{latestRun.paymentReference || "—"}</dd></div></dl> : <p className="payroll-detail-empty">员工资料、考勤复核和计薪规则全部就绪后才能生成。</p>}</section>
+          <section className="payroll-detail-section">
+            <header><h3>工资批次</h3><span>{latestRun ? `第 ${latestRun.revision} 版` : "尚未生成"}</span></header>
+            {latestRun ? <dl>
+              <div><dt>批次状态</dt><dd>{correctionDraft ? "更正核对" : runStatusLabels[latestRun.status] || latestRun.status}</dd></div>
+              <div><dt>计薪版本</dt><dd>{latestPayrollLine?.calculation?.rateSegments?.map(part => part.policyVersionLabel || part.policyVersionId).join(" / ") || latestPayrollLine?.calculation?.policyVersionLabel || latestRun.policyVersionId}</dd></div>
+              <div><dt>生成时间</dt><dd>{formatDateTime(latestRun.generatedAt)}</dd></div>
+              <div><dt>{correctionDraft ? "原发薪凭证" : "付款凭证"}</dt><dd>{(paidRun ?? latestRun).paymentReference || "—"}</dd></div>
+            </dl> : <p className="payroll-detail-empty">员工资料、考勤复核和计薪规则全部就绪后才能生成。</p>}
+            {paidRuns.length > 1 ? <p className="payroll-minute-note" role="status">该月保留了多份历史发薪记录，请财务逐笔对照原付款凭证。</p> : null}
+            {correctionDraft ? <p className="payroll-minute-note">该月第 {paidRun.revision} 版已发薪。当前版本用于核对更正，差额或补发须关联原批次另行办理。</p> : null}
+          </section>
           <section className="payroll-detail-section"><header><h3>历史工资</h3><span>{payrollHistory?.total || 0} 条</span></header>{payrollHistory?.items?.length ? <div className="payroll-history-list">{payrollHistory.items.map(({ payrollRun, payrollLine }) => <div key={payrollLine.id}><span>{formatMonth(payrollRun.payrollMonth)} · 第{payrollRun.revision}版</span><strong>{formatMoney(payrollLine.netWage)}</strong><small>{runStatusLabels[payrollRun.status] || payrollRun.status}</small></div>)}</div> : <p className="payroll-detail-empty">尚无历史工资记录。</p>}</section>
         </div>
-        {latestRun ? <footer>
+        {latestRun && !paidRun && attendanceChanged ? <p className="payroll-minute-note" role="alert">
+          本批工资生成后，打卡或复核记录已变化。请重新核对考勤并生成新版工资草稿。
+        </p> : null}
+        {latestRun && !paidRun && !attendanceChanged ? <footer>
           {latestRun.status === "draft" && canReviewPayroll ? <button className="primary" disabled={loading || Boolean(actionLoading)} onClick={() => handleRunTransition("review")} type="button">会计复核通过</button> : null}
           {latestRun.status === "reviewed" && canLockPayroll ? <button className="primary" disabled={loading || Boolean(actionLoading)} onClick={() => handleRunTransition("lock")} type="button">锁定工资批次</button> : null}
           {latestRun.status === "locked" && canConfirmPayment ? <><input aria-label="付款凭证编号" onChange={(event) => setPaymentReference(event.target.value)} placeholder="输入付款凭证编号" value={paymentReference} /><button className="primary" disabled={loading || !paymentReference.trim() || Boolean(actionLoading)} onClick={() => handleRunTransition("payment")} type="button">确认发薪</button></> : null}
@@ -613,7 +712,6 @@ function formatHours(minutes) { return `${(Number(minutes || 0) / 60).toFixed(2)
 function formatDateTime(value) { return value ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" }).format(new Date(value)) : "—"; }
 function currentMonth() { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit" }).format(new Date()); }
 function formatMonth(month) { const [year, value] = month.split("-"); return `${year}年${Number(value)}月`; }
-function monthAfter(month) { const [year, value] = month.split("-").map(Number); const date = new Date(Date.UTC(year, value, 1)); return date.toISOString().slice(0, 7); }
 function parseSeniorityAwards(value) {
   return String(value || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
     const [minYears, monthlyAmount] = line.split(":").map((item) => Number(item.trim()));

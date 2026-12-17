@@ -64,6 +64,12 @@ try {
   await row("黄松").click();
   const profile = page.getByRole("region", { name: "客户资料" });
   await profile.getByRole("button", { name: "编辑" }).click();
+  const customCycle = profile.getByLabel("其他结算周期", { exact: true });
+  await customCycle.fill("天数待定");
+  await profile.getByRole("alert").filter({ hasText: "结算周期请填" }).waitFor();
+  assert.equal(await profile.getByRole("button", { name: "保存客户资料" }).isDisabled(), true);
+  await customCycle.fill("周结");
+  await profile.getByText(/按7天一结计算/).waitFor();
   await profile.getByLabel("结算周期", { exact: true }).selectOption("每单结清");
   await profile.getByRole("button", { name: "保存客户资料" }).click();
   await row("黄松").getByText("每单结清").waitFor();

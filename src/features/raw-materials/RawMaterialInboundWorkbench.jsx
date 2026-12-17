@@ -65,17 +65,24 @@ export function RawMaterialInboundListPane({
   records,
   firstReleaseMode = false,
   onOpenInventory,
+  statementReviewMeta,
+  onOpenReceive,
+  receiveDisabled,
+  receiveTitle,
 }) {
   return (
     <OperationalPanel className="table-pane raw-material-list-panel" ariaLabel="原材料入库列表">
       <PanelHeader
         title="收货录入"
         summary={meta.loading ? "正在同步" : meta.source === "api_error" ? "读取失败，请刷新" : undefined}
-        actions={onOpenInventory ? (
-          <button className="raw-material-open-inventory" onClick={onOpenInventory} type="button">
+        actions={<>
+          {onOpenReceive ? <button type="button" className="raw-material-receiving-entry" title={receiveTitle} disabled={receiveDisabled} onClick={onOpenReceive}>
+            <PlusOutlined aria-hidden="true" />录入送货/退货单
+          </button> : null}
+          {onOpenInventory ? <button className="raw-material-open-inventory" onClick={onOpenInventory} type="button">
             返回卷料库存
-          </button>
-        ) : null}
+          </button> : null}
+        </>}
       />
       <InboundFilters
         activeTab={activeTab}
@@ -84,6 +91,7 @@ export function RawMaterialInboundListPane({
         keyword={keyword}
         onKeywordChange={onKeywordChange}
         onTabChange={onTabChange}
+        statementReviewMeta={statementReviewMeta}
         recordCount={records.length}
         visibleCount={visibleRecords.length}
       />
@@ -94,6 +102,7 @@ export function RawMaterialInboundListPane({
 }
 
 export function RawMaterialRollInventoryWorkbench({
+  supplierReturnEntry,
   inbounds = [],
   meta = {},
   colorMappingState = { disabled: false, title: "" },
@@ -170,6 +179,7 @@ export function RawMaterialRollInventoryWorkbench({
         <RawMaterialRollStatusCards summary={summary} />
         <div className="raw-material-roll-dock-actions">
           <span>{formatRawMaterialRollSource(meta)}</span>
+          {supplierReturnEntry}
           <button
             className="raw-material-color-mapping-entry"
             disabled={colorMappingState.disabled}
@@ -178,7 +188,7 @@ export function RawMaterialRollInventoryWorkbench({
             type="button"
           >厂家颜色资料</button>
           <button className="raw-material-receiving-entry" onClick={onOpenReceiving} type="button">
-            <PlusOutlined />收货录入
+            <PlusOutlined aria-hidden="true" />收货录入
           </button>
         </div>
       </header>

@@ -10,7 +10,7 @@ export async function completePhysicalPackingFixture(baseUrl) {
   assert.equal(Number(task.packingTask?.plannedQty), 2000);
   const packing = await postJson(baseUrl, `/api/packing-tasks/${packingTaskId}/complete`, {
     actualPackedQty: 2000,
-    packages: [{ packedQty: 500 }, { packedQty: 500 }, { packedQty: 500 }, { packedQty: 500 }],
+    packages: [{ packedQty: 500, confirmed: true }, { packedQty: 500, confirmed: true }, { packedQty: 500, confirmed: true }, { packedQty: 500, confirmed: true }],
     remark: "合成测试：已核对四个实际包裹，每包500个",
   }, { headers: { "x-erp-user-id": "U-WAREHOUSE-A" } });
   assert.ok(packing.fulfillmentId);

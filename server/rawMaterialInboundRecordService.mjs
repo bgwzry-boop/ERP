@@ -17,6 +17,7 @@ import {
 } from "./rawMaterialTraceabilityRecordNormalizer.mjs";
 import { normalizeRawMaterialOcrMetadata } from "./rawMaterialInboundOcrSupport.mjs";
 import { calculateRawMaterialOrderRequirement } from "../shared/rawMaterialInventorySupport.js";
+import { isPublishedRawMaterialIssueTask } from "../shared/rawMaterialProductionTask.js";
 import { resolveRawMaterialUsage } from "../shared/rawMaterialSpec.js";
 
 export function resolveRawMaterialProductionTaskMatch(input = {}) {
@@ -63,6 +64,13 @@ export function resolveRawMaterialProductionTaskMatch(input = {}) {
     });
   }
 
+  if (input.requirePublishedTask && (!isPublishedRawMaterialIssueTask(productionTask, orderLine)
+    || (!taskMachineId && (!/丝印|印刷/u.test(cleanText(productionTask.taskType ?? productionTask.task_type)) || issueMachineId !== "丝印车间")))) {
+    throw Object.assign(new Error("该生产任务未发布、已结束或领料位置发生变化，请刷新后重选。原料未出库。"), {
+      statusCode: 409, code: "ERP_RAW_MATERIAL_PRODUCTION_CONFLICT",
+    });
+  }
+
   const materialType = cleanText(inbound.materialType);
   const productName = cleanText(inbound.productName);
   const factoryColor = cleanText(inbound.factoryColor ?? inbound.supplierColor);
@@ -81,6 +89,12 @@ export function resolveRawMaterialProductionTaskMatch(input = {}) {
     ...orderLine,
     plannedQty: productionTask.plannedQty ?? productionTask.planned_qty ?? productionTask.qty,
   });
+
+  if (isBagBodyMaterial && orderRequirement.requiredWidthCm > 0 && !(materialWidthCm > 0)) {
+    throw Object.assign(new Error("本卷宽幅待核对，不能按任务领料。"), {
+      statusCode: 422, code: "RAW_MATERIAL_PRODUCTION_TASK_WIDTH_REQUIRED",
+    });
+  }
 
   if (
     isBagBodyMaterial &&

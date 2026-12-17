@@ -32,7 +32,7 @@ try {
   const draft = await api("/order-drafts/recognize", { customerId: "C003", sourceText: "王五包装 30*38红5000个 明天自提", idempotencyKey: "group-live-ui-create" });
   assert.equal(draft.status, 200, JSON.stringify(draft.body));
   const first = draft.body.lines[0];
-  const lines = [{ ...first, orderType: "custom_print", product: "合成正式界面测试袋", productName: "合成正式界面测试袋", artworkStatus: "已上传",
+  const lines = [{ ...first, orderType: "custom_print", product: "合成正式界面测试袋", productName: "合成正式界面测试袋", artworkStatus: "已有稿件",
     print: "是", printFlag: true, printSide: "单面", printColor: "黑色", printContent: "合成正式界面同稿件", qty: 5000 }];
   lines.push({ ...lines[0], id: `${first.id ?? first.draftLineId}-02`, draftLineId: `${first.draftLineId}-02`, color: "白色", bagColor: "白色" });
   const draftId = draft.body.draft.draftId;

@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { reserveReviewPort } from "../../../scripts/reserveReviewPort.mjs";
 
 export default defineConfig({
   build: {
@@ -18,5 +19,5 @@ export default defineConfig({
       clientFiles: ["./src/main.jsx"],
     },
   },
-  plugins: [react()],
+  plugins: [reserveReviewPort(), react()],
 });

@@ -1,3 +1,4 @@
+import { parseCustomerSettlementCycle, settlementCycleHelp } from "../../shared/customerSettlementCycle.js";
 import { randomUUID } from "node:crypto";
 import { DELIVERY_ADDRESS_MAX_LENGTH, customerDeliveryAddresses, customerWithAddresses } from "../../shared/deliveryAddress.js";
 
@@ -149,7 +150,12 @@ export function createCustomerAddressCommandService({ buildOperationLog, now = (
     }
     if (next.name !== undefined && (next.name.length < 1 || next.name.length > 40)) return businessError(422, "CUSTOMER_NAME_INVALID", "客户名称要填 1–40 个字。");
     if (next.shortName !== undefined && next.shortName.length > 20) return businessError(422, "CUSTOMER_SHORT_NAME_INVALID", "简称最多 20 个字。");
-    if (next.settlementCycle !== undefined && (next.settlementCycle.length < 1 || next.settlementCycle.length > 20)) return businessError(422, "CUSTOMER_SETTLEMENT_CYCLE_INVALID", "请选择或填写结算周期（最多 20 个字）。");
+    if (next.settlementCycle !== undefined) {
+      const parsed = parseCustomerSettlementCycle(next.settlementCycle);
+      if (!parsed) return businessError(422, "CUSTOMER_SETTLEMENT_CYCLE_INVALID", settlementCycleHelp);
+      if (parsed.label === current.settlementCycle) delete next.settlementCycle;
+      else next.settlementCycle = parsed.label;
+    }
     if (next.contactName !== undefined && next.contactName.length > 20) return businessError(422, "CUSTOMER_CONTACT_INVALID", "联系人最多 20 个字。");
     if (next.phone !== undefined && next.phone && !/^[0-9+\-\s()]{5,20}$/u.test(next.phone)) return businessError(422, "CUSTOMER_PHONE_INVALID", "电话只能填数字（可带 - 或 +），5–20 位。");
     if (!Object.keys(next).length) return { statusCode: 200, response: { profile: current, changed: false } };

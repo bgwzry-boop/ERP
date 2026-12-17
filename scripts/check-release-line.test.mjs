@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -18,6 +18,8 @@ import {
 import { buildControlledReleaseLockReport, verifyControlledReleaseLock, digestReleasePayload, isValidStagingRecovery } from "./controlled-release-lock-lib.mjs";
 import { finalizeStagingRelease } from "./run-controlled-release-finalize.mjs";
 import { runControlledDeployment } from "./run-controlled-deploy.mjs";
+import { planControlledFrontendBuild, verifyControlledFrontendArtifact } from "./run-controlled-release-build.mjs";
+import { checkStagingBuildScripts, checkStagingFullBuild } from "./check-staging-full-build.mjs";
 import { parseReleaseLineArgs } from "./check-release-line.mjs";
 import { CHECK_GROUPS } from "./check-group-manifest.mjs";
 
@@ -339,6 +341,93 @@ test("release check defaults to local context and requires paired candidate evid
 
 const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
+const reviewDir = "docs/prototypes/raw-material-roll-inventory-review/dist/client";
+
+test("each release target produces a single matching shell and isolates inherited authentication settings", () => {
+  assert.throws(() => planControlledFrontendBuild({ target: "unknown" }));
+  for (const target of ["review-site", "staging", "tencent-production"]) {
+    const formal = target === "tencent-production";
+    const release = { target, commit: candidate, digest: "a".repeat(64), version: "fixture-r1" };
+    const plan = planControlledFrontendBuild(release, {
+      VITE_ERP_RUNTIME_MODE: formal ? "test" : "production", VITE_ERP_OPERATION_MODE: formal ? "test" : "strict",
+      VITE_ERP_API_BASE_URL: "https://example.invalid",
+      VITE_ERP_STAGING_AUTH_BYPASS: String(formal), VITE_ERP_STAGING_PREVIEW_USER_ID: "unrelated",
+      VITE_RAW_MATERIAL_FIRST_RELEASE: String(!formal), VITE_ERP_RELEASE_TARGET: "wrong", VITE_ERP_RELEASE_LOCK_DIGEST: "stale",
+    });
+    assert.equal(plan.script, formal ? "build:formal" : "build:staging:full");
+    assert.equal(plan.directory, formal ? "dist" : reviewDir);
+    assert.equal(plan.appId, formal ? "bagwin-formal-workbench-root" : "bagwin-complete-review-4174");
+    const { env } = plan;
+    assert.equal(env.VITE_ERP_RUNTIME_MODE, formal ? "production" : "test");
+    assert.equal(env.VITE_ERP_OPERATION_MODE, formal ? "strict" : "test");
+    assert.equal(env.VITE_ERP_STAGING_AUTH_BYPASS, String(!formal));
+    assert.equal(env.VITE_ERP_STAGING_PREVIEW_USER_ID, formal ? "" : "U-MANAGER-A");
+    assert.equal(env.VITE_RAW_MATERIAL_FIRST_RELEASE, String(formal));
+    assert.equal(env.VITE_ERP_API_BASE_URL, "/api");
+    assert.equal(env.VITE_ERP_RELEASE_TARGET, target);
+    assert.equal(env.VITE_ERP_RELEASE_COMMIT, release.commit);
+    assert.equal(env.VITE_ERP_RELEASE_VERSION, release.version);
+    assert.equal(env.VITE_ERP_RELEASE_LOCK_DIGEST, release.digest);
+    const directory = mkdtempSync(join(tmpdir(), "erp-artifact-test-"));
+    try {
+      const correct = join(directory, plan.directory);
+      const other = join(directory, formal ? reviewDir : "dist");
+      for (const path of [correct, other]) mkdirSync(path, { recursive: true });
+      const html = `<meta name="erp-app-id" content="${plan.appId}">
+        <meta name="erp-release-commit" content="${candidate}"><meta name="erp-release-target" content="${target}">
+        <meta name="erp-release-version" content="${release.version}"><meta name="erp-release-lock" content="${release.digest}">`;
+      const verify = () => verifyControlledFrontendArtifact(directory, release);
+      const write = (path, text) => writeFileSync(join(path, "index.html"), text);
+      assert.equal(verify().ready, false);
+      for (const field of [plan.appId, candidate, release.version, release.digest]) {
+        write(correct, html.replace(field, "unrelated"));
+        assert.equal(verify().ready, false, field);
+      }
+      write(correct, html);
+      assert.equal(verify().ready, true);
+      write(other, html.replace(plan.appId, "different-app"));
+      assert.deepEqual(verify().failed, ["duplicate-frontend-lock"]);
+      const unrelated = html.replace(release.digest, "b".repeat(64));
+      write(other, unrelated);
+      assert.equal(verify().ready, true);
+      assert.equal(readFileSync(join(other, "index.html"), "utf8"), unrelated);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test("staging checks the desktop and mobile referenced by the entry, ignoring stale files", () => {
+  const scripts = JSON.parse(source("package.json")).scripts;
+  checkStagingBuildScripts(scripts);
+  assert.throws(() => checkStagingBuildScripts({ ...scripts, "build:staging:full": scripts["build:staging:full"].replace("npm --prefix", "vite build && npm --prefix") }));
+  const directory = mkdtempSync(join(tmpdir(), "erp-complete-review-test-"));
+  try {
+    const root = join(directory, reviewDir);
+    const assets = join(root, "assets");
+    mkdirSync(assets, { recursive: true });
+    const html = '<meta name="erp-app-id" content="bagwin-complete-review-4174"><script src="/assets/index-test.js"></script>';
+    const entry = '/* bagwin-complete-review-4174 erpViewport */ import("./App-test.js"); import("./FormalMobileEntry-test.js");';
+    const desktop = "shared-todos order-entry order-pool material-receiving roll-inventory production-tasks packing-labels outbound-delivery supplier-month-end customer-records sales-prices";
+    const check = () => checkStagingFullBuild(directory);
+    writeFileSync(join(root, "index.html"), html);
+    writeFileSync(join(assets, "index-test.js"), entry);
+    writeFileSync(join(assets, "App-old.js"), desktop);
+    writeFileSync(join(assets, "App-test.js"), desktop.replace("order-entry", ""));
+    assert.throws(check, /FormalMobileEntry-test/);
+    writeFileSync(join(assets, "FormalMobileEntry-test.js"), "mobile");
+    assert.throws(check, /order-entry/);
+    writeFileSync(join(assets, "App-test.js"), desktop);
+    check();
+    writeFileSync(join(assets, "index-test.js"), entry.replace("./App-test.js", "./legacy.js"));
+    assert.throws(check, /separate desktop and mobile/);
+    writeFileSync(join(root, "index.html"), html.replace("bagwin-complete-review-4174", "bagwin-formal-workbench-root"));
+    assert.throws(check, /wrong application/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("release entry points retain mandatory candidate and postdeploy gates", () => {
   for (const path of ["scripts/run-controlled-release-lock.mjs", "scripts/verify-controlled-release-lock.mjs", "scripts/run-controlled-release-build.mjs"]) {
     const text = source(path);
@@ -348,6 +437,7 @@ test("release entry points retain mandatory candidate and postdeploy gates", () 
     assert.match(text, /process\.exitCode = (?:report\.ready \? 0 : 2|2)/, `${path} must return a blocking exit status`);
   }
   const build = source("scripts/run-controlled-release-build.mjs");
+  assert.equal(build.split('spawnSync("npm"').length - 1, 1, "a controlled lock must launch only one frontend build");
   assert.ok(build.indexOf("await checkCandidateRelease(") < build.indexOf('spawnSync("npm"'), "build cannot start before checking the release line");
   const prepare = source("scripts/run-controlled-release-lock.mjs");
   assert.ok(prepare.indexOf("await checkCandidateRelease(") < prepare.indexOf("writeFileSync(options.output"), "a lock cannot be written before checking the release line");

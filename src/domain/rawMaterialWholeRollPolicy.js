@@ -1,3 +1,8 @@
+import { rawMaterialRollWidthCm } from "../../shared/rawMaterialSpec.js";
+import { rawMaterialReceiptCountUnit } from "../../shared/rawMaterialReceiptStage.js";
+
+export { rawMaterialRollWidthCm };
+
 export const RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS = Object.freeze(
   ["1号机", "2号机", "3号机", "4号机", "5号机", "6号机", "7号机", "8号机", "9号机"],
 );
@@ -61,10 +66,12 @@ export function evaluateRawMaterialOneClickInbound(inbound = {}) {
   const printedLabelCount = rolls.filter(isPrintedRawMaterialLabel).length;
   const pendingStickConfirmCount = rolls.filter(isPendingStickConfirmRoll).length;
   const exceptionCount = rolls.filter(isRawMaterialExceptionRoll).length;
+  const missingWidthCount = rolls.filter(roll => !rawMaterialRollWidthCm(roll, inbound)).length;
   const allowed = rollCount > 0
     && printedLabelCount === rollCount
     && pendingStickConfirmCount === rollCount
-    && exceptionCount === 0;
+    && exceptionCount === 0
+    && missingWidthCount === 0;
   return {
     allowed,
     blocker: allowed ? "" : describeRawMaterialOneClickInboundBlocker({
@@ -72,11 +79,14 @@ export function evaluateRawMaterialOneClickInbound(inbound = {}) {
       printedLabelCount,
       pendingStickConfirmCount,
       exceptionCount,
+      missingWidthCount,
+      unit: rawMaterialReceiptCountUnit(inbound),
     }),
     rollCount,
     printedLabelCount,
     pendingStickConfirmCount,
     exceptionCount,
+    missingWidthCount,
   };
 }
 
@@ -116,13 +126,18 @@ function describeRawMaterialOneClickInboundBlocker({
   printedLabelCount,
   pendingStickConfirmCount,
   exceptionCount,
+  missingWidthCount,
+  unit,
 }) {
   if (!rollCount) return "本单还没有卷料，不能一键入库。";
   if (exceptionCount > 0) {
-    return `有 ${exceptionCount} 卷异常未处理。异常卷不入库；打印标签数、卷数和待贴标卷数一致后才能一键入库。`;
+    return `有 ${exceptionCount} ${unit}异常未处理。请先核实异常标签和实物，再一键入库。`;
   }
   if (printedLabelCount !== rollCount) {
-    return `已打印标签 ${printedLabelCount} 张，本单 ${rollCount} 卷，数量不一致，不能一键入库。`;
+    return `已打印标签 ${printedLabelCount} 张，本单 ${rollCount} ${unit}，数量不一致，不能一键入库。`;
   }
-  return `待贴标确认 ${pendingStickConfirmCount} 卷，本单 ${rollCount} 卷，必须整单贴齐后才能一键入库。`;
+  if (pendingStickConfirmCount === rollCount && missingWidthCount) {
+    return `有 ${missingWidthCount} ${unit}宽幅还没看清，请核对并补齐宽幅后再一键入库。`;
+  }
+  return `待贴标确认 ${pendingStickConfirmCount} ${unit}，本单 ${rollCount} ${unit}，必须整单贴齐后才能一键入库。`;
 }

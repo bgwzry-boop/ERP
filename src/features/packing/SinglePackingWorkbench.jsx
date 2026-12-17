@@ -61,7 +61,7 @@ export function SinglePackingWorkbench({ authState, packingTaskId, orderLineId, 
   function prepare() {
     if (locked || !valid) return;
     const body = { packingTaskId, orderLineId, fulfillmentId: detail.fulfillment?.fulfillmentId ?? detail.fulfillment?.id,
-      actualPackedQty: total, packageCount: rows.length, packages: rows.map(row => ({ packedQty: Number(row.qty), orderLineId })),
+      actualPackedQty: total, packageCount: rows.length, packages: rows.map(row => ({ packedQty: Number(row.qty), confirmed: row.confirmed, orderLineId })),
       remark: reason.trim(), idempotencyKey: createOfficeIdempotencyKey() };
     setPending(body); setMessage("");
   }
@@ -77,7 +77,7 @@ export function SinglePackingWorkbench({ authState, packingTaskId, orderLineId, 
       if (!result.operationLogId || result.packingTaskId !== body.packingTaskId || result.orderLineId !== body.orderLineId || (body.fulfillmentId && result.fulfillmentId !== body.fulfillmentId) || result.actualPackedQty !== body.actualPackedQty || result.status !== "已完成" || result.inventoryDeducted !== false || !Array.isArray(result.packageIds) || result.packageIds.length !== body.packageCount || result.packageIds.some(id => typeof id !== "string" || !id) || new Set(result.packageIds).size !== body.packageCount) throw Error("打包保存回执不完整，请保留原请求重试，不要重新登记。");
       retainedRequests.delete(cacheKey); unknown.current = false; setUncertain(false); setPending(null);
       setDetail(current => ({ ...current, packingTask: { ...current.packingTask, status: "已完成" }, packages: result.packageIds.map((packageId, index) => ({ packageId, packedQty: body.packages[index].packedQty })) }));
-      setMessage(`本明细 ${body.packageCount} 个包裹已保存，等待办公室打印挂牌；保存不代表已打印。`);
+      setMessage(result.fulfillmentStatus === "数量差异待处理" ? "实包已保存，数量差异待办公室确认。" : `本明细 ${body.packageCount} 个包裹已保存，等待办公室打印挂牌；保存不代表已打印。`);
       try { await callbacks.current.onSaved?.(result); } catch { if (generation.current === gen) setMessage("包裹已保存，列表刷新失败，可刷新核对本明细。"); }
     } catch (error) {
       if (generation.current !== gen) return;

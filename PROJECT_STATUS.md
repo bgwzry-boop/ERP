@@ -1,6 +1,6 @@
 # Project Status
 
-Updated: 2026-10-24. Staging, the repository default entry and the owner's main checkout must be proven consistent by the executable gate. V8.306 remains a historical product label, not a deployed release identity.
+Updated: 2026-12-16. V8.306 is a historical product label. Validate the full ERP in isolation and roll it out in stages. Batch one covers receiving, labelling, stock entry, supplier returns and supplier settlement through payment recording. Workshop picking starts with scheduled production. See the [acceptance checklist](docs/development/material-rollout-20261216.zh-CN.md). Verify the actual release live.
 
 ## Current Verified Release
 

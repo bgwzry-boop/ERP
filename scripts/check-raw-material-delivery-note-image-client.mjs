@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { toDeliveryNoteCapturePage } from "../src/features/raw-materials/rawMaterialInboundPageActions.js";
+import { recognizeOfficeRawMaterialDeliveryNote } from "../src/services/officeRawMaterialApiClient.js";
 import { frontendAssetFileNames } from "../vite.config.mjs";
 
 assert.equal(frontendAssetFileNames({names:["pdf.worker.min.mjs"]}), "assets/[name]-[hash].js", "PDF module assets must receive a nosniff-safe JavaScript URL");
@@ -48,6 +50,44 @@ assert.equal(pdfPages[0].pdfPageNumber, 1);
 assert.equal(pdfPages[1].pdfPageNumber, 2);
 assert.equal(pdfPages[0].sourceFile.name, "delivery-note-第1页.jpg");
 assert.equal(pdfPages[1].sourceFile.name, "delivery-note-第2页.jpg");
+
+assert.equal(pdfPages[0].documentSourceFile, pdfPages[1].documentSourceFile);
+const capture = pdfPages.map(prepared => toDeliveryNoteCapturePage({ prepared, captureId: "SYNTHETIC" }));
+for (const retained of [capture, capture.slice(1)]) {
+  const uploads = [];
+  const recognition = await recognizeOfficeRawMaterialDeliveryNote({ pages: retained, operatorId: "OFFICE" }, {
+    apiBaseUrl: "http://erp.test/api", serverRequired: true,
+    fetchImpl: async (url, init) => {
+      if (url.includes("/attachments/binary?")) {
+        const metadata = JSON.parse(new URL(url).searchParams.get("metadata"));
+        uploads.push({ metadata, file: init.body });
+        return Response.json({ attachmentId: `ATT-${uploads.length}`, status: "uploaded", hasContent: true });
+      }
+      if (url.endsWith("/ocr-jobs")) {
+        const body = JSON.parse(init.body);
+        assert.deepEqual(body.pages.map(item => item.pdfPageNumber), retained.map(item => item.pdfPageNumber));
+        assert.ok(body.pages.every(item => item.pdfAttachmentId === "ATT-1" && item.ocrAttachmentId !== "ATT-1"));
+        assert.doesNotMatch(init.body, /documentSourceFile|contentDataUrl/);
+        return Response.json({ job: { jobId: "JOB-PDF" } });
+      }
+      assert.ok(url.endsWith("/JOB-PDF/status"));
+      return Response.json({ job: { status: "completed", result: { inbound: { id: "PDF-TEST" } } } });
+    },
+  });
+  assert.equal(recognition.inbound?.id, "PDF-TEST", JSON.stringify(recognition.error));
+  assert.equal(uploads.length, retained.length + 1);
+  assert.equal(uploads[0].file, pdfPages[0].documentSourceFile);
+  assert.equal(uploads[0].metadata.captureKind, "document_original");
+  assert.equal(uploads[0].metadata.documentPageCount, 2);
+  assert.deepEqual(uploads.slice(1).map(upload => upload.metadata.pdfPageNumber), retained.map(item => item.pdfPageNumber));
+}
+let attempts = 0;
+const failedPdf = await recognizeOfficeRawMaterialDeliveryNote({ pages: capture, operatorId: "OFFICE" }, {
+  apiBaseUrl: "http://erp.test/api", serverRequired: true,
+  fetchImpl: async () => { attempts += 1; return Response.json({ message: "原件保存失败" }, { status: 422 }); },
+});
+assert.ok(failedPdf.blocked);
+assert.equal(attempts, 1, "saving the PDF must succeed before sending any images or starting OCR");
 
 const largePhoto = {
   ...smallPhoto,

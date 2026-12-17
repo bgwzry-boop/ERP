@@ -61,6 +61,13 @@ assert.equal(
 assert.equal(persisted[0].remark, "加长提、提手颜色更换");
 assert.deepEqual(workspace, before, "statement preview projection must not mutate workspace data");
 
+const rounded = service.buildPreviewLines({
+  orderLines: [{ id: "OL-RATE" }],
+  priceSnapshots: [{ id: "PS-RATE", orderLineId: "OL-RATE", bagPrice: 0.3867, printPrice: 0 }],
+  statementLines: [{ orderLineId: "OL-RATE", statementId: "ST-RATE", chargeableQty: 3, amount: 1.16 }],
+}, { id: "ST-RATE" });
+assert.equal(rounded[0].unitPrice, 0.3867, "Use the frozen rate even when rounding the total obscured part of it");
+
 const fallback = service.buildPreviewLines(
   {
     orderLines: [

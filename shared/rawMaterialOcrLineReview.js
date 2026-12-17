@@ -1,4 +1,4 @@
-import { enrichRawMaterialSpecValues } from "./rawMaterialSpec.js";
+import { enrichRawMaterialSpecValues, parseRawMaterialSpec } from "./rawMaterialSpec.js";
 import { isRawMaterialFactoryColor } from "./rawMaterialFactoryColors.js";
 import { isRawMaterialSupplierReturnFabric } from "./rawMaterialSupplierReturn.js";
 
@@ -19,7 +19,7 @@ export const RAW_MATERIAL_OCR_LINE_REVIEW_KEYS = [
 ];
 
 export function hasReviewableRawMaterialSpec(value) {
-  return (cleanText(value).match(/\d+(?:\.\d+)?/gu) ?? []).length >= 2;
+  return (cleanText(value).match(/\d+(?:\.\d+)?/gu) ?? []).length >= 2 && parseRawMaterialSpec(value).widthCm > 0;
 }
 
 export function projectRawMaterialOcrPhysicalRollReviewRows({ lines = [], lineDrafts = {}, documentDirection = "supplier_delivery" } = {}) {
@@ -301,7 +301,7 @@ function validateLineValues(values, lineId, {
     if (cleanText(values.factoryColor) && !isRawMaterialFactoryColor(values.factoryColor, standardColors)) missing.push("有效的厂内标准色");
     if (!cleanText(values.factoryColor) && !cleanText(values.supplierColor)) missing.push("厂家票面颜色或厂内标准色");
   }
-  if (documentDirection !== "supplier_return" && !hasReviewableRawMaterialSpec(values.spec)) missing.push("规格");
+  if (documentDirection !== "supplier_return" && !hasReviewableRawMaterialSpec(values.spec)) missing.push("规格 / 宽幅");
   if (documentDirection === "supplier_return" && isRawMaterialSupplierReturnFabric(values) && !cleanText(values.returnMaterialCategory)) missing.push("退货布料类别（黑白布/彩布）");
   if (!cleanText(values.unit)) missing.push("单位");
   if (!positiveInteger(values.rollCount, 0) || positiveInteger(values.rollCount, 0) > 500) missing.push("卷/件数（1-500）");

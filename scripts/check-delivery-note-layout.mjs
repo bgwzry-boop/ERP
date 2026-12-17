@@ -91,6 +91,21 @@ for (const value of ["0.09(双色)", "合成包装厂", "联系人：合成联�
 }
 assert.doesNotMatch(page, /13800001234/, "the customer's full phone stays off the paper (tail only, as today)");
 
+// Stock bags print a single price column. Check the rendered text, not just the column definitions.
+const singlePrice = { ...template, fields: { ...template.fields, totalAmount: 205, totalAmountUppercase: "贰佰零伍元整",
+  lineItems: [{ productName: "空白袋", size: "30*37*10", color: "红色", deliveredQty: 500,
+    chargeableQty: 500, bagUnitPriceText: "0.41", amount: 205 }] } };
+for (const widthMm of [241, 180]) {
+  const [sheet] = await pdfText(await buildFulfillmentNotePdf({ ...singlePrice, paper: { widthMm, heightMm: 139.7 } }));
+  assert.ok(sheet.includes("单价（元/个）"), "袋子单价表头必须完整，不能截掉右括号");
+  assert.ok(sheet.includes("0.41") && sheet.includes("¥205.00"));
+}
+const oversize = (changes) => ({ ...singlePrice, fields: { ...singlePrice.fields,
+  lineItems: [{ ...singlePrice.fields.lineItems[0], ...changes }] } });
+for (const changes of [{ bagUnitPriceText: "123456789012345678.123" }, { deliveredQty: 999999999999999 }, { amount: 123456789012345.67 }]) {
+  await assert.rejects(() => buildFulfillmentNotePdf(oversize(changes)), /超出单据列宽/);
+}
+
 // Older orders whose price kept the handle / snap inside the bag price say so in 备注.
 const remarkOf = (orderLine, unitPrices = { bag: 0.5, print: 0, handle: 0, snap: 0 }) => buildFulfillmentPrintTemplate({
   fulfillment: { id: "F-R", lineId: "OL-R", method: "自提", qty: 100 }, orderLine: { id: "OL-R", qty: 100, ...orderLine },

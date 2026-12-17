@@ -1,4 +1,5 @@
-import { getRawMaterialLabelMismatchFields } from "../../shared/rawMaterialLabelVerification.js";
+import { canReopenReceiptException, hasConfirmedRawMaterialAttachment } from "../../shared/rawMaterialReceiptStage.js";
+import { getRawMaterialLabelMismatchFields, rawMaterialLabelColor } from "../../shared/rawMaterialLabelVerification.js";
 import { rawMaterialRecordIdentitySuffix } from "../../shared/rawMaterialRecordIdentity.js";
 import { rawMaterialWriteConflict } from "../rawMaterialInboundConcurrency.mjs";
 import { applyRawMaterialOcrReparse, applyRawMaterialOcrReview } from "../rawMaterialInboundOcrSupport.mjs";
@@ -6,7 +7,7 @@ import { applyConfirmRawMaterialSupplierReturnShipment, applyStageRawMaterialSup
 import { applyRawMaterialCostMarginAction } from "../rawMaterialCostMarginActionService.mjs";
 import { applyRawMaterialTraceabilityAction } from "../rawMaterialTraceabilityActionService.mjs";
 import { normalizeRawMaterialInbounds } from "../rawMaterialInboundRecordService.mjs";
-import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll } from "../../src/domain/rawMaterialWholeRollPolicy.js";
+import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "../../src/domain/rawMaterialWholeRollPolicy.js";
 
 export function applyRawMaterialInboundAction(input = {}) {
   const workspace = input.workspace ?? {};
@@ -203,6 +204,12 @@ export function applyRawMaterialInboundAction(input = {}) {
       });
     }
     if (matchResult === "matched") {
+      if (!rawMaterialRollWidthCm(targetRoll, before)) {
+        throw Object.assign(new Error("本卷宽幅待核对，不能确认进入可用库存。"), {
+          statusCode: 422,
+          code: "RAW_MATERIAL_ATTACH_WIDTH_REQUIRED",
+        });
+      }
       const fields = getRawMaterialLabelMismatchFields(verification.expected, verification.checked);
       if (fields.length) throw Object.assign(new Error(`实物${fields.join("、")}与当前卷标不一致，不能确认匹配。`), { statusCode: 409, code: "RAW_MATERIAL_LABEL_FACTS_MISMATCH", details: { fields } });
     }
@@ -249,8 +256,8 @@ export function applyRawMaterialInboundAction(input = {}) {
       nextStep:
         mismatchCount > 0
           ? "异常卷已隔离；可单独作废或重打该卷标签后重新核对，不影响已确认可用卷。"
-          : availableCount === nextRolls.length
-            ? "可领料；后续进入供应商月结对账。"
+          : nextRolls.every(hasConfirmedRawMaterialAttachment)
+            ? "本单贴标入库已完成；后续进入供应商月结对账。"
             : "继续逐卷核对剩余标签和实物。",
       rolls: nextRolls,
     };
@@ -268,6 +275,7 @@ export function applyRawMaterialInboundAction(input = {}) {
           rollCount: gate.rollCount,
           printedLabelCount: gate.printedLabelCount,
           pendingStickConfirmCount: gate.pendingStickConfirmCount,
+          missingWidthCount: gate.missingWidthCount,
           exceptionCount: gate.exceptionCount,
         },
       });
@@ -413,11 +421,38 @@ export function applyRawMaterialInboundAction(input = {}) {
     now,
   });
   if (costMarginAfter) after = costMarginAfter;
+  if (action === "resolve_exception") {
+    if (!canReopenReceiptException(before)) {
+      throw Object.assign(new Error("只有尚未复核、打印和入库的收货异常草稿可以返回复核。"), {
+        statusCode: 409, code: "RAW_MATERIAL_EXCEPTION_REOPEN_NOT_ALLOWED",
+      });
+    }
+    const reason = cleanText(input.body?.reason);
+    if (!reason) throw Object.assign(new Error("请填写异常处理依据。"), {
+      statusCode: 422, code: "RAW_MATERIAL_EXCEPTION_REASON_REQUIRED",
+    });
+    after = {
+      ...before,
+      status: "已识别待复核",
+      exceptionResolutions: [...(before.exceptionResolutions ?? []), {
+        revision: expectedRevision, markedAt: before.exceptionAt, markedBy: before.exceptionByUserId,
+        resolvedAt: now, resolvedBy: operatorId, resolvedByName: operatorName, reason,
+      }],
+      nextStep: "已处理异常，请对照原图补齐信息并重新复核。",
+    };
+  }
   if (action === "exception") {
+    if (before.status !== "已识别待复核"
+      || !canReopenReceiptException({ ...before, status: "入库异常/待确认", exceptionPreviousStatus: before.status })) {
+      throw Object.assign(new Error("只有未形成库存的待复核收货草稿可以标记异常。"), {
+        statusCode: 409, code: "RAW_MATERIAL_EXCEPTION_DRAFT_REQUIRED",
+      });
+    }
     const reason = cleanText(input.body?.reason) || "现场标记异常，待补充。";
     after = {
       ...before,
       status: "入库异常/待确认",
+      exceptionPreviousStatus: before.status,
       exceptionBy: operatorName,
       exceptionByUserId: operatorId,
       exceptionAt: now,
@@ -472,7 +507,7 @@ function normalizeRawMaterialLabelMatchResult(value) {
 function buildRawMaterialLabelVerification({ inbound, roll, body, matchResult, operatorId, operatorName, now }) {
   const expectedWeightKg = finiteRawMaterialNumber(roll.weightKg);
   const checkedWeightKg = finiteRawMaterialNumber(body?.checkedWeightKg ?? body?.actualWeightKg ?? expectedWeightKg);
-  const expectedColor = cleanText(roll.factoryColor) || cleanText(roll.supplierColor) || cleanText(inbound.factoryColor) || cleanText(inbound.supplierColor);
+  const expectedColor = rawMaterialLabelColor(roll, inbound);
   const expectedSpec = cleanText(roll.spec) || cleanText(inbound.spec);
   const location = cleanText(body?.location) || (matchResult === "matched" ? "原料库-可用区" : "原料隔离区");
   return {
@@ -500,6 +535,12 @@ function buildRawMaterialLabelVerification({ inbound, roll, body, matchResult, o
 function buildRawMaterialInboundLabelStatus({ nextRolls, availableCount, mismatchCount }) {
   if (mismatchCount > 0) return `部分入库，${mismatchCount}卷异常`;
   if (nextRolls.length > 0 && availableCount === nextRolls.length) return "已贴标/可用库存";
+  if (nextRolls.length && nextRolls.every(hasConfirmedRawMaterialAttachment)) {
+    if (nextRolls.some(roll => roll.inventoryStatus === "机边领用")) return "部分领料/机边";
+    if (nextRolls.some(roll => roll.inventoryStatus === "已消耗")) return "部分消耗确认";
+    if (nextRolls.some(roll => roll.inventoryStatus === "供应商退货暂存")) return "部分供应商退货暂存";
+    if (nextRolls.some(roll => roll.inventoryStatus === "已退厂")) return "部分已退厂";
+  }
   if (availableCount > 0) return "部分贴标";
   return "已打印待贴标";
 }
@@ -567,6 +608,7 @@ function normalizeAction(action) {
     ["毛利报表", "review_margin_snapshot"],
     ["review_margin_snapshot", "review_margin_snapshot"],
     ["review-margin-snapshot", "review_margin_snapshot"],
+    ["处理异常并返回复核", "resolve_exception"], ["resolve-exception", "resolve_exception"],
     ["标记异常", "exception"],
     ["exception", "exception"],
   ]);

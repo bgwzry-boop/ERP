@@ -1,3 +1,4 @@
+import { planStatementFunds } from "./statementFundsService.mjs";
 import {resolveStatementVarianceHandling} from "../../shared/statementVarianceCatalog.js";
 import { CUSTOMER_ROUNDING_REASON_KINDS, missingUnderpaymentAudiences, ROUNDING_HANDLING_RESULT, roundingShareOfBill, UNDERPAYMENT_EFFECTIVE_STATUS } from "../../shared/statementUnderpaymentNotice.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -65,6 +66,13 @@ export function createStatementFinancialCommandService(dependencies = {}) {
     if (attachmentValidation.error) return attachmentValidation;
     const projectedReceived = paymentCents(body.amount);
     const projectedReceivable = paymentCents(statement.receivable, true);
+    if (paymentCents(statement.received, true) > projectedReceivable) {
+      return businessError(409, "STATEMENT_OVERPAYMENT_REQUIRES_RESOLUTION", "请先在差额处理中核对多收去向，不能覆盖这笔累计实收。");
+    }
+    if (projectedReceived < paymentCents(statement.received, true) &&
+        (workspace.varianceRecords ?? []).some(r => r.fundsMovement && (r.statementId === statementId || r.fundsMovement.targetStatementId === statementId))) {
+      return businessError(409, "STATEMENT_FUNDS_ALLOCATED", "已有关联抵扣或分配记录，不能通过减少累计实收撤销。");
+    }
     if (statement.status === UNDERPAYMENT_EFFECTIVE_STATUS && projectedReceived !== null && projectedReceivable !== null && projectedReceived >= projectedReceivable) {
       const noticeBlock = underpaymentNoticeBlock(workspace, statementId);
       if (noticeBlock) return noticeBlock;
@@ -80,7 +88,8 @@ export function createStatementFinancialCommandService(dependencies = {}) {
     };
     const nextStatements = result.statements.map((item) => item.id === statementId ? nextStatement : item);
     const identity = body.idempotencyKey ? createHash("sha256").update(JSON.stringify([statementId, operatorId, body.idempotencyKey])).digest("hex").slice(0, 32) : randomUUID();
-    const recordedAt = body.paidAt ?? now();
+    const registeredAt = now();
+    const recordedAt = body.paidAt ?? registeredAt;
     const underpaymentReason = String(body.remark ?? "").trim();
     let readNotices = null;
     let varianceRecord = null;
@@ -123,7 +132,8 @@ export function createStatementFinancialCommandService(dependencies = {}) {
       statementId,
       customerId: statement.customerId,
       amount: Number(body.amount ?? 0),
-      paidAt: body.paidAt ?? now(),
+      paidAt: recordedAt,
+      createdAt: registeredAt,
       method: body.method ?? "other",
       status: "recorded",
       attachmentIds: attachmentValidation.attachmentIds,
@@ -175,35 +185,34 @@ export function createStatementFinancialCommandService(dependencies = {}) {
     const attachmentValidation = validatePaymentAttachments({ workspace, statementId, body, maxAttachments: 1 });
     if (attachmentValidation.error) return attachmentValidation;
 
-    const handling=resolveStatementVarianceHandling(body.handlingResult,body.reason);
-    if(!handling) return businessError(422,"STATEMENT_VARIANCE_HANDLING_INVALID","请选择明确的差额处理结果，备注不能代替结果。");
-    const reason=handling.label;
     const expectedRevision = requireExpectedRevision(body.expectedRevision);
     if (expectedRevision.error) return expectedRevision.error;
-    const amounts = validateSettlementAmounts(statement);
-    if(amounts.error) return amounts.error;
+    const funds = planStatementFunds({ workspace, statement, body, attachmentIds: attachmentValidation.attachmentIds, operatorId, now: now() });
+    if (funds?.error) return funds;
+    const handling = funds?.choice ?? resolveStatementVarianceHandling(body.handlingResult, body.reason);
+    if (!handling) return businessError(422, "STATEMENT_VARIANCE_HANDLING_INVALID", "请选择明确的差额处理结果，备注不能代替结果。");
+    const reason = funds?.reason ?? handling.label;
+    const amounts = funds ? { variance: funds.amount } : validateSettlementAmounts(statement);
+    if (amounts.error) return amounts.error;
     const varianceAmount = amounts.variance;
     const hasOpenVarianceTodo = workspace.todos.some(
       (todo) => todo.ref === statementId && todo.type === "收款差额待确认" && !todo.handled,
     );
-    const result = confirmStatementVariance(
-      workspace.statements,
-      statement,
-      varianceAmount,
-      { reason },
-      hasOpenVarianceTodo,
-    );
+    const result = funds
+      ? { statements: workspace.statements.map(row => row.id === statementId ? funds.statement : row) }
+      : confirmStatementVariance(workspace.statements, statement, varianceAmount, { reason }, hasOpenVarianceTodo);
     const nextStatement = {
       ...result.statements.find((item) => item.id === statementId),
       revision: expectedRevision.value,
-      varianceHandledAt: now(),
+      varianceHandledAt: funds ? "" : now(),
     };
     const nextStatements = result.statements.map((item) => item.id === statementId ? nextStatement : item);
     const todo = result.todoInput ? buildTodo(workspace, result.todoInput) : null;
     const varianceRecord = {
-      varianceRecordId: nextId("VAR", workspace.varianceRecords),
+      varianceRecordId: funds ? `VAR-FUNDS-${randomUUID()}` : nextId("VAR", workspace.varianceRecords),
+      ...(funds ? { fundsMovement: funds.movement, createdAt: funds.movement.recordedAt } : {}),
       statementId,
-      paymentRecordId: body.paymentRecordId ?? "",
+      paymentRecordId: funds?.paymentRecordId ?? body.paymentRecordId ?? "",
       amount: varianceAmount,
       handlingResult: handling.value,
       reason,
@@ -215,6 +224,7 @@ export function createStatementFinancialCommandService(dependencies = {}) {
       targetType: "statement",
       targetId: statementId,
       action: "handle_statement_variance",
+      ...(funds ? { id: `LOG-${varianceRecord.varianceRecordId}` } : {}),
       operatorId,
       before: statement,
       after: nextStatement,
@@ -233,9 +243,11 @@ export function createStatementFinancialCommandService(dependencies = {}) {
       authorizationAmount: varianceAmount,
     });
     if (decision.error) return decision;
-    operationLog.after = { ...operationLog.after, businessDecisionId: decision.record.id };
+    operationLog.after = { ...operationLog.after, businessDecisionId: decision.record.id,
+      ...(funds ? { fundsMovement: funds.movement, amount: funds.amount, target: funds.target } : {}) };
     const transaction = await workspace.statementSettlementTransactionRepository.handleStatementVariance({
       workspace,
+      fundsTarget: funds?.target,
       idempotencyKey: body.idempotencyKey,
       idempotencyPayload: { ...body, statementId, attachmentIds: attachmentValidation.attachmentIds, operatorId },
       statements: nextStatements,

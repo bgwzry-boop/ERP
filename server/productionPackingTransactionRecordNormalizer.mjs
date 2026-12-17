@@ -113,6 +113,7 @@ export function normalizePackingCompletionTransactionResult(value) {
     packingTask: normalizePackingTask(value.packingTask ?? value.packing_task),
     packages: normalizePackages(value.packages ?? []),
     fulfillment: normalizeFulfillment(value.fulfillment),
+    ...(value.fulfillmentException ? { fulfillmentException: value.fulfillmentException } : {}),
     orderLine: normalizeOrderLine(value.orderLine ?? value.order_line),
     inventoryItems: normalizeInventoryItems(value.inventoryItems ?? value.inventory_items ?? []),
     inventoryLedgerEntries: normalizeInventoryLedgerEntries(value.inventoryLedgerEntries ?? value.inventory_ledger_entries ?? []),

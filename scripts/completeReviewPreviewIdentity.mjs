@@ -24,14 +24,17 @@ export async function assertCompleteReviewStaticIdentity() {
     read(new URL("src/main.jsx", reviewUrl)),
   ]);
 
+  const rootScripts = JSON.parse(rootPackage).scripts;
+  const reviewScripts = JSON.parse(reviewPackage).scripts;
   const checks = [
     [rootIndex.includes(`content="${ROOT_WORKBENCH_APP_ID}"`), "root workbench app identity is missing"],
     [reviewIndex.includes(`content="${COMPLETE_REVIEW_APP_ID}"`), "complete review app identity is missing"],
-    [rootPackage.includes(`--port ${ROOT_WORKBENCH_PORT} --strictPort`), "root dev command must be fixed to port 5173"],
-    [reviewPackage.includes(`--port ${COMPLETE_REVIEW_PORT} --strictPort`), "complete review dev command must be fixed to port 4174"],
-    [rootVite.includes("ERP_COMPLETE_REVIEW_PORT_RESERVED"), "root Vite config must reject the reserved review port"],
-    [rootVite.includes("ERP_INTERNAL_WORKBENCH_EXPLICIT_ACCESS_REQUIRED"), "bare root workbench navigation must redirect to the complete review app"],
-    [rootVite.includes('searchParams.get("internalWorkbench") === "1"'), "internal root workbench access must require an explicit query marker"],
+    [rootScripts["review:dev"] === "node scripts/run-complete-review-dev.mjs", "only the paired launcher may start local ERP"],
+    [rootScripts.dev === "npm run review:dev" && rootScripts.preview === rootScripts.dev, "dev and preview must open complete ERP"],
+    [rootScripts["dev:internal"]?.endsWith(`--port ${ROOT_WORKBENCH_PORT} --strictPort`), "internal tools must use port 5173"],
+    [reviewScripts.dev === "npm --prefix ../../.. run review:dev" && reviewScripts.preview === reviewScripts.dev, "nested review commands must use the paired launcher"],
+    [rootVite.includes("rejectCompleteReviewPortInRootAppPlugin()"), "root Vite must reserve the review port"],
+    [rootVite.includes("requireExplicitRootWorkbenchPreviewAccessPlugin()"), "bare workbench navigation must use the complete review app"],
     [reviewVite.includes("ERP_COMPLETE_REVIEW_PORT_REQUIRED"), "review Vite config must reject any non-4174 port"],
     [reviewIndex.includes('/src/complete-review-entry.jsx'), "complete review HTML must use its namespaced bootstrap entry"],
     [reviewVite.includes('./src/complete-review-entry.jsx'), "complete review warmup must use its namespaced bootstrap entry"],

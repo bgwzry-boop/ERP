@@ -1,3 +1,5 @@
+import { payrollAttendanceBasis, payrollAttendanceChanged } from "./payrollAttendanceBasis.mjs";
+import { payrollPositionOn } from "./employeePayrollPosition.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { validateBusinessAttachment } from "./businessAttachmentValidationService.mjs";
 import {
@@ -78,7 +80,12 @@ export function createAttendancePayrollService(dependencies = {}) {
     const latestByMonth = new Map();
     for (const item of ownLines) {
       const current = latestByMonth.get(item.run.payrollMonth);
-      if (!current || Number(item.run.revision) > Number(current.run.revision)) latestByMonth.set(item.run.payrollMonth, item);
+      const confirmedPayout = item.run.status === "paid";
+      const currentPaid = current?.run.status === "paid";
+      if (!current || (confirmedPayout && !currentPaid)
+        || (confirmedPayout === currentPaid && Number(item.run.revision) > Number(current.run.revision))) {
+        latestByMonth.set(item.run.payrollMonth, item);
+      }
     }
     const selected = latestByMonth.get(safeMonth) ?? null;
     const year = String(settlementYearOfPayrollMonth(safeMonth));
@@ -286,14 +293,14 @@ export function createAttendancePayrollService(dependencies = {}) {
     const confirmedDays = days.filter((day) => day.status !== "pending_review");
     const totalWorkMinutes = confirmedDays.reduce((sum, day) => sum + day.workMinutes, 0);
     const pendingExceptionCount = days.filter((day) => day.status === "pending_review").length;
-    const activePolicy = findActivePayrollPolicy(workspace, `${safeMonth}-01`);
-    const estimate = activePolicy && confirmedDays.length && resolvePayrollPositionRate(activePolicy, employee.payrollPositionKey)
-      ? calculatePayrollEstimate({ employee, days: confirmedDays, policyVersion: activePolicy, asOf: calculationAsOf, month: safeMonth })
-      : null;
+    const activePolicy = findMonthPayrollPolicy(workspace, safeMonth);
+    const { estimate, issue } = resolveWorkdayPayroll({
+      workspace, employee, days: confirmedDays, month: safeMonth, asOf: calculationAsOf,
+    });
     return {
       employee: employeeProjection(employee, calculationAsOf),
       month: safeMonth,
-      days,
+      days: selfView ? days.map(day => ({ ...day, review: null })) : days,
       summary: {
         attendanceDayCount: days.length,
         totalWorkMinutes,
@@ -303,8 +310,8 @@ export function createAttendancePayrollService(dependencies = {}) {
         attendanceMapped: Boolean(employee.attendanceProvider && employee.attendanceExternalId),
       },
       payrollEstimate: estimate,
-      estimateStatus: !activePolicy ? "policy_not_published" : confirmedDays.length ? "available" : "attendance_not_available",
-      estimateLabel: !activePolicy ? "计薪规则未发布" : confirmedDays.length ? "截至今日预估" : "本月尚无可计薪考勤",
+      estimateStatus: !activePolicy ? "policy_not_published" : issue ? "rate_unavailable" : confirmedDays.length ? "available" : "attendance_not_available",
+      estimateLabel: !activePolicy ? "计薪规则未发布" : issue || (confirmedDays.length ? "截至今日预估" : "本月尚无可计薪考勤"),
       selfView,
       generatedAt: now().toISOString(),
     };
@@ -323,7 +330,7 @@ export function createAttendancePayrollService(dependencies = {}) {
   function buildPayrollInputs({ workspace, month } = {}) {
     const safeMonth = normalizeMonth(month, now());
     const calculationAsOf = payrollCalculationAsOf(safeMonth, now());
-    const activePolicy = findActivePayrollPolicy(workspace, `${safeMonth}-01`);
+    const activePolicy = findMonthPayrollPolicy(workspace, safeMonth);
     const attendanceImportCoverage = buildVerifiedAttendanceImportCoverage(workspace, safeMonth, now());
     const verifiedAttendanceImports = attendanceImportCoverage.verifiedImports;
     const employees = employeesForPayrollMonth(workspace, safeMonth)
@@ -332,16 +339,17 @@ export function createAttendancePayrollService(dependencies = {}) {
         const confirmedDays = days.filter((day) => day.status !== "pending_review");
         const totalWorkMinutes = confirmedDays.reduce((sum, day) => sum + day.workMinutes, 0);
         const pendingExceptionCount = days.filter((day) => day.status === "pending_review").length;
-        const estimate = activePolicy && confirmedDays.length && resolvePayrollPositionRate(activePolicy, employee.payrollPositionKey)
-          ? calculatePayrollEstimate({ employee, days: confirmedDays, policyVersion: activePolicy, asOf: calculationAsOf, month: safeMonth })
-          : null;
-        const blockers = employeePayrollInputBlockers(employee, days, safeMonth, activePolicy);
+        const { estimate, issue } = resolveWorkdayPayroll({
+          workspace, employee, days: confirmedDays, month: safeMonth, asOf: calculationAsOf,
+        });
+        const blockers = employeePayrollInputBlockers(employee, days, issue);
         if (!activePolicy) blockers.push("计薪规则未发布");
         if (pendingExceptionCount) blockers.push(`${pendingExceptionCount} 天考勤待复核`);
         if (!attendanceImportCoverage.periodClosed) blockers.push("计薪月份尚未结束");
         else if (!attendanceImportCoverage.complete) blockers.push("整月考勤导入未完成");
         return {
           ...employeeProjection(employee, calculationAsOf),
+          rateCovered: Boolean(activePolicy && !issue && (estimate || resolvePayrollPositionRate(activePolicy, employee.payrollPositionKey))),
           totalWorkMinutes,
           totalWorkHours: round(totalWorkMinutes / 60, 2),
           attendanceDayCount: days.length,
@@ -361,6 +369,7 @@ export function createAttendancePayrollService(dependencies = {}) {
       payrollRuns,
       summary: {
         employeeCount: employees.length,
+        latestAttendanceChanged: payrollAttendanceChanged(workspace, payrollRuns[0]),
         readyCount: employees.filter((employee) => employee.readyForDraft).length,
         blockedCount: employees.filter((employee) => !employee.readyForDraft).length,
         verifiedAttendanceImportCount: verifiedAttendanceImports.length,
@@ -382,7 +391,6 @@ export function createAttendancePayrollService(dependencies = {}) {
 
   function buildPayrollReadiness({ workspace, month } = {}) {
     const workbench = buildPayrollInputs({ workspace, month });
-    const activePolicy = findActivePayrollPolicy(workspace, `${workbench.month}-01`);
     const employees = employeesForPayrollMonth(workspace, workbench.month);
     const activeEmployees = (workspace?.employees ?? []).filter(isCurrentPayrollEmployee);
     const hasPayrollEmployees = employees.length > 0;
@@ -399,9 +407,7 @@ export function createAttendancePayrollService(dependencies = {}) {
     const payrollPositionCompleteCount = employees.filter(
       (employee) => cleanText(employee.payrollPositionKey),
     ).length;
-    const policyRateCompleteCount = employees.filter(
-      (employee) => resolvePayrollPositionRate(activePolicy, employee.payrollPositionKey),
-    ).length;
+    const policyRateCompleteCount = workbench.employees.filter((employee) => employee.rateCovered).length;
     const attendanceMappedCount = employees.filter(
       (employee) => cleanText(employee.attendanceProvider) && cleanText(employee.attendanceExternalId),
     ).length;
@@ -478,8 +484,12 @@ export function createAttendancePayrollService(dependencies = {}) {
     const { providerKey, rangeStart, rangeEnd, fetched } = await fetchAttendanceSourceRecords({
       workspace,
       body,
+      month: body.month,
     });
     const assessment = assessAttendanceSource({ workspace, providerKey, rangeStart, rangeEnd, fetched });
+    const checkedAt = now();
+    const coverageConfirmationNeeded = assessment.ready && assessment.summary.newRecordCount === 0
+      && assessAttendanceImportCoverage(workspace, { rangeStart, rangeEnd, asOf: checkedAt }).gapCount > 0;
     return {
       status: assessment.ready ? "passed" : "blocked",
       ready: assessment.ready,
@@ -493,7 +503,8 @@ export function createAttendancePayrollService(dependencies = {}) {
         complete: assessment.employeeCount > 0 && assessment.uniquelyMappedEmployeeCount === assessment.employeeCount,
       },
       blockingReasons: assessment.blockingReasons,
-      importRecommended: assessment.ready && assessment.summary.newRecordCount > 0,
+      importRecommended: assessment.ready && (assessment.summary.newRecordCount > 0 || coverageConfirmationNeeded),
+      coverageConfirmationNeeded,
       safeguards: {
         readOnly: true,
         formalDataWritten: false,
@@ -503,7 +514,7 @@ export function createAttendancePayrollService(dependencies = {}) {
         sourcePayloadExposed: false,
         attendanceTokenExposed: false,
       },
-      checkedAt: now().toISOString(),
+      checkedAt: checkedAt.toISOString(),
     };
   }
 
@@ -564,7 +575,7 @@ export function createAttendancePayrollService(dependencies = {}) {
     });
   }
 
-  async function fetchAttendanceSourceRecords({ workspace, body = {} } = {}) {
+  async function fetchAttendanceSourceRecords({ workspace, body = {}, month } = {}) {
     const provider = attendanceProvider ?? workspace?.attendanceProvider;
     if (typeof provider?.fetchPunches !== "function") {
       throw businessError(
@@ -573,12 +584,20 @@ export function createAttendancePayrollService(dependencies = {}) {
         "真实考勤来源尚未配置，系统不会使用示例打卡数据。",
       );
     }
-    const rangeStart = normalizeTimestamp(body.rangeStart, "rangeStart");
-    const rangeEnd = normalizeTimestamp(body.rangeEnd, "rangeEnd");
+    const currentTime = now();
+    const requestedMonth = cleanText(month);
+    const monthRange = requestedMonth && payrollMonthTimestampRange(normalizeMonth(requestedMonth, currentTime));
+    const rangeStart = monthRange ? monthRange.rangeStart : normalizeTimestamp(body.rangeStart, "rangeStart");
+    const rangeEnd = monthRange
+      ? new Date(Math.min(Date.parse(monthRange.rangeEnd), currentTime.getTime())).toISOString()
+      : normalizeTimestamp(body.rangeEnd, "rangeEnd");
+    if (monthRange && Date.parse(rangeStart) >= currentTime.getTime()) {
+      throw businessError(400, "ATTENDANCE_SYNC_FUTURE_RANGE", "所选工资月份还没有开始，不能同步未来考勤。");
+    }
     if (Date.parse(rangeEnd) <= Date.parse(rangeStart)) {
       throw businessError(400, "ATTENDANCE_SYNC_RANGE_INVALID", "考勤同步结束时间必须晚于开始时间。");
     }
-    if (Date.parse(rangeEnd) > now().getTime()) {
+    if (Date.parse(rangeEnd) > currentTime.getTime()) {
       throw businessError(400, "ATTENDANCE_SYNC_FUTURE_RANGE", "考勤同步不能包含尚未发生的时间；请同步截至当前的记录，月末再补齐整月。");
     }
     const providerKey = cleanText(provider.key ?? body.provider).toLowerCase();
@@ -609,16 +628,22 @@ export function createAttendancePayrollService(dependencies = {}) {
     const sourcePunches = (workspace.attendancePunches ?? [])
       .filter((punch) => punch.employeeId === employeeId && punch.localWorkDate === workDate)
       .sort((left, right) => Date.parse(left.punchedAt) - Date.parse(right.punchedAt));
+    const reviewedPunchIds = sourcePunches.map(punch => punch.id).sort();
+    if (!reviewedPunchIds.length || (body.expectedPunchIds !== undefined &&
+      (!Array.isArray(body.expectedPunchIds) || JSON.stringify([...body.expectedPunchIds].sort()) !== JSON.stringify(reviewedPunchIds)))) {
+      throw businessError(409, "ATTENDANCE_PUNCHES_CHANGED", "打卡记录已变化，请刷新后重新核对。");
+    }
     // A newly approved review freezes the server-calculated minute value in
     // the existing review column. Old approvals without that snapshot retain
     // their original pairwise minutes until an explicit human re-review.
     const adjustedWorkMinutes = status === "adjusted"
-      ? nonNegativeInteger(body.adjustedWorkMinutes, "adjustedWorkMinutes")
+      ? reviewMinutes(body.adjustedWorkMinutes)
       : status === "approved"
         ? calculateAttendanceWorkMinutes(sourcePunches.map((punch) => punch.punchedAt), {
           excludeLunch: !isSilkScreenEmployee(employee),
         }).workMinutes
         : null;
+    if (status === "approved") reviewMinutes(adjustedWorkMinutes);
     const changedAt = now().toISOString();
     const existing = (workspace.attendanceDayReviews ?? []).find(
       (review) => review.employeeId === employeeId && review.workDate === workDate,
@@ -630,6 +655,7 @@ export function createAttendancePayrollService(dependencies = {}) {
       status,
       explanation,
       adjustedWorkMinutes,
+      reviewedPunchIds,
       evidenceAttachmentIds: Array.isArray(body.evidenceAttachmentIds)
         ? body.evidenceAttachmentIds.map(cleanText).filter(Boolean)
         : [],
@@ -720,7 +746,7 @@ export function createAttendancePayrollService(dependencies = {}) {
   async function generatePayrollDraft({ workspace, body = {}, operatorId } = {}) {
     const month = normalizeMonth(body.month, now());
     const calculationAsOf = payrollCalculationAsOf(month, now());
-    const activePolicy = findActivePayrollPolicy(workspace, `${month}-01`);
+    const activePolicy = findMonthPayrollPolicy(workspace, month);
     if (!activePolicy) {
       throw businessError(409, "PAYROLL_POLICY_NOT_PUBLISHED", "该月份没有已发布的计薪规则，不能生成工资草稿。");
     }
@@ -754,11 +780,14 @@ export function createAttendancePayrollService(dependencies = {}) {
     const prepared = employees.map((employee) => {
       const days = buildAttendanceDays({ workspace, employee, month });
       const pending = days.filter((day) => day.status === "pending_review");
-      for (const message of employeePayrollInputBlockers(employee, days, month, activePolicy)) {
+      const { estimate: calculation, issue } = resolveWorkdayPayroll({
+        workspace, employee, days, month, asOf: calculationAsOf,
+      });
+      for (const message of employeePayrollInputBlockers(employee, days, issue)) {
         blockers.push({ employeeId: employee.id, message });
       }
       if (pending.length) blockers.push({ employeeId: employee.id, message: `${pending.length} 天考勤待复核` });
-      return { employee, days };
+      return { employee, calculation };
     });
     if (blockers.length) {
       const error = businessError(409, "PAYROLL_DRAFT_BLOCKED", "存在未完成的员工档案或考勤复核，不能生成工资草稿。");
@@ -796,8 +825,8 @@ export function createAttendancePayrollService(dependencies = {}) {
       createdAt: changedAt,
       updatedAt: changedAt,
     };
-    const payrollLines = prepared.map(({ employee, days }) => {
-      const calculation = calculatePayrollEstimate({ employee, days, policyVersion: activePolicy, asOf: calculationAsOf, month });
+    const basis = payrollAttendanceBasis(workspace, month, employees.map(employee => employee.id));
+    const payrollLines = prepared.map(({ employee, calculation }) => {
       return withWithholding({
         id: `PAYL-${randomUUID()}`,
         payrollRunId: payrollRun.id,
@@ -812,13 +841,18 @@ export function createAttendancePayrollService(dependencies = {}) {
         otherDeduction: 0,
         grossWage: calculation.grossWage,
         netWage: calculation.netWage,
-        calculation,
+        calculation: { ...calculation, attendanceBasis: basis.get(employee.id) },
         createdAt: changedAt,
         updatedAt: changedAt,
       }, { employee, month, policy: activePolicy.policy });
     });
+    const expectedAttendance = {
+      punches: [...basis.values()].flatMap(entry => entry.punches).sort(),
+      reviews: Object.assign({}, ...[...basis.values()].map(entry => entry.reviews)),
+    };
     return workspace.attendancePayrollRepository.createPayrollRun({
       workspace,
+      expectedAttendance,
       payrollRun,
       payrollLines,
       expectedLatestRevision: revision - 1,
@@ -845,6 +879,10 @@ export function createAttendancePayrollService(dependencies = {}) {
     const leaveDeduction = payrollMoney(body.leaveDeduction, "leaveDeduction");
     const otherDeduction = payrollMoney(body.otherDeduction, "otherDeduction");
     const previousValues = adjustmentValues(current);
+    // The persisted values alone cannot detect a stale browser that read an older draft.
+    if (Object.keys(previousValues).some(key => body.expectedValues?.[key] !== previousValues[key])) {
+      throw businessError(409, "PAYROLL_LINE_ADJUSTMENT_CONFLICT", "工资明细已变化，请重新核对三项金额。");
+    }
     const newValues = { performanceAward, leaveDeduction, otherDeduction };
     const evidenceAttachmentIds = uniqueTextList(body.evidenceAttachmentIds);
     const amountChanged = Object.keys(newValues).some(
@@ -940,11 +978,26 @@ export function createAttendancePayrollService(dependencies = {}) {
   async function transitionPayrollRun({ workspace, payrollRunId, action, body = {}, operatorId } = {}) {
     const current = (workspace.payrollRuns ?? []).find((run) => run.id === payrollRunId);
     if (!current) throw businessError(404, "PAYROLL_RUN_NOT_FOUND", "工资批次不存在。");
+    const paymentReference = cleanText(body.paymentReference);
+    if (action === "payment" && current.status === "paid" && paymentReference &&
+      cleanText(current.paymentReference) === paymentReference && cleanText(current.paidBy) === cleanText(operatorId)) {
+      return {
+        payrollRun: current,
+        payrollLines: (workspace.payrollLines ?? []).filter((line) => line.payrollRunId === current.id),
+        replayed: true,
+      };
+    }
+    if ((workspace.payrollRuns ?? []).some((run) => run.payrollMonth === current.payrollMonth && run.status === "paid")) {
+      throw businessError(409, "PAYROLL_MONTH_ALREADY_PAID", "该月已确认发薪，后续更正或补发须关联原批次另行办理。");
+    }
+    if ((workspace.payrollRuns ?? []).some(run => run.payrollMonth === current.payrollMonth && Number(run.revision) > Number(current.revision))) {
+      throw businessError(409, "PAYROLL_RUN_SUPERSEDED", "该月已有新工资版本，请重新读取并核对最新批次。");
+    }
     const targetStatus = { review: "reviewed", lock: "locked", payment: "paid" }[action];
     if (!targetStatus || !payrollRunTransitions[current.status]?.has(targetStatus)) {
       throw businessError(409, "PAYROLL_RUN_TRANSITION_INVALID", "工资批次当前状态不允许执行该操作。");
     }
-    if (targetStatus === "paid" && !cleanText(body.paymentReference)) {
+    if (targetStatus === "paid" && !paymentReference) {
       throw businessError(400, "PAYROLL_PAYMENT_REFERENCE_REQUIRED", "确认发薪必须填写付款凭证编号。");
     }
     const changedAt = now().toISOString();
@@ -957,7 +1010,7 @@ export function createAttendancePayrollService(dependencies = {}) {
       lockedAt: targetStatus === "locked" ? changedAt : current.lockedAt,
       paidBy: targetStatus === "paid" ? operatorId : current.paidBy,
       paidAt: targetStatus === "paid" ? changedAt : current.paidAt,
-      paymentReference: targetStatus === "paid" ? cleanText(body.paymentReference) : current.paymentReference,
+      paymentReference: targetStatus === "paid" ? paymentReference : current.paymentReference,
       updatedAt: changedAt,
     };
     return workspace.attendancePayrollRepository.transitionPayrollRun({
@@ -989,7 +1042,10 @@ export function createAttendancePayrollService(dependencies = {}) {
     const latestByMonth = new Map();
     for (const item of allItems) {
       if (!new Set(["reviewed", "locked", "paid"]).has(item.payrollRun.status)) continue;
-      if (!latestByMonth.has(item.payrollRun.payrollMonth)) latestByMonth.set(item.payrollRun.payrollMonth, item);
+      const current = latestByMonth.get(item.payrollRun.payrollMonth);
+      if (!current || (item.payrollRun.status === "paid" && current.payrollRun.status !== "paid")) {
+        latestByMonth.set(item.payrollRun.payrollMonth, item);
+      }
     }
     const yearEndSettlement = [...latestByMonth.values()].reduce((sum, item) => ({
       insuranceDeposit: round(sum.insuranceDeposit + nonNegativeNumber(item.payrollLine.calculation?.withholding?.insuranceDepositWithheld), 2),
@@ -1131,7 +1187,12 @@ export function buildAttendanceDays({ workspace, employee, month } = {}) {
         : approved
           ? LEGACY_REVIEWED_ATTENDANCE_MINUTE_VERSION
           : minuteEvidence.version;
-      const status = rejected
+      const newPunches = Boolean(review && sorted.some(punch => Array.isArray(review.reviewedPunchIds)
+        ? !review.reviewedPunchIds.includes(punch.id)
+        : Date.parse(punch.createdAt) > Date.parse(review.reviewedAt)));
+      // Keep the confirmed snapshot for comparison. It no longer clears payroll readiness.
+      const invalidMinutes = !Number.isInteger(workMinutes) || workMinutes < 0 || workMinutes > 1440;
+      const status = newPunches || invalidMinutes ? "pending_review" : rejected
         ? "rejected"
         : reviewStatus === "approved" || reviewStatus === "adjusted"
           ? "reviewed"
@@ -1160,7 +1221,8 @@ export function buildAttendanceDays({ workspace, employee, month } = {}) {
         },
         workHours: round(workMinutes / 60, 2),
         status,
-        statusLabel: status === "normal"
+        reviewNeedsUpdate: newPunches,
+        statusLabel: newPunches ? "复核后新增打卡" : invalidMinutes ? "工时异常，待复核" : status === "normal"
           ? "正常"
           : status === "reviewed"
             ? "已复核"
@@ -1373,7 +1435,10 @@ function nextPayrollMonth(month) {
 }
 
 function withWithholding(line, { employee, month, policy }) {
-  const withholding = resolveNewHireWithholding({ employee, month, netWage: line.netWage, policy });
+  const deposit = line.calculation?.newHireInsuranceDeposit ?? policy.newHireInsuranceDeposit;
+  const withholding = resolveNewHireWithholding({
+    employee, month, netWage: line.netWage, policy: { ...policy, newHireInsuranceDeposit: deposit },
+  });
   return { ...line, calculation: { ...(line.calculation ?? {}), withholding } };
 }
 
@@ -1510,6 +1575,68 @@ function assessAttendanceSource({ workspace, providerKey, rangeStart, rangeEnd, 
 function timestampInsideHalfOpenRange(value, rangeStart, rangeEnd) {
   const timestamp = Date.parse(value);
   return timestamp >= Date.parse(rangeStart) && timestamp < Date.parse(rangeEnd);
+}
+
+// The batch has one reference policy for display. Only the effective policy on each
+// workday can supply that day's rate, even when the first version begins mid-month.
+function findMonthPayrollPolicy(workspace, month) {
+  const { startDate, endDate } = payrollMonthDateBounds(month);
+  return findActivePayrollPolicy(workspace, startDate) ??
+    (workspace.payrollPolicyVersions ?? []).filter((item) => item.status === "published"
+      && item.effectiveFrom >= startDate && item.effectiveFrom <= endDate)
+      .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0] ?? null;
+}
+
+function resolveWorkdayPayroll({ workspace, employee, days, month, asOf }) {
+  const groups = new Map();
+  for (const day of days) {
+    const policyVersion = findActivePayrollPolicy(workspace, day.workDate);
+    const key = payrollPositionOn(employee, day.workDate);
+    if (!policyVersion || !resolvePayrollPositionRate(policyVersion, key)) {
+      return { estimate: null, issue: day.workDate + " 缺少当日有效的工资岗位或费率" };
+    }
+    const id = JSON.stringify([policyVersion.id, key]);
+    if (!groups.has(id)) groups.set(id, { policyVersion, key, workdays: [] });
+    groups.get(id).workdays.push(day);
+  }
+  if (!groups.size) return { estimate: null, issue: "" };
+  const parts = [...groups.values()].map(({ policyVersion, key, workdays }) => {
+    const part = calculatePayrollEstimate({
+      employee: { ...employee, payrollPositionKey: key }, days: workdays, policyVersion, month, asOf,
+    });
+    return {
+      ...part,
+      workDates: workdays.map(day => day.workDate),
+      newHireInsuranceDeposit: nonNegativeNumber(policyVersion.policy.newHireInsuranceDeposit),
+    };
+  });
+  // No unapproved proration, double monthly awards or guessed defaults for a transfer.
+  const first = parts[0];
+  if (parts.some(part => part.performanceAward !== first.performanceAward
+    || part.seniorityAward !== first.seniorityAward
+    || (employee.hireDate?.slice(0, 7) === month && part.newHireInsuranceDeposit !== first.newHireInsuranceDeposit))) {
+    return { estimate: null, issue: "当月不同计薪区间的月度绩效、工龄奖或押金标准不同，须先核对月度规则" };
+  }
+  const estimate = { ...first };
+  estimate.rateSegments = parts.map(part => ({
+    policyVersionId: part.policyVersionId, policyVersionLabel: part.policyVersionLabel, workDates: part.workDates,
+    payrollPositionKey: part.payrollPositionKey, positionName: part.positionName, calculationMode: part.calculationMode,
+    baseHourlyWage: part.baseHourlyWage, positionAllowanceHourly: part.positionAllowanceHourly, dailyWage: part.dailyWage,
+    totalWorkMinutes: part.totalWorkMinutes, baseWage: part.baseWage, positionAllowance: part.positionAllowance,
+    overtimeWage: part.overtimeWage,
+  }));
+  delete estimate.workDates;
+  if (parts.length > 1) {
+    for (const field of ["totalWorkMinutes", "attendanceDayCount", "regularMinutes", "overtimeMinutes",
+      "allowanceWorkMinutes", "baseWage", "positionAllowance", "overtimeWage"]) {
+      estimate[field] = round(parts.reduce((sum, part) => sum + part[field], 0), 2);
+    }
+    estimate.attendanceMinuteEvidence = parts.flatMap(part => part.attendanceMinuteEvidence);
+    estimate.grossWage = round(estimate.baseWage + estimate.positionAllowance + estimate.overtimeWage
+      + first.performanceAward + first.seniorityAward, 2);
+    estimate.netWage = estimate.grossWage;
+  }
+  return { estimate, issue: "" };
 }
 
 function findActivePayrollPolicy(workspace, effectiveDate) {
@@ -1672,7 +1799,7 @@ function employeeDepartureDate(employee = {}) {
   return normalizeSourceLocalDate("", departedAt);
 }
 
-function employeePayrollInputBlockers(employee = {}, days = [], month, policyVersion = null) {
+function employeePayrollInputBlockers(employee = {}, days = [], issue = "") {
   const blockers = [];
   const hireDate = cleanText(employee.hireDate);
   const departureDate = employeeDepartureDate(employee);
@@ -1682,9 +1809,7 @@ function employeePayrollInputBlockers(employee = {}, days = [], month, policyVer
   if (!hireDate) blockers.push("入职日期未维护");
   if (isDeparted(employee) && !departureDate) blockers.push("离职时间未维护");
   if (!cleanText(employee.payrollPositionKey)) blockers.push("工资岗位未维护");
-  else if (policyVersion && !resolvePayrollPositionRate(policyVersion, employee.payrollPositionKey)) {
-    blockers.push("工资岗位未包含在本月计薪规则中");
-  }
+  else if (issue) blockers.push(issue);
   if (!days.length) blockers.push("本月无已关联打卡");
   if (hireDate && days.some((day) => day.workDate < hireDate)) blockers.push("存在入职日期前的打卡");
   if (departureDate && days.some((day) => day.workDate > departureDate)) blockers.push("存在离职日期后的打卡");
@@ -1795,47 +1920,37 @@ function payrollCalculationAsOf(month, currentDate) {
   return currentDate.getTime() < monthEnd.getTime() ? new Date(currentDate) : monthEnd;
 }
 
-function findVerifiedAttendanceImports(workspace, month) {
-  const payrollMonthRange = payrollMonthTimestampRange(month);
-  return (workspace?.attendanceImportBatches ?? []).filter((batch) =>
+function buildVerifiedAttendanceImportCoverage(workspace, month, asOf) {
+  const { rangeStart, rangeEnd } = payrollMonthTimestampRange(month);
+  const coverage = assessAttendanceImportCoverage(workspace, { rangeStart, rangeEnd, asOf });
+  const periodClosed = asOf.getTime() >= Date.parse(rangeEnd);
+  return { ...coverage, periodClosed, complete: periodClosed && coverage.gapCount === 0 };
+}
+
+function assessAttendanceImportCoverage(workspace, { rangeStart, rangeEnd, asOf }) {
+  const verifiedImports = (workspace?.attendanceImportBatches ?? []).filter(batch =>
     cleanText(batch.status) === "completed" &&
     nonNegativeNumber(batch.fetchedCount) > 0 &&
     nonNegativeNumber(batch.unmatchedCount) === 0 &&
-    timestampRangesOverlap(
-      batch.rangeStart,
-      batch.rangeEnd,
-      payrollMonthRange.rangeStart,
-      payrollMonthRange.rangeEnd,
-    ),
+    timestampRangesOverlap(batch.rangeStart, batch.rangeEnd, rangeStart, rangeEnd),
   );
-}
-
-function buildVerifiedAttendanceImportCoverage(workspace, month, asOf) {
-  const monthRange = payrollMonthTimestampRange(month);
-  const verifiedImports = findVerifiedAttendanceImports(workspace, month);
-  const monthStart = Date.parse(monthRange.rangeStart);
-  const monthEnd = Date.parse(monthRange.rangeEnd);
-  const periodClosed = asOf.getTime() >= monthEnd;
+  const start = Date.parse(rangeStart);
+  const end = Date.parse(rangeEnd);
   const intervals = verifiedImports
-    .map((batch) => ({
-      start: Math.max(monthStart, Date.parse(batch.rangeStart)),
-      end: Math.min(monthEnd, Date.parse(batch.rangeEnd), Date.parse(batch.completedAt), asOf.getTime()),
+    .map(batch => ({
+      start: Math.max(start, Date.parse(batch.rangeStart)),
+      end: Math.min(end, Date.parse(batch.rangeEnd), Date.parse(batch.completedAt), asOf.getTime()),
     }))
-    .filter((interval) => Number.isFinite(interval.start) && Number.isFinite(interval.end) && interval.end > interval.start)
+    .filter(interval => Number.isFinite(interval.start) && Number.isFinite(interval.end) && interval.end > interval.start)
     .sort((left, right) => left.start - right.start || left.end - right.end);
-  let cursor = monthStart;
+  let cursor = start;
   let gapCount = 0;
   for (const interval of intervals) {
     if (interval.start > cursor) gapCount += 1;
     if (interval.end > cursor) cursor = interval.end;
   }
-  if (cursor < monthEnd) gapCount += 1;
-  return {
-    verifiedImports,
-    periodClosed,
-    complete: periodClosed && intervals.length > 0 && gapCount === 0 && cursor >= monthEnd,
-    gapCount,
-  };
+  if (cursor < end) gapCount += 1;
+  return { verifiedImports, gapCount };
 }
 
 function timestampRangesOverlap(leftStart, leftEnd, rightStart, rightEnd) {
@@ -1884,12 +1999,11 @@ function formatLocalTime(value) {
   }).format(new Date(value));
 }
 
-function nonNegativeInteger(value, fieldName) {
-  const number = Number(value);
-  if (!Number.isInteger(number) || number < 0) {
-    throw businessError(400, "ATTENDANCE_REVIEW_MINUTES_INVALID", `${fieldName} 必须是非负整数。`);
+function reviewMinutes(value) {
+  if (!Number.isInteger(value) || value < 0 || value > 1440) {
+    throw businessError(400, "ATTENDANCE_REVIEW_MINUTES_INVALID", "单日确认工时必须在 0 到 1,440 分钟之间，且为整数。");
   }
-  return number;
+  return value;
 }
 
 function nonNegativeNumber(value) {

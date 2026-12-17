@@ -1,11 +1,11 @@
 import { normalizeReleaseIdentity } from "../../shared/releaseIdentity.js";
 
 export const releaseIdentity = normalizeReleaseIdentity({
-  commit: import.meta.env.VITE_ERP_RELEASE_COMMIT,
-  target: import.meta.env.VITE_ERP_RELEASE_TARGET,
-  version: import.meta.env.VITE_ERP_RELEASE_VERSION,
-  lockDigest: import.meta.env.VITE_ERP_RELEASE_LOCK_DIGEST,
-  builtAt: import.meta.env.VITE_ERP_RELEASE_BUILT_AT,
+  commit: import.meta.env?.VITE_ERP_RELEASE_COMMIT,
+  target: import.meta.env?.VITE_ERP_RELEASE_TARGET,
+  version: import.meta.env?.VITE_ERP_RELEASE_VERSION,
+  lockDigest: import.meta.env?.VITE_ERP_RELEASE_LOCK_DIGEST,
+  builtAt: import.meta.env?.VITE_ERP_RELEASE_BUILT_AT,
 });
 
 export function exposeReleaseIdentity(identity = releaseIdentity, root = document.documentElement) {

@@ -1,5 +1,5 @@
 import { getRawMaterialLabelMismatchFields } from "../../shared/rawMaterialLabelVerification.js";
-import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll } from "./rawMaterialWholeRollPolicy.js";
+import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "./rawMaterialWholeRollPolicy.js";
 
 export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
   const { action, now, operatorName, options = {} } = input;
@@ -54,6 +54,7 @@ export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
     if (!rollId || !matchResult) return item;
     const targetRoll = (item.rolls ?? []).find(roll => roll.id === rollId);
     if (!targetRoll || !isPendingStickConfirmRoll(targetRoll)) return item;
+    if (matchResult === "matched" && !rawMaterialRollWidthCm(targetRoll, item)) return item;
     const expectedLabelVersion = Number(options.expectedLabelVersion);
     if (!Number.isInteger(expectedLabelVersion) || expectedLabelVersion !== Math.max(1, Number(targetRoll.labelVersion) || 1)) return item;
     const targetVerification = buildLocalLabelVerification(item, targetRoll, options, matchResult, operatorName, now);
@@ -107,6 +108,7 @@ export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
           rollCount: gate.rollCount,
           printedLabelCount: gate.printedLabelCount,
           pendingStickConfirmCount: gate.pendingStickConfirmCount,
+          missingWidthCount: gate.missingWidthCount,
         },
       });
     }

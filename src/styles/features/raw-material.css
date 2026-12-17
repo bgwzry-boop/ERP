@@ -1601,3 +1601,24 @@
   }
 }
 
+
+/* Keep the receiving queue readable alongside a wide review pane. */
+.raw-material-workbench.is-receiving-view > .raw-material-list-panel {
+  container: receipt-queue / inline-size;
+}
+@container receipt-queue (max-width: 680px) {
+  .raw-material-list-panel .raw-material-inbound-table .data-row {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 72px 102px;
+  }
+  .raw-material-list-panel .raw-material-inbound-table .data-row > span:nth-child(5) {
+    display: none;
+  }
+  .raw-material-list-panel .raw-material-filter-bar input { min-width: 0; max-width: 100%; }
+}
+@container receipt-queue (max-width: 380px) {
+  .raw-material-list-panel .raw-material-inbound-table .data-row {
+    grid-template-columns: minmax(0, 1fr) 70px 100px;
+  }
+  .raw-material-list-panel .raw-material-inbound-table .data-row > span:nth-child(2) { display: none; }
+  .raw-material-list-panel .operational-panel-header { flex-wrap: wrap; gap: 6px; }
+}

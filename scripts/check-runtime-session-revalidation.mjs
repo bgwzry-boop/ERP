@@ -206,6 +206,21 @@ try {
 
   sessionStorage.setItem(seedAuthStorageKey, JSON.stringify(runtimeAuthState.session));
   state.auth = runtimeAuthState;
+  let resolveOldFailure;
+  const oldActions = createRuntimeAuthActions(createActionDependencies({
+    state,
+    revalidateRuntimeSession: () => new Promise((resolve) => { resolveOldFailure = resolve; }),
+  }));
+  const pendingFailure = oldActions.revalidateRuntimeUserSession();
+  const newSession = { ...runtimeAuthState.session, accessToken: "new-session" };
+  state.auth = { ...runtimeAuthState, session: newSession };
+  sessionStorage.setItem(seedAuthStorageKey, JSON.stringify(newSession));
+  resolveOldFailure(revokedResult);
+  assert.equal((await pendingFailure).stale, true);
+  assert.equal(state.auth.session, newSession, "a late rejection must leave the new user signed in");
+  assert.equal(readStoredSeedSession(sessionStorage).accessToken, newSession.accessToken);
+  sessionStorage.setItem(seedAuthStorageKey, JSON.stringify(runtimeAuthState.session));
+  state.auth = runtimeAuthState;
   let resolveStateChangedRevalidation;
   const sameTokenActions = createRuntimeAuthActions(createActionDependencies({
     state,

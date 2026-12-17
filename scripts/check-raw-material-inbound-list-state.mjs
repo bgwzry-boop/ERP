@@ -30,7 +30,7 @@ assert.equal(
 const inbounds = [
   {
     id: "RMI-1", supplierName: "白侯供应商", status: "已打印待贴标", materialType: "袋料",
-    rolls: [{ id: "ROLL-1", inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }, { id: "ROLL-2", inventoryStatus: "机边领用" }],
+    rolls: [{ id: "ROLL-1", inventoryStatus: "可用", labelStatus: "已贴标/可用库存" }, { id: "ROLL-2", inventoryStatus: "机边领用" }, { id: "ROLL-PENDING", inventoryStatus: "不可用", labelStatus: "已打印待贴标" }],
     rawMaterialSplitRecords: [{ splitRecordId: "SPLIT-1" }],
   },
   { id: "RMI-2", supplierName: "红色供应商", status: "已识别待复核", rolls: [{ id: "ROLL-3", inventoryStatus: "余料待复核" }] },

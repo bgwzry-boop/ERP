@@ -39,7 +39,12 @@ export async function notifyRuntimeAuthInvalidationForResponse(response, options
   const error = await readResponseJsonClone(response);
   const invalidation = getRuntimeAuthInvalidation({ ...options, error, status: response.status });
   if (invalidation) {
-    dispatchRuntimeAuthInvalidation(invalidation);
+    const token = (options.authState?.session ?? options.session)?.accessToken;
+    // Scope the notification to its originating request without publishing the credential.
+    dispatchRuntimeAuthInvalidation({
+      ...invalidation,
+      matchesSession: (candidate) => Boolean(token) && candidate?.accessToken === token,
+    });
     return invalidation;
   }
   const session = options.authState?.session;

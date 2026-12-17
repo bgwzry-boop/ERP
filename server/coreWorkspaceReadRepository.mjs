@@ -203,6 +203,8 @@ export function normalizeCoreWorkspaceState(value) {
     employeeMachineAssignments: rows.employeeMachineAssignments.map(toEmployeeMachineAssignment),
     machineCapacityBaselines: rows.machineCapacityBaselines.map(toMachineCapacityBaseline),
     originalOrders: rows.originalOrders.map(toOriginalOrder),
+    orderLineInstructions: Object.fromEntries(rows.orderLines.filter(row => row.instructions_json?.draftLineId)
+      .map(row => [clean(row.id), object(row.instructions_json)])),
     orderLines: rows.orderLines.map((row) =>
       toOrderLine(
         row,
@@ -461,6 +463,7 @@ function toEmployee(row) {
     birthDate: clean(row.birth_date),
     hireDate: clean(row.hire_date),
     payrollPositionKey: clean(row.payroll_position_key),
+    payrollPositionHistory: row.payroll_position_history_json ?? [],
     baseHourlyWage: number(row.base_hourly_wage),
     positionAllowanceHourly: number(row.position_allowance_hourly),
     wageEffectiveFrom: clean(row.wage_effective_from),
@@ -564,6 +567,7 @@ function toOrderLine(row, priceSnapshot, reservations) {
     originalQty: integer(row.original_qty),
     qtyBasis: clean(row.qty_basis) || "pieces",
     incomingRollCount: row.incoming_roll_count == null ? null : integer(row.incoming_roll_count),
+    note: clean(row.instructions_json?.customerNote),
     splitFromOrderLineId: clean(row.split_from_order_line_id),
     latest: timestamp(row.latest_needed_at) || "待确认",
     latestNeededAt: timestamp(row.latest_needed_at),

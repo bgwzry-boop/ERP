@@ -1,5 +1,7 @@
 import {assertConsumptionProductionCurrent,readConsumptionProductionConstraints} from "./rawMaterialConsumptionProductionGuard.mjs";
 import { buildRawMaterialRollListResponse } from "./services/rawMaterialRollReadProjectionService.mjs";
+import { buildSupplierReturnStockResponse, readSupplierReturnRollCode } from "./services/rawMaterialSupplierReturnReadService.mjs";
+import { supplierReturnStaged } from "../shared/rawMaterialSupplierReturnStock.js";
 import { mergeRawMaterialCurrentInbound } from "../shared/rawMaterialCurrentInbound.js";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 import { createPostgresTransactionExecutor } from "./postgresTransactionExecutor.mjs";
@@ -87,6 +89,9 @@ export function createLocalRawMaterialInboundRepository(options = {}) {
     listRawMaterialRolls({ workspace, query } = {}) {
       return buildRawMaterialRollListResponse(workspace?.rawMaterialInbounds, query);
     },
+    listSupplierReturnStock({ workspace, query, access } = {}) {
+      return buildSupplierReturnStockResponse(workspace?.rawMaterialInbounds, query, access);
+    },
     listRawMaterialInbounds({ workspace, query } = {}) {
       return buildRawMaterialInboundListResponse(workspace?.rawMaterialInbounds, query);
     },
@@ -164,6 +169,23 @@ export function createPostgresRawMaterialInboundRepository(options = {}) {
     async listRawMaterialRolls({ query } = {}) {
       const builtQuery = buildListRawMaterialInboundPayloadsQuery({});
       return buildRawMaterialRollListResponse(await queryJson(builtQuery.text, builtQuery.values), query);
+    },
+    async listSupplierReturnStock({ query, access = {} } = {}) {
+      const rollCode = readSupplierReturnRollCode(query);
+      const inbounds = await queryJson(`
+        SELECT COALESCE(json_agg(payload_json || jsonb_build_object('revision', revision)), '[]'::json) AS result
+        FROM raw_material_inbounds
+        WHERE status <> '已作废' AND (
+          ($1::boolean AND $2 <> '' AND status = '退货单已复核') OR
+          EXISTS (
+            SELECT 1 FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(payload_json->'rolls') = 'array' THEN payload_json->'rolls' ELSE '[]'::jsonb END
+            ) AS roll
+            WHERE roll->>'inventoryStatus' = $3 OR ($2 <> '' AND upper(btrim(roll->>'id')) = $2)
+          )
+        )
+      `, [Boolean(access.canStage), rollCode, supplierReturnStaged]);
+      return buildSupplierReturnStockResponse(inbounds, query, access);
     },
     async listRawMaterialInbounds({ query } = {}) {
       const builtQuery = buildListRawMaterialInboundPayloadsQuery({ query });
@@ -267,7 +289,7 @@ export function createPostgresRawMaterialInboundRepository(options = {}) {
       } : null;
       const consumptionConstraints = await readConsumptionProductionConstraints(queryJson, findRawMaterialInbound(input.workspace, input.inboundId), result.inbound);
       if (consumptionConstraints.length && !options.idempotentTransactionJson && !postgresClient?.idempotentTransactionJson) {
-        throw Object.assign(new Error("关联生产任务的原料消耗必须通过具有共享事务锁的数据库执行器。"), {statusCode:503,code:"RAW_MATERIAL_CONSUMPTION_ATOMIC_EXECUTOR_REQUIRED"});
+        throw Object.assign(new Error("关联生产任务的领料或消耗必须通过具有共享事务锁的数据库执行器。"), {statusCode:503,code:"RAW_MATERIAL_CONSUMPTION_ATOMIC_EXECUTOR_REQUIRED"});
       }
       const builtQuery = buildUpsertRawMaterialInboundPayloadTransactionQuery(
         { ...result.inbound, revision: result.expectedRevision },
@@ -283,7 +305,9 @@ export function createPostgresRawMaterialInboundRepository(options = {}) {
             operatorId: input.operatorId,
             targetType: "raw_material_inbound",
             targetId: input.inboundId,
-            resourceLocks: [...consumptionConstraints.map(link=>`order-line:${link.orderLineId}`), `raw-material:${input.inboundId}`, ...(sourceReturnInboundId ? [`raw-material:${sourceReturnInboundId}`] : [])],
+            resourceLocks: [...consumptionConstraints.flatMap(link => [
+              `order-line:${link.orderLineId}`, ...(link.taskId ? [`production-task:${link.taskId}`] : []),
+            ]), `raw-material:${input.inboundId}`, ...(sourceReturnInboundId ? [`raw-material:${sourceReturnInboundId}`] : [])],
             query: {...builtQuery, orderLineLockIds:consumptionConstraints.map(link=>link.orderLineId)},
           }),
         ),

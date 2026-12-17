@@ -2,6 +2,8 @@ import { isStockOrderType, REPLENISHMENT_FULFILLMENT } from "../../shared/orderR
 import { makeFulfillment, makeOrderLine } from "./officeRecordFactories.js";
 import { enrichDraftRow } from "../lib/orderDraftProjection.js";
 import {
+  draftPrintProduct,
+  isCustomPrintDraft,
   findCustomerByName,
   findStockForDraft,
   getDraftBlockingRows,
@@ -28,9 +30,10 @@ export function getDraftSaveTodoInput(draftRows) {
   };
 }
 
-export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, fulfillments, customers = [], resolveAmount }) {
+export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, fulfillments, customers = [], resolveAmount, inventoryChecks }) {
   const checkedRows = draftRows.map((row) => {
     const checked = enrichDraftRow(row, inventoryRecords);
+    if (inventoryChecks?.has(row.id)) Object.assign(checked, inventoryChecks.get(row.id));
     if (resolveAmount) {
       const amount = resolveAmount(row);
       if (!Number.isFinite(amount) || amount < 0) throw new TypeError("Confirmed amount is invalid");
@@ -38,16 +41,18 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
     }
     return checked;
   });
-  const demandByStock = new Map();
-  for (const row of checkedRows.filter(item => isStockOrderType(item.orderType) && item.inventory === "可用")) {
-    const stock = findStockForDraft(row, inventoryRecords);
-    if (!stock) continue;
-    const group = demandByStock.get(stock) ?? { rows: [], qty: 0 };
-    group.rows.push(row); group.qty += Number(row.qty); demandByStock.set(stock, group);
-  }
-  for (const [stock, { rows, qty }] of demandByStock) {
-    const available = stock.inStock - stock.reserved - stock.locked - stock.pending;
-    if (!Number.isSafeInteger(qty) || qty > available) for (const row of rows) row.inventory = `缺货：同规格合计 ${qty} 个，可用 ${Math.max(0, available)} 个，转生产排产`;
+  if (!inventoryChecks) {
+    const demandByStock = new Map();
+    for (const row of checkedRows.filter(item => isStockOrderType(item.orderType) && item.inventory === "可用")) {
+      const stock = findStockForDraft(row, inventoryRecords);
+      if (!stock) continue;
+      const group = demandByStock.get(stock) ?? { rows: [], qty: 0 };
+      group.rows.push(row); group.qty += Number(row.qty); demandByStock.set(stock, group);
+    }
+    for (const [stock, { rows, qty }] of demandByStock) {
+      const available = stock.inStock - stock.reserved - stock.locked - stock.pending;
+      if (!Number.isSafeInteger(qty) || qty > available) for (const row of rows) row.inventory = `缺货：同规格合计 ${qty} 个，可用 ${Math.max(0, available)} 个，转生产排产`;
+    }
   }
   const blockingRows = getDraftBlockingRows(checkedRows);
   if (blockingRows.length) {
@@ -66,7 +71,7 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
       orderNo,
       lineNo: String(index + 1).padStart(2, "0"),
       customerId: row.customerId || findCustomerByName(customers, row.customer)?.id || "C001",
-      product: row.product,
+      product: isCustomPrintDraft(row) ? draftPrintProduct(row) : row.product,
       size: row.size,
       color: row.color,
       handle: row.handle,
@@ -84,7 +89,8 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
       printColor: row.printColor === "非印刷" ? "" : row.printColor,
       artworkStatus: row.artworkStatus,
       artworkAttachment: row.artworkAttachment,
-      note: getDraftNote(row),
+      // Goods labels and public documents use this field. Keep private text out.
+      note: getDraftNote({ ...row, note: row.customerNote ?? row.note }),
       handleColor: getOptionalColor(row.handleColor),
       qtyBasis: row.qtyBasis,
       incomingRollCount: row.incomingRollCount,

@@ -16,7 +16,7 @@ const service = createOrderDraftCommandService({
   buildTodo(_workspace, input) {
     return { handled: false, ...input };
   },
-  confirmDraftOrder({ draftRows, orderLines = [], fulfillments = [], resolveAmount }) {
+  confirmDraftOrder({ draftRows, orderLines = [], fulfillments = [], resolveAmount, inventoryChecks }) {
     if (confirmationMode === "blocked") {
       return {
         blocked: true,
@@ -32,7 +32,7 @@ const service = createOrderDraftCommandService({
       orderNo,
       checkedRows: draftRows.map((row) => ({
         ...row,
-        inventory: shortageLineIds.has(row.id) ? "缺货：同规格合计 10 个，可用 0 个，转生产排产" : "可用",
+        inventory: inventoryChecks.get(row.id)?.inventory ?? "待确认",
         amount: resolveAmount(row),
       })),
       newLines: draftRows.map((row, index) => ({
@@ -247,6 +247,8 @@ async function checkConversationRecognition() {
 
 async function checkDraftSave() {
   const workspace = buildWorkspace();
+  workspace.attachments = [{ attachmentId: "ART-TEST", ownerType: "order_draft_line",
+    ownerId: "DRAFT-SERVICE-001:DRAFT-SERVICE-001-01", purpose: "print_artwork", status: "uploaded", hasContent: true }];
   const result = await service.saveOrderDraft({
     workspace,
     draftId: "DRAFT-SERVICE-001",
@@ -281,6 +283,7 @@ async function checkDraftSave() {
         printColor: "黑色",
         printSide: "single",
         artworkStatus: "uploaded",
+        artworkAttachment: { attachmentId: "ART-TEST" },
       }],
     },
   });
@@ -386,6 +389,7 @@ async function checkFieldReviewConfirmationGate() {
       idempotencyKey: "draft-confirm-reviewed-field-001",
       lines: [{
         ...buildRequestLine(),
+        size: "40*30*10",
         recognitionEvidence: {
           fieldReviews: [{ ...pendingReview, status: "confirmed", confirmationMethod: "accepted", confirmedValue: "40*30*10" }],
           dimensionEvidence: { original: "40+30", suggested: "40*30*10", requiresConfirmation: false, reviewStatus: "confirmed" },
@@ -901,9 +905,15 @@ function buildWorkspace() {
         size: "30*38*10",
         color: "红色",
         handle: "普通提",
+        style: "空白袋",
+        inStock: 120,
         reserved: 20,
-        available: 100,
+        locked: 0,
+        pending: 0,
       },
+      ...(!shortageLineIds.has("DRAFT-SERVICE-001-02") ? [{
+        id: "INV-WHITE", size: "30*38*10", color: "白色", handle: "普通提", style: "空白袋", inStock: 100,
+      }] : []),
     ],
     orderDrafts: [draft],
     orderLines: [],

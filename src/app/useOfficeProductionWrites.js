@@ -4,7 +4,7 @@ import {
 } from "../services/officeAttachmentInputs.js";
 import { createOfficeAttachment } from "../services/officeAttachmentLazyApi.js";
 import { isOfficeApiServerRequired } from "../services/officeAuthService.js";
-import { normalizeOrderType } from "../../shared/orderRouting.js";
+import { isDirectProductionOrderType, isReplenishmentRow } from "../../shared/orderRouting.js";
 import {
   completeOfficePackingTask,
   moveOfficeProductionMachineQueueItem,
@@ -435,15 +435,16 @@ export function createOfficeProductionWriteActions({
       await productionApi.reportOfficeProductionDailyProgress({
         authState,
         orderLine: line,
+        productionTaskId: payload.productionTaskId,
         dailyQualifiedQty: payload.dailyQualifiedQty ?? payload.qualifiedQty,
         exceptionQty: payload.exceptionQty,
         machineCount: payload.machineCount,
         operatorId: currentUserId,
         remark: payload.remark || `${currentUserDisplayName} 在${payload.entryLabel || "车间手机端"}提交跨日当日报数`,
-      }),
+      }, { serverRequired: Boolean(authState?.session?.accessToken) || serverRequired() }),
       { label: "生产当日报数", serverRequired },
     );
-    if (result.blocked) return withFeedback(result, formatBlockedFeedback("后端拒绝生产当日报数", result));
+    if (result.blocked) return withFeedback(result, result.uncertain ? result.error.message : formatBlockedFeedback("后端拒绝生产当日报数", result));
     const dailyProgress = {
       latestReportId: result.reportId,
       progressDate: result.progressDate,
@@ -794,7 +795,7 @@ export function createOfficeProductionWriteActions({
     if (!line) return withFeedback({ source: "ui_error", blocked: true }, "未找到对应订单明细，无法提交生产报工。");
     const inventoryItem = findProductionInventoryItem(line, inventoryRecordsRef.current);
     const task = payload.productionTask ?? line.productionTask;
-    const noStock = task?.taskType === "丝印" || normalizeOrderType(line.orderType) === "custom_special";
+    const noStock = task?.taskType === "丝印" || isDirectProductionOrderType(line.orderType);
     const signedServerRequired = () => Boolean(authState?.session?.accessToken) || serverRequired();
     if (!inventoryItem && !noStock && !signedServerRequired()) {
       return withFeedback(
@@ -810,6 +811,9 @@ export function createOfficeProductionWriteActions({
         productionTask: task,
         inventoryItem: noStock ? undefined : inventoryItem,
         qualifiedQty: payload.qualifiedQty,
+        previousQualifiedQty: payload.previousQualifiedQty,
+        additionalQualifiedQty: payload.additionalQualifiedQty,
+        quantityCorrectionReason: payload.quantityCorrectionReason,
         exceptionQty: payload.exceptionQty,
         machineCount: payload.machineCount,
         operatorId: currentUserId,
@@ -817,10 +821,11 @@ export function createOfficeProductionWriteActions({
       }, { serverRequired: signedServerRequired() }),
       { label: "生产报工", serverRequired: signedServerRequired },
     );
-    if (result.blocked) return withFeedback(result, formatBlockedFeedback("后端拒绝生产报工", result));
+    if (result.blocked) return withFeedback(result, result.uncertain ? result.error.message : formatBlockedFeedback("后端拒绝生产报工", result));
+    const replenished = !result.downstreamProductionTaskId && (result.orderLineStatus === "已入库" || isReplenishmentRow(line));
     setOrderLines((current) => current.map((item) =>
       item.id === result.orderLineId
-        ? { ...item, status: result.orderLineStatus, lineStatus: result.orderLineStatus, inventory: result.downstreamProductionTaskId ? "丝印完成待制袋" : "生产完成待打包" }
+        ? { ...item, status: result.orderLineStatus, lineStatus: result.orderLineStatus, inventory: result.downstreamProductionTaskId ? "丝印完成待制袋" : replenished ? "已入库" : "生产完成待打包" }
         : item,
     ));
     setInventoryRecords((current) => current.map((item) =>
@@ -828,7 +833,7 @@ export function createOfficeProductionWriteActions({
         ? {
             ...item,
             inStock: Number(item.inStock || 0) + result.qualifiedQty,
-            reserved: Number(item.reserved || 0) + result.qualifiedQty,
+            reserved: Number(item.reserved || 0) + (replenished || result.reservationId === "" ? 0 : result.qualifiedQty),
           }
         : item,
     ));
@@ -854,7 +859,7 @@ export function createOfficeProductionWriteActions({
         () => refreshInventoryRecords({ showToast: false }),
         () => refreshProductionPackingTaskLists({ showToast: false }),
       ],
-      result.downstreamProductionTaskId ? `已确认印完：${result.qualifiedQty} 个交给制袋，等待排产。` : noStock ? `已完成生产报工：合格 ${result.qualifiedQty} 个按订单进入打包。` : `已通过${sourceLabel}完成生产报工：合格 ${result.qualifiedQty} 个入库并占用给订单；机器计数只作为凭证，不参与库存。`,
+      result.downstreamProductionTaskId ? `已确认印完：${result.qualifiedQty} 个交给制袋，等待排产。` : replenished ? `已完成补库，合格 ${result.qualifiedQty} 个已入本厂成品库。` : noStock ? `已完成生产报工：合格 ${result.qualifiedQty} 个按订单进入打包。` : `已通过${sourceLabel}完成生产报工：合格 ${result.qualifiedQty} 个入库并占用给订单；机器计数只作为凭证，不参与库存。`,
       "生产报工已由后端提交，但订单、库存或生产 / 打包任务池刷新失败，请手动刷新。",
     );
   }

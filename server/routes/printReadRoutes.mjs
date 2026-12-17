@@ -64,14 +64,37 @@ export async function handlePrintReadRoutes({
 
   if (url.pathname === "/api/print-devices") {
     if (!requireActionPermission(response, permissionContext, "print.read")) return true;
+    const forRollLabels = url.searchParams.get("usage") === "raw_material_label";
+    if (forRollLabels && !requireActionPermission(response, permissionContext, writeActionPermissions.printRawMaterialInboundLabels)) return true;
     const items = await workspace.printDeviceRepository.listPrintDevices({
       workspace,
-      filters: {
+      filters: forRollLabels ? { status: "active", deviceType: "label_printer" } : {
         status: url.searchParams.get("status"),
         deviceType: url.searchParams.get("deviceType"),
         documentType: url.searchParams.get("documentType"),
       },
     });
+    if (forRollLabels) {
+      // The device list does not include field tests in PostgreSQL. Only expose
+      // the acceptance verdict for this paper, never QA evidence or driver URIs.
+      const candidates = items.filter(device => device.deviceType === "label_printer" && device.status === "active"
+        && device.paperWidthMm === 76 && device.paperHeightMm === 130 && device.settings?.driverMode === "system_printer");
+      const params = new URLSearchParams(url.searchParams);
+      params.set("pageSize", String(Math.min(50, Math.max(1, Math.trunc(Number(params.get("pageSize"))) || 50))));
+      const page = paginate(candidates, params);
+      const printers = await Promise.all(page.items.map(async device => {
+        const { printDeviceId, name, deviceType, status, paperWidthMm, paperHeightMm } = device;
+        const [latest] = await workspace.printerDeviceFieldTestRepository.listPrinterDeviceFieldTests({
+          workspace, filters: { printDeviceId, limit: 1 },
+        });
+        const ready = latest?.printDeviceId === printDeviceId && latest?.summary?.acceptance?.ready === true
+          && Date.parse(latest.checkedAt) >= Date.parse(device.updatedAt);
+        return { printDeviceId, name, deviceType, status, paperWidthMm, paperHeightMm,
+          latestFieldTestRecord: ready ? { printDeviceId, summary: { acceptance: { ready } } } : null };
+      }));
+      sendJson(response, 200, { ...page, items: printers });
+      return true;
+    }
     sendJson(response, 200, paginate(items, url.searchParams));
     return true;
   }

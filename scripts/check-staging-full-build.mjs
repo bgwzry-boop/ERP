@@ -1,35 +1,52 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { frontendForReleaseTarget, readMeta } from "./release-line-lib.mjs";
 
-const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const stagingDefault = packageJson.scripts?.["build:staging"] ?? "";
-const stagingFull = packageJson.scripts?.["build:staging:full"] ?? "";
-const stagingFirstRelease = packageJson.scripts?.["build:staging:first-release"] ?? "";
-
-assert.equal(stagingDefault, "npm run build:staging:full", "the default staging build must always select the full ERP profile");
-assert.match(stagingFull, /VITE_ERP_RUNTIME_MODE=test/);
-assert.match(stagingFull, /VITE_ERP_API_BASE_URL=\/api/);
-assert.match(stagingFull, /VITE_ERP_STAGING_AUTH_BYPASS=true/);
-assert.match(stagingFull, /VITE_ERP_STAGING_PREVIEW_USER_ID=U-MANAGER-A/);
-assert.match(stagingFull, /VITE_RAW_MATERIAL_FIRST_RELEASE=false/);
-assert.doesNotMatch(stagingFull, /VITE_RAW_MATERIAL_FIRST_RELEASE=true/);
-assert.match(stagingFirstRelease, /VITE_RAW_MATERIAL_FIRST_RELEASE=true/, "the explicit production-scope preview must remain separate from the full staging build");
-
-const assetsDirectory = new URL("../dist/assets/", import.meta.url);
-const javascriptFiles = readdirSync(assetsDirectory).filter((fileName) => fileName.endsWith(".js"));
-assert(javascriptFiles.length > 0, "the staging build did not produce JavaScript assets");
-const bundledSource = javascriptFiles
-  .map((fileName) => readFileSync(new URL(fileName, assetsDirectory), "utf8"))
-  .join("\n");
-
-// dist/assets is the internal root workbench, built before the complete-review app.
-// Its compatibility labels are not the public 4174 navigation labels; that entry
-// is independently checked by review:check and the controlled release identity.
-for (const requiredWorkbench of ["公共待办", "订单录入", "订单池", "生产/打包", "原材料", "基础资料"]) {
-  assert(
-    bundledSource.includes(requiredWorkbench),
-    `the full staging bundle is missing the ${requiredWorkbench} workbench`,
-  );
+export function checkStagingBuildScripts(scripts) {
+  const stagingFull = scripts["build:staging:full"] ?? "";
+  const stagingFirstRelease = scripts["build:staging:first-release"] ?? "";
+  assert.equal(scripts["build:staging"], "npm run build:staging:full", "the default staging build must always select the full ERP profile");
+  assert.match(stagingFull, /VITE_ERP_RUNTIME_MODE=test/);
+  assert.match(stagingFull, /VITE_ERP_OPERATION_MODE=test/);
+  assert.match(stagingFull, /VITE_ERP_API_BASE_URL=\/api/);
+  assert.match(stagingFull, /VITE_ERP_STAGING_AUTH_BYPASS=true/);
+  assert.match(stagingFull, /VITE_ERP_STAGING_PREVIEW_USER_ID=U-MANAGER-A/);
+  assert.match(stagingFull, /VITE_RAW_MATERIAL_FIRST_RELEASE=false/);
+  assert.doesNotMatch(stagingFull, /VITE_RAW_MATERIAL_FIRST_RELEASE=true|\bvite build\b|npm run build:formal\b/);
+  assert.match(stagingFull, /npm --prefix docs\/prototypes\/raw-material-roll-inventory-review run build\s*&&\s*npm run staging-full-build:check$/);
+  assert.match(stagingFirstRelease, /VITE_RAW_MATERIAL_FIRST_RELEASE=true/, "the explicit production-scope preview must remain separate from the full staging build");
 }
 
-console.log("Staging full-build check passed: the default staging command is full ERP, auth bypass is test-only, and all primary workbenches are bundled.");
+// Check the artifacts selected by the complete entry, never unrelated chunks
+// left over in the root dist or in a previous build's assets directory.
+export function checkStagingFullBuild(rootDir) {
+  const profile = frontendForReleaseTarget("staging");
+  assert.ok(profile?.appId, "complete review identity must be configured");
+  const webRoot = join(rootDir, profile.directory);
+  const html = readFileSync(join(webRoot, "index.html"), "utf8");
+  assert.equal(readMeta(html, "erp-app-id"), profile.appId, "wrong application in the review output");
+  assert.notEqual(readMeta(html, "erp-release-target"), "tencent-production", "the review cannot carry a production identity");
+  const entry = html.match(/<script\b[^>]*\bsrc=["']\/assets\/([\w.-]+\.js)["']/i)?.[1];
+  assert.ok(entry, "complete-review bootstrap script missing");
+  const readAsset = (name) => readFileSync(join(webRoot, "assets", name), "utf8");
+  const bootstrap = readAsset(entry);
+  assert.ok(bootstrap.includes(profile.appId) && bootstrap.includes("erpViewport"), "wrong application bootstrap");
+  const desktop = bootstrap.match(/\.\/(App-[\w-]+\.js)["'`]/)?.[1];
+  const mobile = bootstrap.match(/\.\/(FormalMobileEntry-[\w-]+\.js)["'`]/)?.[1];
+  assert.ok(desktop && mobile, "complete review must import separate desktop and mobile entries");
+  assert.ok(readAsset(mobile).length > 0, "missing mobile application");
+  const workspace = readAsset(desktop);
+  for (const view of ["shared-todos", "order-entry", "order-pool", "material-receiving", "roll-inventory", "production-tasks",
+    "packing-labels", "outbound-delivery", "supplier-month-end", "customer-records", "sales-prices"]) {
+    assert.ok(workspace.includes(view), `complete desktop build is missing ${view}`);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const project = fileURLToPath(new URL("../", import.meta.url));
+  checkStagingBuildScripts(JSON.parse(readFileSync(join(project, "package.json"), "utf8")).scripts);
+  checkStagingFullBuild(project);
+  console.log("Staging full-build check passed: complete desktop and mobile entries, full navigation, and test-only authentication.");
+}

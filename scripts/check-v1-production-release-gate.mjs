@@ -186,10 +186,15 @@ function checkWorkflow() {
     "$RUNNER_TEMP/erp-v1-production-release-input/",
     "ERP_V1_PRODUCTION_ENV_FILE_B64",
     "ERP_V1_FIELD_EVIDENCE_MANIFEST_B64",
+    "ERP_CONTROLLED_RELEASE_LOCK_B64",
     "npm audit --audit-level=high",
+    "npm run api:validate-openapi",
     "npm run db:postgres-live:check",
+    "npm run p1-postgres:check",
     "npm run object-storage:minio-live:check",
     "npm run e2e:core",
+    "npm run controlled-release:verify",
+    "run-controlled-release-postdeploy-check.mjs",
     "run-v1-release-candidate-check.mjs",
     "run-v1-go-live-suite.mjs",
     "assert-v1-production-release-gate.mjs",
@@ -201,10 +206,33 @@ function checkWorkflow() {
   assert.doesNotMatch(workflow, /push:/);
   assert.doesNotMatch(workflow, /continue-on-error:/);
   assert.doesNotMatch(workflow, /--allow-blocked-exit-zero/);
-  const yaml = spawnSync("ruby", ["-e", "require 'yaml'; YAML.safe_load(File.read(ARGV[0]), aliases: true)", workflowPath], {
+  const yaml = spawnSync("ruby", ["-e", `require 'yaml'; require 'json'
+    workflow = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+    puts JSON.generate(workflow.fetch('jobs').fetch('release-gate').fetch('steps'))`, workflowPath], {
     encoding: "utf8",
   });
   assert.equal(yaml.status, 0, yaml.stderr || "release workflow is not valid YAML");
+  const steps = JSON.parse(yaml.stdout);
+  const testIndex = steps.findIndex(step => /^npm test$/m.test(step.run ?? ""));
+  assert.ok(testIndex > 0, "production gate must run the full test suite");
+  const setup = steps.slice(0, testIndex).map(step => step.run).join("\n");
+  assert.match(setup, /^npm ci$/m);
+  assert.match(setup, /^npm ci --prefix docs\/prototypes\/raw-material-roll-inventory-review$/m);
+  assert.match(setup, /^npx playwright install chromium$/m);
+  const testScript = steps[testIndex].run;
+  const syntax = spawnSync("bash", ["-n"], { input: testScript, encoding: "utf8" });
+  assert.equal(syntax.status, 0, syntax.stderr);
+  const previewStart = testScript.indexOf("npm run review:dev");
+  const beforeStart = testScript.slice(0, previewStart);
+  assert.ok(previewStart > 0);
+  assert.match(beforeStart, /for port in 4174 8787;[\s\S]*?ss -H -ltn [\s\S]*?exit 1/);
+  assert.match(beforeStart, /trap stop_review EXIT/);
+  assert.match(beforeStart, /jobs -pr \| grep -Fxq "\$review_pid"/);
+  assert.match(beforeStart, /kill -TERM -- "-\$review_pid"/);
+  assert.match(beforeStart, /setsid env -i [\s\S]*?ERP_OFFICE_SEED_SOURCE=synthetic[\s\S]*?ERP_LOCAL_STORAGE_DIR="\$review_dir\/runtime"/);
+  assert.match(testScript, /review_pid=\$![\s\S]*?ss -H -ltnp [\s\S]*?ps -o pgid=[\s\S]*?"\$owner" -eq "\$review_pid"/);
+  assert.match(testScript, /check_review_owner\nnode scripts\/check-complete-review-preview\.mjs\nnpm test\ncheck_review_owner/);
+  assert.doesNotMatch(JSON.stringify(steps.slice(0, testIndex + 1)), /secrets\./);
 }
 
 function checkGoLiveSuiteIntegration({ manifest, releaseCandidate }) {

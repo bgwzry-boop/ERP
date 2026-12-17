@@ -34,6 +34,31 @@ export function resolveRawMaterialUsage(input = {}) {
   return { materialCategory: "", materialUsage: "" };
 }
 
+// OCR headers describe the first line only. Legacy receipts may instead
+// have one shared specification and no individual line evidence.
+export function rawMaterialRollSpecHeader(roll = {}, inbound = {}) {
+  return roll.ocrLineId || inbound.ocrLines?.length ? {} : inbound;
+}
+
+export function rawMaterialRollWidthCm(roll = {}, inbound = {}) {
+  const header = rawMaterialRollSpecHeader(roll, inbound);
+  const width = materialWidthCm(roll) || materialWidthCm(header);
+  if (width) return width;
+  const isStrip = [roll, header].some(item =>
+    [item.materialCategory, item.productName, item.materialType, item.supplierColor].some(hasExplicitRawMaterialStripMarker)
+  );
+  return isStrip ? RAW_MATERIAL_HANDLE_WIDTH_CM : 0;
+}
+
+function materialWidthCm(item) {
+  const width = Number(item.widthCm);
+  if (Number.isFinite(width) && width > 0) return width;
+  const specWidth = parseRawMaterialSpec(item.spec || item.specRaw || item.specDisplay).widthCm;
+  if (specWidth) return specWidth;
+  const labelled = cleanText(item.width).match(/^(\d+(?:\.\d+)?)\s*(?:cm|厘米)?(?:\s+提手条)?$/iu);
+  return labelled ? Number(labelled[1]) : 0;
+}
+
 export function parseRawMaterialSpec(value) {
   const specRaw = cleanText(value);
   const explicitStrip = hasExplicitRawMaterialStripMarker(specRaw);
@@ -60,6 +85,25 @@ export function parseRawMaterialSpec(value) {
         : specRaw ? "规格不是可确认的三段式克重/宽幅/米数" : "规格缺失",
   };
   if (!specRaw) return empty;
+
+  // Width and GSM can be confirmed without a metre count. Unlabelled
+  // two-number fragments still need an operator to identify their roles.
+  const pair = specRaw.split(/[×xX*/]/u).map(part => part.trim());
+  if (pair.length === 2) {
+    const gram = pair.find(part => /^\d+(?:\.\d+)?\s*(?:克|g|gsm)$/iu.test(part));
+    const width = pair.find(part => /^\d+(?:\.\d+)?\s*(?:cm|厘米|宽)$/iu.test(part));
+    if (gram && width && Number.parseFloat(width) > 0 && isPlausibleGramWeight(Number.parseFloat(gram))) {
+      const gramWeightGsm = Number.parseFloat(gram);
+      const widthCm = Number.parseFloat(width);
+      return {
+        ...empty, gramWeightGsm, widthCm,
+        materialCategory: classifyRawMaterialCategory({ widthCm }),
+        specDisplay: `${formatNumber(gramWeightGsm)}克 × ${formatNumber(widthCm)}cm`,
+        specNeedsReview: false,
+        specReviewReason: "",
+      };
+    }
+  }
 
   const parts = specRaw.replace(/[×xX]/gu, "*").split("*").map((part) => part.trim());
   if (parts.length === 2) {
@@ -94,8 +138,8 @@ export function parseRawMaterialSpec(value) {
   const [first, second, lengthM] = numbers;
   const firstIsGram = /克重|克|gsm|g\b/iu.test(parts[0]);
   const secondIsGram = /克重|克|gsm|g\b/iu.test(parts[1]);
-  const firstIsWidth = /宽幅|门幅|幅宽|宽度|cm|厘米/iu.test(parts[0]);
-  const secondIsWidth = /宽幅|门幅|幅宽|宽度|cm|厘米/iu.test(parts[1]);
+  const firstIsWidth = /宽幅|门幅|幅宽|宽度|cm|厘米|宽$/iu.test(parts[0]);
+  const secondIsWidth = /宽幅|门幅|幅宽|宽度|cm|厘米|宽$/iu.test(parts[1]);
   let gramWeightGsm = 0;
   let widthCm = 0;
   if (firstIsGram && secondIsWidth) [gramWeightGsm, widthCm] = [first, second];
@@ -149,7 +193,7 @@ export function formatRawMaterialMobileSpec(value) {
   if (parsed.gramWeightGsm > 0 && parsed.widthCm > 0 && parsed.lengthM > 0) {
     return `${formatNumber(parsed.gramWeightGsm)}克*${formatNumber(parsed.widthCm)}宽*${formatNumber(parsed.lengthM)}米`;
   }
-  if (parsed.materialCategory === RAW_MATERIAL_HANDLE_CATEGORY && parsed.gramWeightGsm > 0 && parsed.widthCm > 0) {
+  if (parsed.gramWeightGsm > 0 && parsed.widthCm > 0) {
     return `${formatNumber(parsed.gramWeightGsm)}克*${formatNumber(parsed.widthCm)}宽`;
   }
   return parsed.specDisplay || cleanText(value);

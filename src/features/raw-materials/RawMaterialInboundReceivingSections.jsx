@@ -1,4 +1,8 @@
-import { RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS, resolveRawMaterialWholeRollMachine } from "../../domain/rawMaterialWholeRollPolicy.js";
+import { useEffect, useState } from "react";
+import { buildRawMaterialPickList, checkRollAgainstPickTask, PRINT_WORKSHOP } from "../../domain/rawMaterialTaskPicking.js";
+import { getAuthApiBaseUrl } from "../../services/officeAuthService.js";
+import { listOfficeProductionMachineQueue } from "../../services/officeProductionPackingLazyApi.js";
+import { isPendingStickConfirmRoll, rawMaterialRollWidthCm, RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS, RAW_MATERIAL_WHOLE_ROLL_PRINT_MACHINE_LABELS, resolveRawMaterialWholeRollMachine } from "../../domain/rawMaterialWholeRollPolicy.js";
 import { InfoGrid, StatusPill } from "../../shared/ui/operational.jsx";
 import { OfficeInboundFlow } from "./OfficeInboundFlow.jsx";
 import { RawMaterialSourceEvidence } from "./RawMaterialSourceEvidence.jsx";
@@ -43,6 +47,7 @@ function formatSupplierRollNo(value) {
 export function RawMaterialInboundReceivingSections({
   actionDock = null,
   authState,
+  allInbounds,
   operatorId,
   sourcePreviewDataUrls,
   rollId = "",
@@ -86,7 +91,12 @@ export function RawMaterialInboundReceivingSections({
   } = actionStates;
   const handlePrintLabels = onPrintLabels;
   const handleReprintLabel = onReprintLabel;
-
+  // Once a roll is isolated or already attached, the whole-receipt action
+  // cannot be used. Keep the remaining printed rolls available individually.
+  const individualChecks = detailTab === "入库标签" && !officeInboundUsesCountGate(selected);
+  const verificationRoll = labelVerification && selected?.rolls?.find(roll => roll.id === labelVerification.rollId);
+  const missingWidth = verificationRoll && !rawMaterialRollWidthCm(verificationRoll, selected);
+  const invalidMatch = missingWidth && labelVerification.matchResult === "matched";
 
   return (
     <>
@@ -246,8 +256,10 @@ export function RawMaterialInboundReceivingSections({
 <section className="detail-section raw-material-roll-section" hidden={!(["入库标签", "领料成本", "扫码出库"].includes(detailTab))}>
 <h3>{detailTab === "入库标签" ? "卷/件标签" : firstReleaseMode ? "按卷扫码出库" : "卷/件领料与消耗"}</h3>
 <div className="raw-material-roll-list">
-  {(selected.rolls ?? []).filter((roll) => (!rollId || roll.id === rollId) && (detailTab !== "入库标签" || /不符|作废|重打/.test(roll.labelStatus || ""))).map((roll) => {
-    const canAttachRoll = roll.labelStatus === "已打印待贴标" && roll.inventoryStatus !== "可用" && !officeInboundUsesCountGate(selected);
+  {(selected.rolls ?? []).filter((roll) => (!rollId || roll.id === rollId) && (
+    detailTab !== "入库标签" || /不符|作废|重打/.test(roll.labelStatus || "") || (individualChecks && isPendingStickConfirmRoll(roll))
+  )).map((roll) => {
+    const canAttachRoll = individualChecks && isPendingStickConfirmRoll(roll);
     const canIssueRoll = canIssueRawMaterialRoll(roll);
     const canConfirmConsumption = canConfirmRawMaterialConsumptionRoll(roll);
     const canPartialConsumeRoll = canConfirmConsumption && Number(roll.weightKg || 0) > 0;
@@ -261,9 +273,9 @@ export function RawMaterialInboundReceivingSections({
         <span>{roll.location || "待分配"}</span>
         <span>{formatRawMaterialLabelVerification(roll)}</span>
         <button
-          hidden={detailTab !== "入库标签"}
-          disabled={attachState.disabled || !canAttachRoll}
-          title={attachState.title || (!canAttachRoll ? "该卷/件还未到可贴标确认状态" : "")}
+          hidden={!canAttachRoll}
+          disabled={attachState.disabled}
+          title={attachState.title}
           onClick={() => setLabelVerification(buildRawMaterialLabelVerificationDraft(selected, roll))}
         >
           核对并确认
@@ -272,7 +284,7 @@ export function RawMaterialInboundReceivingSections({
           hidden={detailTab !== "入库标签" || roll.labelStatus !== "标签或实物不符/待确认"}
           disabled={printState.disabled}
           title={printState.title || "只作废当前异常卷的旧标签，不影响其他已确认卷"}
-          onClick={() => onAction?.("作废卷标", selected.id, { rollId: roll.id, reason: "标签与实物不符，作废当前卷旧标签。" })}
+          onClick={() => onAction?.("作废卷标", selected.id, { expectedRevision: selected.revision, rollId: roll.id, reason: "标签与实物不符，作废当前卷旧标签。" })}
         >
           作废旧标签
         </button>
@@ -285,7 +297,7 @@ export function RawMaterialInboundReceivingSections({
           重打本卷标签
         </button>
         <button
-          hidden={!(["领料成本", "扫码出库"].includes(detailTab))}
+          hidden={firstReleaseMode || !(["领料成本", "扫码出库"].includes(detailTab))}
           disabled={issueState.disabled || !canIssueRoll}
           title={issueState.title || (!canIssueRoll ? "该卷/件还不是可用库存，或已经领到机边" : "")}
           onClick={() => setIssueSelection(buildRawMaterialIssueOptions(selected, roll, [], true))}
@@ -320,7 +332,7 @@ export function RawMaterialInboundReceivingSections({
     className="raw-material-label-verification"
     onSubmit={async (event) => {
       event.preventDefault();
-      if (!labelVerification.matchResult || labelVerification.inboundId !== selected.id) return;
+      if (invalidMatch || !labelVerification.matchResult || labelVerification.inboundId !== selected.id) return;
       const result = await onAction?.("确认贴标入库", selected.id, {
         rollId: labelVerification.rollId,
         expectedRevision: labelVerification.expectedRevision,
@@ -348,7 +360,7 @@ export function RawMaterialInboundReceivingSections({
         value={labelVerification.matchResult}
       >
         <option value="">请选择</option>
-        <option value="matched">标签与实物一致</option>
+        <option disabled={missingWidth} value="matched">{missingWidth ? "宽幅待核对，不能入库" : "标签与实物一致"}</option>
         <option value="mismatched">标签与实物不一致</option>
       </select>
     </label>
@@ -358,35 +370,87 @@ export function RawMaterialInboundReceivingSections({
     <label>库位<input onChange={(event) => setLabelVerification((current) => ({ ...current, location: event.target.value }))} value={labelVerification.location} /></label>
     <label>说明<textarea onChange={(event) => setLabelVerification((current) => ({ ...current, verificationNote: event.target.value }))} value={labelVerification.verificationNote} /></label>
     <div className="action-row">
-      <button className="primary-action" disabled={attachState.disabled || !labelVerification.matchResult} type="submit">确认本卷核对</button>
+      <button className="primary-action" disabled={invalidMatch || attachState.disabled || !labelVerification.matchResult} type="submit">确认本卷核对</button>
       <button onClick={() => setLabelVerification(null)} type="button">取消</button>
     </div>
   </form>
 ) : null}
 {issueSelection ? (
-  <form className="raw-material-label-verification raw-material-issue-selection" onSubmit={async (event) => {
-    event.preventDefault();
-    const machineId = resolveRawMaterialWholeRollMachine(issueSelection.machineId);
-    if (!machineId) return;
-    const result = await onAction?.("扫码出库", selected.id, { ...issueSelection, machineId, productionTaskId: "" });
-    if (result) setIssueSelection(null);
-  }}>
-    <strong>整卷出库：{issueSelection.rollId}</strong>
-    <span>出库后整卷转为机边，剩余重量仍在机边，不恢复可用库存。</span>
-    <label>请选择 1号机 到 9号机
-      <select required value={issueSelection.machineId || ""} onChange={(event) => setIssueSelection((current) => ({ ...current, machineId: event.target.value }))}>
-        <option value="">请选择机台</option>
-        {RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS.map((machine) => <option key={machine} value={machine}>{machine}</option>)}
-      </select>
-    </label>
-    <label>说明<textarea value={issueSelection.note || ""} onChange={(event) => setIssueSelection((current) => ({ ...current, note: event.target.value }))} /></label>
-    <div className="action-row">
-      <button className="primary-action" disabled={issueState.disabled || !resolveRawMaterialWholeRollMachine(issueSelection.machineId)} type="submit">确认整卷出库到机边</button>
-      <button onClick={() => setIssueSelection(null)} type="button">取消</button>
-    </div>
-  </form>
+  <DesktopRawMaterialIssueForm key={issueSelection.rollId} authState={authState} allInbounds={allInbounds}
+    inbound={selected} selection={issueSelection} setSelection={setIssueSelection}
+    disabled={issueState.disabled} onAction={onAction} />
 ) : null}
 </section>
     </>
   );
+}
+
+
+function DesktopRawMaterialIssueForm({ authState, allInbounds, inbound, selection, setSelection, onAction, disabled }) {
+  const [queue, setQueue] = useState({ loading: true, items: [], error: "" });
+  const [untaskedAllowed, setUntaskedAllowed] = useState(false);
+  const [taskId, setTaskId] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  useEffect(() => {
+    let active = true;
+    listOfficeProductionMachineQueue({ authState, query: { pageSize: 200 } }, { serverRequired: true })
+      .then(result => {
+        if (active) setQueue({ loading: false, items: result?.source === "api" ? result.items : [],
+          error: result?.source === "api" ? "" : result?.error?.message || "生产任务读取失败。" });
+      });
+    fetch(`${getAuthApiBaseUrl()}/health`)
+      .then(response => response.ok ? response.json() : null)
+      .then(health => { if (active) setUntaskedAllowed(health?.rawMaterialUntaskedIssue?.allowed === true); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [authState]);
+  const tasks = buildRawMaterialPickList({ queueItems: queue.items, inbounds: allInbounds ?? [inbound] });
+  const task = tasks.find(item => item.productionTaskId === taskId);
+  const roll = inbound.rolls?.find(item => item.id === selection.rollId);
+  const check = task && roll ? checkRollAgainstPickTask(task, roll, inbound) : null;
+  const manual = taskId === "trial" && untaskedAllowed;
+  const machineId = task?.target || (manual ? resolveRawMaterialWholeRollMachine(selection.machineId) : "");
+  const canIssue = !disabled && !submitting && roll && machineId && (manual || check?.ok);
+  const changeSelection = (key, value) => setSelection(current => ({ ...current, [key]: value }));
+  async function submit(event) {
+    event.preventDefault();
+    if (!canIssue) return;
+    setSubmitting(true);
+    try {
+      const result = await onAction?.("扫码出库", inbound.id, { ...selection, machineId, productionTaskId: task?.productionTaskId || "",
+        note: selection.note?.trim() || (task ? `按生产任务 ${task.productionTaskId} 整卷领料。` : "试用期无任务领料。"),
+        ...(task ? { issuePurpose: task.workshop === PRINT_WORKSHOP ? "印刷（先印后制袋）" : "制袋" } : {}) });
+      if (result) setSelection(null);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+  return <form className="raw-material-label-verification raw-material-issue-selection" onSubmit={submit}>
+    <strong>整卷出库：{selection.rollId}</strong>
+    <span>出库后整卷转为机边，剩余重量继续留在机边。</span>
+    <label>生产任务
+      <select required value={taskId} onChange={event => setTaskId(event.target.value)}>
+        <option value="">{queue.loading ? "正在读取生产任务…" : "请选择已发布的生产任务"}</option>
+        {tasks.map(item => <option key={item.productionTaskId} value={item.productionTaskId}>
+          {item.target} · {item.customerName || item.productionTaskId} · {item.size} · {item.requiredColor}
+        </option>)}
+        {untaskedAllowed ? <option value="trial">试用期无任务领料</option> : null}
+      </select>
+    </label>
+    {queue.error ? <p role="alert">{queue.error}</p> : null}
+    {check?.problems.length ? <p role="alert">{check.problems.join("；")}</p> : null}
+    {task ? <span>领到 {task.target}</span> : null}
+    {manual ? <label>机台
+      <select required value={selection.machineId || ""} onChange={event => changeSelection("machineId", event.target.value)}>
+        <option value="">请选择机台或丝印车间</option>
+        {[...RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS, ...RAW_MATERIAL_WHOLE_ROLL_PRINT_MACHINE_LABELS, PRINT_WORKSHOP].map(machine =>
+          <option key={machine} value={machine}>{machine}</option>)}
+      </select>
+    </label> : null}
+    <label>说明<textarea value={selection.note || ""} onChange={event => changeSelection("note", event.target.value)} /></label>
+    <div className="action-row">
+      <button className="primary-action" disabled={!canIssue} type="submit">确认整卷出库到机边</button>
+      <button disabled={submitting} onClick={() => setSelection(null)} type="button">取消</button>
+    </div>
+  </form>;
 }
