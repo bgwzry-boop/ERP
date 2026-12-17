@@ -7,6 +7,7 @@ import { assertRawMaterialCostDraftScope } from "../../shared/rawMaterialCostDra
 import { assertRawMaterialConfirmationSources } from "../../shared/rawMaterialConfirmationSources.js";
 import { sumRawMaterialCostAmounts } from "../../shared/rawMaterialCostAmounts.js";
 import { buildRawMaterialMarginReportLines } from "../../shared/rawMaterialMarginReportLines.js";
+import { planMaterialMargin, materialMarginScope, missingMarginRevenue, rawMaterialMarginScope } from "../../shared/rawMaterialMarginScope.js";
 import { rawMaterialConsumptionCostBasis } from "../../shared/rawMaterialConsumptionCostBasis.js";
 import { assertRawMaterialMarginCostCoverage, rawMaterialDraftCostAmount } from "../../shared/rawMaterialMarginCostCoverage.js";
 import { selectUncalibratedRawMaterialConfirmations } from "../../shared/rawMaterialLossScope.js";
@@ -351,15 +352,11 @@ export function applyRawMaterialCostMarginLocalAction(item, input = {}) {
     const existingCalibrations = item.rawMaterialCostLossCalibrations ?? [];
     if (!existingCalibrations.length) return null;
     const existingSnapshots = item.rawMaterialOrderMarginSnapshots ?? [];
-    const snapshottedCalibrationIds = new Set(
-      existingSnapshots.flatMap((record) => record.lossCalibrationIds ?? []).filter(Boolean),
-    );
-    const eligibleCalibrations = existingCalibrations.filter(
-      (record) => !snapshottedCalibrationIds.has(record.lossCalibrationId) && record.marginEffect !== "margin_snapshot_pending_review",
-    );
+    const plan = planMaterialMargin(item, input.inbounds, orderLines);
+    const eligibleCalibrations = plan.calibrations;
     if (!eligibleCalibrations.length) return null;
     const relatedDraftIds = new Set(eligibleCalibrations.flatMap((record) => record.costAllocationDraftIds ?? []).filter(Boolean));
-    const relatedDrafts = (item.rawMaterialCostAllocationDrafts ?? []).filter((record) => relatedDraftIds.has(record.costAllocationDraftId));
+    const relatedDrafts = plan.drafts.filter((record) => relatedDraftIds.has(record.costAllocationDraftId));
     const orderLineIds = [
       ...new Set([
         ...eligibleCalibrations.flatMap((record) => record.orderLineIds ?? []),
@@ -399,8 +396,12 @@ export function applyRawMaterialCostMarginLocalAction(item, input = {}) {
     const totalMaterialCostAmount = roundLocalRawMaterialMoney(lineItems.reduce((sum, record) => sum + Number(record.materialCostAmount || 0), 0));
     const grossProfitAmount = totalSalesAmount > 0 ? roundLocalRawMaterialMoney(totalSalesAmount - totalMaterialCostAmount) : 0;
     const grossMarginRatePercent = totalSalesAmount > 0 ? Math.round((grossProfitAmount / totalSalesAmount) * 10000) / 100 : 0;
+    if (missingMarginRevenue({ lineItems })) return null;
     const snapshot = {
       marginSnapshotId: `RMMG-LOCAL-${rawMaterialRecordIdentitySuffix()}`,
+      marginScope: materialMarginScope,
+      supersedesMarginSnapshotIds: plan.supersedes,
+      materialSources: plan.sources,
       inboundId: item.id,
       supplierName: item.supplierName,
       deliveryNoteNo: item.deliveryNoteNo,
@@ -519,20 +520,10 @@ export function applyRawMaterialCostMarginLocalAction(item, input = {}) {
     const existingSnapshots = item.rawMaterialOrderMarginSnapshots ?? [];
     if (!existingSnapshots.length) return null;
     const existingReports = item.rawMaterialOrderMarginReports ?? [];
-    const reportedSnapshotIds = new Set(existingReports.flatMap((record) => record.marginSnapshotIds ?? []).filter(Boolean));
-    const reviewableSnapshots = existingSnapshots.filter(
-      (record) =>
-        !reportedSnapshotIds.has(record.marginSnapshotId) &&
-        record.marginEffect !== "reviewed_margin_report_snapshot" &&
-        record.reviewStatus !== "已财务复核/报表可用",
-    );
-    if (!reviewableSnapshots.length) return null;
-    const missingRevenue = reviewableSnapshots.some(
-      (record) =>
-        (record.lineItems ?? []).some((line) => Number(line.salesAmount || 0) <= 0 || line.marginStatus === "需补订单收入") ||
-        (record.warnings ?? []).some((warning) => String(warning).includes("缺少订单销售金额")),
-    );
-    if (missingRevenue) return null;
+    const { pending: reviewableSnapshots, missing } = rawMaterialMarginScope(item, input.inbounds);
+    if (!reviewableSnapshots.length || missing.length) return null;
+    const plan = planMaterialMargin(item, input.inbounds, orderLines);
+    if (plan.calibrations.length || plan.message) return null;
     let lineItems;
     try { lineItems = buildRawMaterialMarginReportLines(reviewableSnapshots); } catch { return null; }
     const totalSalesAmount = roundLocalRawMaterialMoney(lineItems.reduce((sum, record) => sum + Number(record.salesAmount || 0), 0));
@@ -541,6 +532,8 @@ export function applyRawMaterialCostMarginLocalAction(item, input = {}) {
     const grossMarginRatePercent = totalSalesAmount > 0 ? Math.round((grossProfitAmount / totalSalesAmount) * 10000) / 100 : 0;
     const report = {
       marginReportId: `RMMR-LOCAL-${rawMaterialRecordIdentitySuffix()}`,
+      marginScope: materialMarginScope,
+      materialSources: reviewableSnapshots.flatMap(row => row.materialSources ?? []),
       inboundId: item.id,
       supplierName: item.supplierName,
       deliveryNoteNo: item.deliveryNoteNo,

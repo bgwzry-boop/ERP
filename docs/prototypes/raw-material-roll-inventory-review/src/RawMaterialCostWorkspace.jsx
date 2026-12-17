@@ -105,6 +105,8 @@ export function RawMaterialCostWorkspace({ formal }) {
           {saveError ? <p className="raw-material-cost-error" role="alert">{saveError}</p> : null}
           {saving ? <p className="raw-material-cost-saving" role="status">正在保存…</p> : null}
           <RawMaterialCostProcessingSections
+            inbounds={inbounds}
+            orderLines={formal.data.orderLines}
             actionStates={{ costDraft: blocked(state.costDraftState), costConfirm: blocked(state.costConfirmState), lossCalibration: blocked(state.lossCalibrationState), marginSnapshot: blocked(state.marginSnapshotState), marginReview: blocked(state.marginReviewState) }}
             canViewCost={state.canViewCost}
             money={money}

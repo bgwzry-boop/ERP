@@ -1,4 +1,5 @@
 import {assertConsumptionProductionCurrent,readConsumptionProductionConstraints} from "./rawMaterialConsumptionProductionGuard.mjs";
+import { marginWriteConstraints, readMarginWorkspace } from "./rawMaterialMarginSourceGuard.mjs";
 import { buildRawMaterialRollListResponse } from "./services/rawMaterialRollReadProjectionService.mjs";
 import { buildSupplierReturnStockResponse, readSupplierReturnRollCode } from "./services/rawMaterialSupplierReturnReadService.mjs";
 import { supplierReturnStaged } from "../shared/rawMaterialSupplierReturnStock.js";
@@ -272,11 +273,13 @@ export function createPostgresRawMaterialInboundRepository(options = {}) {
         if (!currentInbound) throw Object.assign(new Error(`Raw material inbound not found: ${inboundId}`), { statusCode: 404 });
         input.workspace.rawMaterialInbounds = mergeRawMaterialCurrentInbound(input.workspace.rawMaterialInbounds, currentInbound);
       }
+      const marginWorkspace = await readMarginWorkspace(queryJson, input);
+      const decisionWorkspace = marginWorkspace ?? input.workspace;
       let result;
       try {
         result = requireInboundDecision(input)({
-          workspace: input.workspace,
-          inbounds: input.workspace?.rawMaterialInbounds,
+          workspace: decisionWorkspace,
+          inbounds: decisionWorkspace?.rawMaterialInbounds,
         });
       } catch (error) {
         // The first identical request may have committed after our initial replay
@@ -313,10 +316,15 @@ export function createPostgresRawMaterialInboundRepository(options = {}) {
       if (consumptionConstraints.length && !options.idempotentTransactionJson && !postgresClient?.idempotentTransactionJson) {
         throw Object.assign(new Error("关联生产任务的领料或消耗必须通过具有共享事务锁的数据库执行器。"), {statusCode:503,code:"RAW_MATERIAL_CONSUMPTION_ATOMIC_EXECUTOR_REQUIRED"});
       }
+      const marginConstraints = marginWriteConstraints(marginWorkspace, result.inbound);
+      if (marginConstraints && !options.idempotentTransactionJson && !postgresClient?.idempotentTransactionJson) {
+        throw Object.assign(new Error("合并材料成本需要共享事务锁。"), { statusCode: 503, code: "RAW_MATERIAL_MARGIN_ATOMIC_EXECUTOR_REQUIRED" });
+      }
+      const marginLineIds = marginConstraints?.lines.map(line => line.orderLineId) ?? [];
       const builtQuery = buildUpsertRawMaterialInboundPayloadTransactionQuery(
         { ...result.inbound, revision: result.expectedRevision },
         result.operationLog,
-        { supplierReturnConstraint, consumptionConstraints },
+        { supplierReturnConstraint, consumptionConstraints, marginConstraints },
       );
       const saved = normalizeRawMaterialInboundActionResult(
         await idempotentTransactionJson(
@@ -327,10 +335,12 @@ export function createPostgresRawMaterialInboundRepository(options = {}) {
             operatorId: input.operatorId,
             targetType: "raw_material_inbound",
             targetId: input.inboundId,
-            resourceLocks: [...consumptionConstraints.flatMap(link => [
+            resourceLocks: [...marginLineIds.map(id => `order-line:${id}`),
+              ...(marginConstraints?.sources ?? []).map(row => `raw-material:${row.id}`),
+              ...consumptionConstraints.flatMap(link => [
               `order-line:${link.orderLineId}`, ...(link.taskId ? [`production-task:${link.taskId}`] : []),
             ]), `raw-material:${input.inboundId}`, ...(sourceReturnInboundId ? [`raw-material:${sourceReturnInboundId}`] : [])],
-            query: {...builtQuery, orderLineLockIds:consumptionConstraints.map(link=>link.orderLineId)},
+            query: {...builtQuery, orderLineLockIds:[...marginLineIds, ...consumptionConstraints.map(link=>link.orderLineId)]},
           }),
         ),
       );

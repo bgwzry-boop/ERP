@@ -143,7 +143,7 @@ assert.equal(applyRawMaterialCostMarginLocalAction({...localMarginInput,rawMater
 
 const zeroRevenueLines=twoLineInput.workspace.orderLines.map(line=>line.id==='LINE-1'?{...line,amount:0,finalAmount:800}:line);
 const zeroRevenueLocal=applyRawMaterialCostMarginLocalAction(localMarginInput,{action:'生成毛利快照',now,orderLines:zeroRevenueLines});
-assert.equal(zeroRevenueLocal.rawMaterialOrderMarginSnapshots[0].totalSalesAmount,200,'Explicit zero revenue cannot be replaced by an old positive amount');
+assert.equal(zeroRevenueLocal, null, 'Do not post a partial snapshot, or replace zero revenue with an old positive amount');
 assert.equal(builder.buildOrderMarginSnapshot({...twoLineInput,workspace:{...workspace,orderLines:zeroRevenueLines}}).totalSalesAmount,200);
 
 const zeroCost = builder.buildOrderMarginSnapshot({...twoLineInput,drafts:[...draftResult.drafts,{...secondDraft,allocatedCostAmount:0}],calibrations:[{...twoLineInput.calibrations[0],confirmedCostAmount:12}]});
@@ -170,14 +170,23 @@ const combined=builder.buildOrderMarginReport({inbound,snapshots:[snapshot,nextS
 assert.equal(combined.lineItems.length,1);assert.equal(combined.totalSalesAmount,800);assert.equal(combined.totalMaterialCostAmount,20);assert.equal(combined.grossProfitAmount,780);
 assert.deepEqual(combined.lineItems[0].marginSnapshotIds,[snapshot.marginSnapshotId,'SECOND-SNAPSHOT']);assert.equal(combined.lineItems[0].marginSnapshotId,'');
 assert.equal(snapshot.lineItems[0].materialCostAmount,12,'Combining must not mutate the immutable source');
-const localCombined=applyRawMaterialCostMarginLocalAction({...inbound,rawMaterialOrderMarginSnapshots:[snapshot,nextSnapshot]},{action:'复核毛利快照',now});
+const combinedLocalSource = {
+  ...inbound,
+  rawMaterialCostAllocationDrafts: [...draftResult.drafts, { ...draftResult.drafts[0],
+    costAllocationDraftId: 'SECOND-COST', consumptionRecordId: 'SECOND-CONSUMPTION', allocatedCostAmount: 8 }],
+  rawMaterialCostLossCalibrations: [calibration, { ...calibration,
+    lossCalibrationId: 'SECOND-CALIBRATION', costAllocationDraftIds: ['SECOND-COST'], confirmedCostAmount: 8 }],
+  rawMaterialOrderMarginSnapshots: [snapshot,nextSnapshot],
+};
+const localCombined=applyRawMaterialCostMarginLocalAction(combinedLocalSource,{action:'复核毛利快照',now});
+assert.equal(applyRawMaterialCostMarginLocalAction({...inbound,rawMaterialOrderMarginSnapshots:[snapshot,nextSnapshot]},{action:'复核毛利快照',now}),null,'Missing cost evidence cannot pass finance review');
 assert.equal(localCombined.rawMaterialOrderMarginReports[0].totalSalesAmount,800);
 for (const change of [{salesAmount:801},{quantity:1001},{customerId:'ANOTHER-CUSTOMER'}]) {
  assert.throws(()=>builder.buildOrderMarginReport({inbound,snapshots:[snapshot,{...nextSnapshot,lineItems:nextSnapshot.lineItems.map(line=>({...line,...change}))}],now}),error=>error.code==='RAW_MATERIAL_MARGIN_REVENUE_CONFLICT');
 }
 for (const invalid of [snapshot,{...nextSnapshot,lineItems:snapshot.lineItems},{...nextSnapshot,lineItems:nextSnapshot.lineItems.map(line=>({...line,costAllocationDraftIds:[]}))}]) {
  assert.throws(()=>builder.buildOrderMarginReport({inbound,snapshots:[snapshot,invalid],now}),error=>error.code==='RAW_MATERIAL_MARGIN_REPORT_SOURCE_INVALID');
- assert.equal(applyRawMaterialCostMarginLocalAction({...inbound,rawMaterialOrderMarginSnapshots:[snapshot,invalid]},{action:'复核毛利快照',now}),null);
+ assert.equal(applyRawMaterialCostMarginLocalAction({...combinedLocalSource,rawMaterialOrderMarginSnapshots:[snapshot,invalid]},{action:'复核毛利快照',now}),null);
 }
 console.log('PASS multi-snapshot report: one revenue per order line, disjoint costs summed, conflicting revenue/identity or repeated sources rejected, original snapshots retained.');
 

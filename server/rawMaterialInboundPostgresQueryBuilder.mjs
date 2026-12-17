@@ -1,4 +1,5 @@
 import {consumptionProductionGuardSql} from "./rawMaterialConsumptionProductionGuard.mjs";
+import { marginSourceGuardSql } from "./rawMaterialMarginSourceGuard.mjs";
 import { buildSupplierReturnTransactionGuard } from "./rawMaterialSupplierReturnTransactionGuard.mjs";
 import { createPostgresParameterBinder } from "./postgresSqlParameters.mjs";
 import { buildRawMaterialInboundOcrInsertTransactionQuery } from "./rawMaterialInboundOcrSupport.mjs";
@@ -65,7 +66,7 @@ export function buildInsertRawMaterialInboundDraftTransactionQuery(inbound, oper
   return buildRawMaterialInboundOcrInsertTransactionQuery(safeInbound, normalizeOperationLog(operationLog));
 }
 
-export function buildUpsertRawMaterialInboundPayloadTransactionQuery(inbound, operationLog = null, { supplierReturnConstraint, consumptionConstraints = [] } = {}) {
+export function buildUpsertRawMaterialInboundPayloadTransactionQuery(inbound, operationLog = null, { supplierReturnConstraint, consumptionConstraints = [], marginConstraints } = {}) {
   const safeInbound = normalizeRawMaterialInbound(inbound);
   if (!safeInbound?.id) throw new Error("raw material inbound id is required");
   const safeOperationLog = normalizeOperationLog(operationLog);
@@ -86,6 +87,7 @@ WITH locked_inbound AS MATERIALIZED (
 ),
 ${supplierReturnGuard}
 ${consumptionGuard}
+${marginSourceGuardSql(parameters, marginConstraints)}
 updated_inbound AS (
   UPDATE raw_material_inbounds
   SET
@@ -100,6 +102,7 @@ updated_inbound AS (
     AND locked.revision = ${parameters.integer(expectedRevision)}
     ${supplierReturnConstraint ? "AND (SELECT ok FROM supplier_return_guard)" : ""}
     ${consumptionConstraints.length ? "AND (SELECT ok FROM consumption_production_guard)" : ""}
+    ${marginConstraints ? "AND (SELECT ok FROM margin_source_guard)" : ""}
   RETURNING raw_material_inbounds.payload_json
     || jsonb_build_object('revision', raw_material_inbounds.revision) AS result
 ),

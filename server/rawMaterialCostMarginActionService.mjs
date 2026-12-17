@@ -1,4 +1,5 @@
 import { selectUncalibratedRawMaterialConfirmations } from "../shared/rawMaterialLossScope.js";
+import { planMaterialMargin, materialMarginScope, missingMarginRevenue, rawMaterialMarginScope } from "../shared/rawMaterialMarginScope.js";
 import { createRawMaterialCostMarginBuilder } from "./rawMaterialCostMarginBuilderService.mjs";
 import {
   buildRawMaterialProductionTaskGoodsSpec,
@@ -33,6 +34,15 @@ const rawMaterialCostMarginBuilder = createRawMaterialCostMarginBuilder({
   findCustomer: findRawMaterialCustomer,
   buildGoodsSpec: buildRawMaterialProductionTaskGoodsSpec,
 });
+
+function marginPlan(inbound, workspace, review = false) {
+  const plan = planMaterialMargin(inbound, workspace.rawMaterialInbounds, workspace.orderLines);
+  if (plan.message || (review && plan.calibrations.length)) throw Object.assign(new Error(plan.message ||
+    "订单收入或关联入库单的材料成本已更新，请重新生成毛利快照后再复核。"), {
+    statusCode: 409, code: "RAW_MATERIAL_MARGIN_SOURCE_CONFLICT",
+  });
+  return plan;
+}
 
 export function applyRawMaterialCostMarginAction(input = {}) {
   const action = cleanText(input.action);
@@ -331,13 +341,10 @@ export function applyRawMaterialCostMarginAction(input = {}) {
         code: "RAW_MATERIAL_MARGIN_SNAPSHOT_REQUIRES_LOSS_CALIBRATION",
       });
     }
-    const snapshottedCalibrationIds = new Set(
-      existingMarginSnapshots.flatMap((record) => record.lossCalibrationIds ?? []).filter(Boolean),
-    );
-    const eligibleCalibrations = existingCalibrations.filter(
-      (record) => !snapshottedCalibrationIds.has(record.lossCalibrationId) && record.marginEffect !== "margin_snapshot_pending_review",
-    );
-    if (!eligibleCalibrations.length) {
+    const plan = marginPlan({
+      ...before, rawMaterialOrderMarginSnapshots: existingMarginSnapshots, rawMaterialCostLossCalibrations: existingCalibrations,
+    }, workspace);
+    if (!plan.calibrations.length) {
       throw Object.assign(new Error("Raw-material margin snapshot is already generated"), {
         statusCode: 409,
         code: "RAW_MATERIAL_MARGIN_SNAPSHOT_ALREADY_GENERATED",
@@ -346,9 +353,9 @@ export function applyRawMaterialCostMarginAction(input = {}) {
     const snapshot = rawMaterialCostMarginBuilder.buildOrderMarginSnapshot({
       workspace,
       inbound: before,
-      calibrations: eligibleCalibrations,
-      drafts: existingCostDrafts,
-      confirmations: existingConfirmations,
+      calibrations: plan.calibrations,
+      drafts: plan.drafts,
+      confirmations: plan.confirmations,
       operatorId,
       operatorName,
       now,
@@ -360,6 +367,14 @@ export function applyRawMaterialCostMarginAction(input = {}) {
         code: "RAW_MATERIAL_MARGIN_SNAPSHOT_REQUIRES_ORDER_LINE",
       });
     }
+    if (missingMarginRevenue(snapshot)) {
+      throw Object.assign(new Error("缺少有效订单收入，请补齐订单销售金额，再重新生成毛利快照。"), {
+        statusCode: 422, code: "RAW_MATERIAL_MARGIN_SNAPSHOT_REQUIRES_ORDER_REVENUE",
+      });
+    }
+    snapshot.marginScope = materialMarginScope;
+    snapshot.materialSources = plan.sources;
+    snapshot.supersedesMarginSnapshotIds = plan.supersedes;
     const snapshotCalibrationIds = new Set(snapshot.lossCalibrationIds);
     const snapshotDraftIds = new Set(snapshot.costAllocationDraftIds);
     const snapshotConfirmationIds = new Set(snapshot.costConfirmationIds);
@@ -431,7 +446,7 @@ export function applyRawMaterialCostMarginAction(input = {}) {
           }
         : record,
     );
-    const nextMarginSnapshots = [...existingMarginSnapshots, snapshot];
+    const nextMarginSnapshots = [...(before.rawMaterialOrderMarginSnapshots ?? []), snapshot];
     after = {
       ...before,
       costAllocationStatus: "毛利快照待复核",
@@ -473,32 +488,22 @@ export function applyRawMaterialCostMarginAction(input = {}) {
         code: "RAW_MATERIAL_MARGIN_REVIEW_REQUIRES_SNAPSHOT",
       });
     }
-    const reportedSnapshotIds = new Set(
-      existingMarginReports.flatMap((record) => record.marginSnapshotIds ?? []).filter(Boolean),
-    );
-    const reviewableSnapshots = existingMarginSnapshots.filter(
-      (record) =>
-        !reportedSnapshotIds.has(record.marginSnapshotId) &&
-        record.marginEffect !== "reviewed_margin_report_snapshot" &&
-        record.reviewStatus !== "已财务复核/报表可用",
-    );
+    const { pending: reviewableSnapshots, missing } = rawMaterialMarginScope({
+      ...before, rawMaterialOrderMarginSnapshots: existingMarginSnapshots, rawMaterialOrderMarginReports: existingMarginReports,
+    }, workspace.rawMaterialInbounds);
     if (!reviewableSnapshots.length) {
       throw Object.assign(new Error("Raw-material margin snapshot is already reviewed"), {
         statusCode: 409,
         code: "RAW_MATERIAL_MARGIN_REVIEW_ALREADY_DONE",
       });
     }
-    const missingRevenue = reviewableSnapshots.some(
-      (record) =>
-        (record.lineItems ?? []).some((line) => Number(line.salesAmount || 0) <= 0 || line.marginStatus === "需补订单收入") ||
-        (record.warnings ?? []).some((warning) => String(warning).includes("缺少订单销售金额")),
-    );
-    if (missingRevenue) {
-      throw Object.assign(new Error("Order revenue is required before reviewing margin snapshot"), {
+    if (missing.length) {
+      throw Object.assign(new Error("旧快照缺少订单收入，请补齐金额，重新生成毛利快照后复核。"), {
         statusCode: 422,
         code: "RAW_MATERIAL_MARGIN_REVIEW_REQUIRES_ORDER_REVENUE",
       });
     }
+    marginPlan(before, workspace, true);
     const report = rawMaterialCostMarginBuilder.buildOrderMarginReport({
       inbound: before,
       snapshots: reviewableSnapshots,
@@ -507,6 +512,8 @@ export function applyRawMaterialCostMarginAction(input = {}) {
       now,
       note: input.body?.note,
     });
+    report.marginScope = materialMarginScope;
+    report.materialSources = reviewableSnapshots.flatMap(row => row.materialSources ?? []);
     const reportSnapshotIds = new Set(report.marginSnapshotIds);
     const reportDraftIds = new Set(report.costAllocationDraftIds);
     const reportConfirmationIds = new Set(report.costConfirmationIds);
@@ -579,7 +586,7 @@ export function applyRawMaterialCostMarginAction(input = {}) {
           }
         : record,
     );
-    const nextMarginSnapshots = existingMarginSnapshots.map((record) =>
+    const nextMarginSnapshots = before.rawMaterialOrderMarginSnapshots.map((record) =>
       reportSnapshotIds.has(record.marginSnapshotId)
         ? {
             ...record,
@@ -597,7 +604,7 @@ export function applyRawMaterialCostMarginAction(input = {}) {
           }
         : record,
     );
-    const nextMarginReports = [...existingMarginReports, report];
+    const nextMarginReports = [...(before.rawMaterialOrderMarginReports ?? []), report];
     after = {
       ...before,
       costAllocationStatus: "毛利已复核/报表可用",
