@@ -59,6 +59,7 @@ export function planControlledFrontendBuild(release, baseEnv = process.env) {
       VITE_ERP_RELEASE_LOCK_DIGEST: release.digest,
       VITE_ERP_RELEASE_BUILT_AT: new Date().toISOString(),
       VITE_ERP_RUNTIME_MODE: formal ? "production" : "test",
+      VITE_ERP_OPERATION_MODE: formal ? "strict" : "test",
       VITE_ERP_API_BASE_URL: "/api",
       VITE_RAW_MATERIAL_FIRST_RELEASE: formal ? "true" : "false",
       VITE_ERP_STAGING_AUTH_BYPASS: formal ? "false" : "true",

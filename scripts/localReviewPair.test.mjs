@@ -154,6 +154,11 @@ test("standalone static preview, wrong host, port drift and production review bu
   }
   assert.throws(() => enforceCompleteReviewPortPlugin({ isPreview: true }).configResolved({ command: "serve", preview: fixed }), /静态构建/);
   for (const target of ["staging", "review-site", ""]) assertReviewBuildTarget({ VITE_ERP_RELEASE_TARGET: target });
+  for (const field of ["VITE_ERP_RUNTIME_MODE", "VITE_ERP_OPERATION_MODE"]) {
+    for (const mode of ["strict", "server_required", " PRODUCTION "]) {
+      assert.throws(() => assertReviewBuildTarget({ [field]: mode }), { code: "ERP_REVIEW_BUILD_TARGET_INVALID" });
+    }
+  }
   for (const env of [{ VITE_ERP_RELEASE_TARGET: "tencent-production" }, { VITE_ERP_RELEASE_TARGET: "other" },
     { VITE_ERP_RUNTIME_MODE: "Production", VITE_ERP_RELEASE_TARGET: "staging" }]) {
     assert.throws(() => assertReviewBuildTarget(env), { code: "ERP_REVIEW_BUILD_TARGET_INVALID" });

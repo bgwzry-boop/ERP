@@ -89,6 +89,21 @@ function recoverDocument(identity) {
   document.body.prepend(notice);
 }
 
+function showUpdateNotice(onUpdate) {
+  const notice = document.createElement("div");
+  notice.setAttribute("role", "status");
+  notice.style.cssText = "position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:8px;width:max-content;max-width:calc(100% - 24px);box-sizing:border-box;padding:6px 10px;border:1px solid var(--erp-warning-border);border-radius:8px;background:var(--erp-warning-bg,Canvas);color:var(--erp-warning,CanvasText);font-size:14px";
+  notice.textContent = "版本有变，请先保存再更新。";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "更新页面";
+  button.style.cssText = "flex:none;min-height:36px;padding:0 10px;cursor:pointer";
+  button.addEventListener("click", onUpdate);
+  notice.append(button);
+  document.body.prepend(notice);
+  return notice;
+}
+
 function correctVersionMarker(identity) {
   const url = new URL(window.location.href);
   const token = identity.preview || identity.commit;
@@ -129,6 +144,13 @@ export function establishLocalPreviewIdentity(expectedAppId, options = {}) {
   let active = null;
   let stopped = false;
   let suspended = false;
+  let pendingUpdate = null;
+  let updateNotice = null;
+  const clearUpdate = () => {
+    pendingUpdate = null;
+    updateNotice?.remove();
+    updateNotice = null;
+  };
   const cancelCheck = () => {
     active?.abort();
     active = null;
@@ -154,10 +176,18 @@ export function establishLocalPreviewIdentity(expectedAppId, options = {}) {
       if (request.signal.aborted || active !== request) return;
       const actual = readIdentity(name => readHtmlMetaContent(html, name));
       if (readHtmlAppId(html) !== expectedAppId || Object.keys(current).some(key => current[key] !== actual[key])) {
-        stop();
-        recoverDocument(actual);
+        // A draft's beforeunload handler may cancel navigation. Keep checking
+        // until pagehide, but only the operator may retry while an update is pending.
+        const firstAttempt = !pendingUpdate;
+        pendingUpdate = actual;
+        if (firstAttempt) {
+          if (new URL(window.location.href).searchParams.has(RETRY_PARAM)) stop();
+          else updateNotice = showUpdateNotice(() => pendingUpdate && recoverDocument(pendingUpdate));
+          recoverDocument(actual);
+        }
         return;
       }
+      clearUpdate();
       correctVersionMarker(current);
     } catch {
       // A server can be briefly unavailable during restart. The next interval retries.
@@ -183,6 +213,7 @@ export function establishLocalPreviewIdentity(expectedAppId, options = {}) {
   };
   const stop = () => {
     stopped = true;
+    clearUpdate();
     cancelCheck();
     window.clearInterval(timer);
     window.removeEventListener("pageshow", handlePageShow);

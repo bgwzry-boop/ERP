@@ -58,8 +58,9 @@ export function createLocalReviewProvenance(options = {}) {
 
 export function assertReviewBuildTarget(env) {
   const target = String(env.VITE_ERP_RELEASE_TARGET ?? "").trim();
-  const mode = String(env.VITE_ERP_RUNTIME_MODE ?? "").trim().toLowerCase();
-  if (mode === "production" || (target && !["staging", "review-site"].includes(target))) {
+  const formal = [env.VITE_ERP_RUNTIME_MODE, env.VITE_ERP_OPERATION_MODE]
+    .some(value => ["production", "strict", "server_required"].includes(String(value ?? "").trim().toLowerCase()));
+  if (formal || (target && !["staging", "review-site"].includes(target))) {
     throw Object.assign(new Error("完整评审应用只可用于测试站或评审站，不能作为生产入口。"), {
       code: "ERP_REVIEW_BUILD_TARGET_INVALID",
     });

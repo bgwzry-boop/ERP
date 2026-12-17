@@ -73,6 +73,59 @@ try {
   };
   await open("&computer=1");
   await verify("desktop", first.commit);
+
+  // Exercise Chrome's real cancellation path, not just a stubbed location.replace.
+  await page.evaluate(() => {
+    const draft = document.createElement("textarea");
+    document.body.append(draft);
+    window.addEventListener("beforeunload", event => {
+      if (draft.value === draft.defaultValue) return;
+      event.preventDefault();
+      event.returnValue = "";
+    });
+  });
+  const draft = page.getByRole("textbox");
+  await draft.click();
+  await draft.fill("3037 红 500 个 黄松");
+  const dialogs = [];
+  const stay = async dialog => { dialogs.push(dialog.type()); await dialog.dismiss(); };
+  page.on("dialog", stay);
+  const update = page.getByRole("button", { name: "更新页面" });
+  const recheck = async () => {
+    const result = page.waitForResponse(response => new URL(response.url()).searchParams.has("erpIdentityCheck"));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await (await result).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const priorNavigations = navigations;
+  current = html(second);
+  script = bundles[1];
+  await recheck();
+  await expect(update).toBeVisible();
+  await recheck();
+  await recheck();
+  assert.deepEqual(dialogs, ["beforeunload"], "declining an automatic refresh must suppress repeat prompts");
+  assert.equal(navigations, priorNavigations);
+  await expect(draft).toHaveValue("3037 红 500 个 黄松");
+  current = html(first);
+  script = bundles[0];
+  await recheck();
+  await expect(update).toHaveCount(0);
+  await expect(draft).toHaveValue("3037 红 500 个 黄松");
+  current = html(second);
+  script = bundles[1];
+  await recheck();
+  await expect(update).toBeVisible();
+  assert.deepEqual(dialogs, ["beforeunload", "beforeunload"], "a later release must still be detected");
+  await draft.evaluate(field => { field.defaultValue = field.value; });
+  await update.click();
+  await verify("desktop", second.commit);
+  await expect(update).toHaveCount(0);
+  assert.equal(navigations, priorNavigations + 1);
+  page.off("dialog", stay);
+
+  current = html(first);
+  script = bundles[0];
   await open();
   await verify("mobile", first.commit);
   await event("pagehide");
@@ -135,7 +188,7 @@ try {
   await page.getByRole("link", { name: "重新打开" }).click();
   await verify("mobile", first.commit);
   assert.deepEqual(errors, []);
-  console.log("PASS isolated ERP entry: stale URL, back/forward restore, viewport crossing, suspended request, changed release and local run, conflicting HTML and bounded retry");
+  console.log("PASS isolated ERP entry: cancelled draft refresh, rollback and manual update, stale URL, back/forward restore, viewport crossing, suspended request, changed release and local run, conflicting HTML and bounded retry");
 } finally {
   await browser.close();
 }

@@ -9,6 +9,7 @@ export function checkStagingBuildScripts(scripts) {
   const stagingFirstRelease = scripts["build:staging:first-release"] ?? "";
   assert.equal(scripts["build:staging"], "npm run build:staging:full", "the default staging build must always select the full ERP profile");
   assert.match(stagingFull, /VITE_ERP_RUNTIME_MODE=test/);
+  assert.match(stagingFull, /VITE_ERP_OPERATION_MODE=test/);
   assert.match(stagingFull, /VITE_ERP_API_BASE_URL=\/api/);
   assert.match(stagingFull, /VITE_ERP_STAGING_AUTH_BYPASS=true/);
   assert.match(stagingFull, /VITE_ERP_STAGING_PREVIEW_USER_ID=U-MANAGER-A/);

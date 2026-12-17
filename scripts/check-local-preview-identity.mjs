@@ -65,6 +65,10 @@ globalThis.document = {
   ...documentEvents,
   visibilityState: "visible",
   documentElement: { dataset: {} },
+  body: { prepend() {} },
+  createElement() {
+    return { style: {}, setAttribute() {}, addEventListener() {}, append() {}, remove() {} };
+  },
   querySelector(selector) {
     if (selector.includes("erp-release-commit")) return { content: oldCommit };
     if (selector.includes("erp-preview-state")) return null;

@@ -61,6 +61,8 @@ test("ordinary builds choose the complete ERP. Production cannot inherit test lo
   assert.throws(() => selectFrontendBuild({ ...formal, VITE_ERP_RUNTIME_MODE: "test" }));
   assert.throws(() => selectFrontendBuild({ ...formal, VITE_ERP_RELEASE_TARGET: "review-site" }));
   assert.throws(() => selectFrontendBuild({ VITE_ERP_RUNTIME_MODE: "strict" }));
+  assert.throws(() => selectFrontendBuild({ VITE_ERP_OPERATION_MODE: "strict" }));
+  assert.throws(() => selectFrontendBuild({ VITE_ERP_RUNTIME_MODE: "server_required" }));
   const prior = process.env.VITE_ERP_RELEASE_TARGET;
   try {
     process.env.VITE_ERP_RELEASE_TARGET = "staging";

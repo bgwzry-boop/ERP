@@ -8,7 +8,9 @@ import { loadEnv } from "vite";
 export function selectFrontendBuild(env) {
   const target = String(env.VITE_ERP_RELEASE_TARGET ?? "").trim();
   const mode = String(env.VITE_ERP_RUNTIME_MODE ?? "").trim().toLowerCase();
-  if (target === "tencent-production" || mode === "production" || mode === "strict") {
+  const formal = [mode, String(env.VITE_ERP_OPERATION_MODE ?? "").trim().toLowerCase()]
+    .some(value => ["production", "strict", "server_required"].includes(value));
+  if (target === "tencent-production" || formal) {
     if (target !== "tencent-production" || mode !== "production") {
       throw new Error("正式构建缺少正确的发布目标或运行模式，已停止。");
     }

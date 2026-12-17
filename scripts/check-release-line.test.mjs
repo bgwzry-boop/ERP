@@ -349,7 +349,8 @@ test("each release target produces a single matching shell and isolates inherite
     const formal = target === "tencent-production";
     const release = { target, commit: candidate, digest: "a".repeat(64), version: "fixture-r1" };
     const plan = planControlledFrontendBuild(release, {
-      VITE_ERP_RUNTIME_MODE: formal ? "test" : "production", VITE_ERP_API_BASE_URL: "https://example.invalid",
+      VITE_ERP_RUNTIME_MODE: formal ? "test" : "production", VITE_ERP_OPERATION_MODE: formal ? "test" : "strict",
+      VITE_ERP_API_BASE_URL: "https://example.invalid",
       VITE_ERP_STAGING_AUTH_BYPASS: String(formal), VITE_ERP_STAGING_PREVIEW_USER_ID: "unrelated",
       VITE_RAW_MATERIAL_FIRST_RELEASE: String(!formal), VITE_ERP_RELEASE_TARGET: "wrong", VITE_ERP_RELEASE_LOCK_DIGEST: "stale",
     });
@@ -358,6 +359,7 @@ test("each release target produces a single matching shell and isolates inherite
     assert.equal(plan.appId, formal ? "bagwin-formal-workbench-root" : "bagwin-complete-review-4174");
     const { env } = plan;
     assert.equal(env.VITE_ERP_RUNTIME_MODE, formal ? "production" : "test");
+    assert.equal(env.VITE_ERP_OPERATION_MODE, formal ? "strict" : "test");
     assert.equal(env.VITE_ERP_STAGING_AUTH_BYPASS, String(!formal));
     assert.equal(env.VITE_ERP_STAGING_PREVIEW_USER_ID, formal ? "" : "U-MANAGER-A");
     assert.equal(env.VITE_RAW_MATERIAL_FIRST_RELEASE, String(formal));
