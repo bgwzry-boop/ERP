@@ -84,6 +84,13 @@ try {
           } else {
             const confirm = page.getByRole("button", { name: name === "automatic-return" ? "确认退货，不入库" : "这批都对，去打印", exact: true });
             await confirm.waitFor();
+            if (name === "automatic-return") {
+              assert.equal(await confirm.isDisabled(), true, "the ticket has no line unit");
+              await page.getByRole("button", { name: "定位第 1 件" }).click();
+              assert.equal(await page.getByRole("combobox", { name: "退货布料类别", exact: true }).inputValue(), "彩布");
+              await page.getByRole("textbox", { name: "原单单位", exact: true }).fill("kg");
+              await page.getByRole("button", { name: "保存这一件" }).click();
+            }
             assert.equal(await confirm.isEnabled(), true);
             assert.equal(await page.getByText(/原单同时包含送货和退货明细|原单含退货明细，不能按收货入库/).count(), 0);
             assert.equal(await page.locator(".office-roll-row").count(), 1);

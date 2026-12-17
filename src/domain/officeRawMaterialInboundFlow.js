@@ -4,7 +4,7 @@ import {
   canReviewRawMaterialInbound,
 } from "./rawMaterialInboundListState.js";
 import { projectRawMaterialOcrPhysicalRollReviewRows } from "../../shared/rawMaterialOcrLineReview.js";
-import { hasStrongRawMaterialSupplierReturnEvidence, hasAmbiguousRawMaterialSupplierReturnEvidence, RAW_MATERIAL_MIXED_DIRECTION_MESSAGE } from "../../shared/rawMaterialSupplierReturn.js";
+import { isRawMaterialSupplierReturnFabric, hasStrongRawMaterialSupplierReturnEvidence, hasAmbiguousRawMaterialSupplierReturnEvidence, RAW_MATERIAL_MIXED_DIRECTION_MESSAGE } from "../../shared/rawMaterialSupplierReturn.js";
 import {
   RAW_MATERIAL_HANDLE_WIDTH_CM,
   RAW_MATERIAL_STANDARD_HANDLE_GSM,
@@ -138,7 +138,13 @@ export function buildOfficeReviewRows(inbound = {}, lineDrafts = {}) {
 }
 
 export function officeRollBlocker(facts = {}, inbound = {}) {
-  if (inbound.documentDirection === "supplier_return") return "";
+  if (inbound.documentDirection === "supplier_return") {
+    if (!facts.lineDraft) return "";
+    const missing = [];
+    if (isRawMaterialSupplierReturnFabric(facts.lineDraft) && !clean(facts.lineDraft.returnMaterialCategory)) missing.push("退货布料类别");
+    if (!clean(facts.lineDraft.unit)) missing.push("单位");
+    return missing.length ? `请补${missing.join("、")}` : "";
+  }
   if (!clean(facts.color) && !clean(facts.supplierColor)) return "厂家颜色未识别，请对照原图确认";
   if (!(Number(facts.widthCm) > 0)) return "宽幅还没看清";
   if (!(Number(facts.weightKg) > 0)) return "公斤还没看清";
@@ -151,6 +157,8 @@ export function applyOfficeRollCorrection({ lineDrafts = {}, documentDraft = {},
   const count = positiveCount(row.lineRollCount);
   const stored = lineDrafts[lineId];
   const current = { ...(stored && Object.keys(stored).length ? stored : draftFromLineValues(row.line?.values)) };
+  if (correction.unit != null) current.unit = clean(correction.unit);
+  if (correction.returnMaterialCategory != null) current.returnMaterialCategory = clean(correction.returnMaterialCategory);
   const supplierColorChanged = correction.supplierColor != null && clean(correction.supplierColor) !== clean(current.supplierColor);
   if (correction.supplierColor != null) current.supplierColor = clean(correction.supplierColor);
   // A corrected ticket name is not evidence for reusing its former factory mapping.
@@ -215,7 +223,7 @@ function toOfficeReviewRow(row, inbound) {
   return {
     ...row,
     ...facts,
-    blocker: officeRollBlocker(facts, inbound),
+    blocker: officeRollBlocker({ ...facts, lineDraft: row.line ? row.lineDraft : null }, inbound),
   };
 }
 
@@ -225,6 +233,7 @@ function draftFromLineValues(values = {}) {
     materialType: values.materialType ?? "",
     supplierColor: values.supplierColor ?? "",
     factoryColor: values.factoryColor ?? "",
+    returnMaterialCategory: values.returnMaterialCategory ?? "",
     spec: values.spec ?? "",
     rollCount: values.rollCount ?? "",
     totalWeightKg: values.totalWeightKg ?? "",

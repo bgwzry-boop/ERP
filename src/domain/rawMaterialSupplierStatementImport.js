@@ -1,4 +1,4 @@
-import { matchSupplierReceipt, statementControlKind, statementItemControlKind, verifyStatementControls } from "../../shared/supplierStatementVerification.js";
+import { duplicateSupplierRollIssues, matchSupplierReceipt, statementControlKind, statementItemControlKind, verifyStatementControls } from "../../shared/supplierStatementVerification.js";
 import { readMasterDataWorkbook } from "./masterDataImportPrecheck.js";
 
 export const RAW_MATERIAL_SUPPLIER_STATEMENT_IMPORT_VERSION = "p0-raw-material-supplier-statement-import-v1";
@@ -83,7 +83,7 @@ export function normalizeRawMaterialSupplierStatementWorkbook(workbook, input = 
       note: getAdjustmentNote("statement_control"),
     });
   }
-  issues.push(...verifyStatementControls(matchedRows, adjustments));
+  issues.push(...duplicateSupplierRollIssues(matchedRows, input.existingInbounds ?? []), ...verifyStatementControls(matchedRows, adjustments));
   const summary = buildSummary(matchedRows, adjustments, issues);
   return {
     version: RAW_MATERIAL_SUPPLIER_STATEMENT_IMPORT_VERSION,

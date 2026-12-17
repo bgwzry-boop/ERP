@@ -1,5 +1,6 @@
 import { normalizeRawMaterialScanCode } from "../../shared/rawMaterialRollScanCode.js";
-import { supplierReturnShipped, supplierReturnStaged } from "../../shared/rawMaterialSupplierReturnStock.js";
+import { supplierReturnShipped, supplierReturnStaged, supplierReturnStageBlocker } from "../../shared/rawMaterialSupplierReturnStock.js";
+import { matchedSupplierReturnRecord } from "./rawMaterialSupplierReturnInventoryService.mjs";
 import { normalizeRawMaterialInbounds } from "../rawMaterialInboundRecordService.mjs";
 import { resolveRollSpecification } from "../../shared/rawMaterialRollInventory.js";
 import { suppliersAreEquivalent } from "./rawMaterialSupplierReturnReconciliationService.mjs";
@@ -29,7 +30,7 @@ export function buildSupplierReturnStockResponse(inbounds, query, { canStage } =
   const page = Math.max(1, Number.parseInt(query?.get("page"), 10) || 1);
   const pageSize = 20;
   const matchedRoll = matches.length === 1 ? matches[0] : null;
-  const returnNotes = canStage && matchedRoll?.status === "可用"
+  const returnNotes = canStage && matchedRoll?.status === "可用" && !matchedRoll.stageBlocker
     ? reviewedNotes.filter((note) => suppliersAreEquivalent(matchedRoll.supplierName, note.supplierName))
       .sort((left, right) => right.receivedAt.localeCompare(left.receivedAt) || left.id.localeCompare(right.id))
       .map((note) => ({
@@ -44,12 +45,11 @@ export function buildSupplierReturnStockResponse(inbounds, query, { canStage } =
 }
 
 function projectRoll(inbound, roll) {
-  const record = (inbound.rawMaterialSupplierReturnRecords ?? []).find((item) =>
-    item.supplierReturnRecordId === roll.supplierReturnRecordId && item.rollId === roll.id &&
-    item.sourceReturnInboundId === roll.sourceReturnInboundId && item.status === roll.inventoryStatus);
+  const record = matchedSupplierReturnRecord(inbound, roll);
   const spec = resolveRollSpecification(inbound, roll);
   return {
     id: roll.id, inboundId: inbound.id, revision: inbound.revision, status: roll.inventoryStatus,
+    stageBlocker: roll.inventoryStatus === "可用" ? supplierReturnStageBlocker(roll, inbound.status) : "",
     supplierName: inbound.supplierName, labelStatus: roll.labelStatus,
     color: roll.factoryColor || roll.supplierColor || inbound.factoryColor || inbound.supplierColor,
     spec: spec.fullLabel, weightKg: roll.weightKg, unit: roll.unit || inbound.unit, location: roll.location || inbound.location,

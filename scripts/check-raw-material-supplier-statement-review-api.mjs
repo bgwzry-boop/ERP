@@ -111,7 +111,7 @@ async function checkRepository() {
         operatorName: "办公室A",
         now: "2026-07-04T03:11:00.000Z",
       }),
-    /must be reviewed as consistent/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_REVIEW_REQUIRED" },
     "statement confirmation should require a consistent manual review",
   );
 
@@ -181,7 +181,7 @@ async function checkRepository() {
         operatorName: "财务A",
         now: "2026-07-04T03:16:00.000Z",
       }),
-    /already generated/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_ALREADY_GENERATED" },
     "payable draft should not be generated twice",
   );
   assert.throws(
@@ -196,7 +196,7 @@ async function checkRepository() {
         operatorName: "财务A",
         now: "2026-07-04T03:16:30.000Z",
       }),
-    /exceeds the remaining payable/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING" },
     "supplier payment must not exceed the remaining payable",
   );
 
@@ -231,7 +231,7 @@ async function checkRepository() {
         operatorName: "财务A",
         now: "2026-07-04T03:18:00.000Z",
       }),
-    /already confirmed/,
+    { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED" },
     "supplier payment should not be confirmed twice",
   );
 

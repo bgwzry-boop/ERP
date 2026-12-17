@@ -8,6 +8,7 @@ import { initialRawMaterialInbounds } from "../src/data/fixtures.js";
 
 await checkBaihouStatementImport();
 await checkBeichenStatementImport();
+checkUnnumberedRolls();
 checkMissingSupplierDocumentNumberCandidateMatching();
 checkHistoricalBalanceAdjustmentReference();
 
@@ -103,6 +104,33 @@ async function checkBeichenStatementImport() {
   assert.equal(result.rows[1].lineType, "return", "Beichen return row should keep return type");
   assert.equal(result.rows[1].amount, -180, "positive printed return magnitude should normalize to negative direction");
   assert.equal(result.summary.totalAmount, 540, "Shipment and return amount should net in summary");
+}
+
+function checkUnnumberedRolls() {
+  const supplierName = "人意";
+  const normalize = (weights, billed) => normalizeRawMaterialSupplierStatementWorkbook({
+    sheets: [{ name: "月结", rows: [
+      { rowNumber: 1, cells: ["日期", "单号", "商品名称", "颜色", "数量", "总重", "单价", "金额"] },
+      ...billed.map((weight, index) => ({ rowNumber: index + 2, cells: ["2026-09-03", "D1", "布料",
+        weight === 20 ? "海兰" : "米黄", 1, weight, 1, weight] })),
+    ] }],
+  }, { supplierName, existingInbounds: [{ id: "IN", supplierName, deliveryNoteNo: "D1", status: "已入库",
+    totalWeightKg: weights.reduce((sum, value) => sum + value, 0),
+    rolls: weights.map((weight, index) => ({ id: "R" + index, originalWeightKg: weight, weightKg: 1, supplierRollNo: "OCR待核对" + index })) }] });
+  const regular = normalize([20, 80], [20, 80]);
+  assert.deepEqual(regular.rows.map(row => row.matchedRollId), ["R0", "R1"]);
+  assert.notEqual(regular.summary.status, "blocked");
+  for (const extra of [20, 80]) assert.equal(normalize([20, 80], [20, 80, extra]).summary.status, "blocked");
+  assert.notEqual(normalize([20, 80], [100]).summary.status, "blocked", "one full receipt row is valid");
+  for (const billed of [[100, 20, 80], [100, 100], [80, 20, 100]]) {
+    const repeated = normalize([20, 80], billed);
+    assert.equal(repeated.summary.status, "blocked");
+    assert.ok(repeated.issues.some(issue => /合计 200 kg，超过原单 100 kg/.test(issue.message)));
+  }
+  const equal = normalize([20, 20], [20, 20]);
+  assert.notEqual(equal.summary.status, "blocked", "two different rolls can legitimately weigh the same");
+  assert.deepEqual(equal.rows.map(row => row.matchedRollId), ["", ""], "ambiguous matches must not invent roll numbers");
+  assert.equal(normalize([20, 20], [20, 20, 20]).summary.status, "blocked");
 }
 
 function checkMissingSupplierDocumentNumberCandidateMatching() {

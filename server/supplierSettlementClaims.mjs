@@ -1,5 +1,5 @@
 import { normalizedSupplierAliases, suppliersAreEquivalent } from "./services/rawMaterialSupplierReturnReconciliationService.mjs";
-import { supplierStatementDay } from "../shared/supplierStatementPeriod.js";
+import { supplierStatementDay, supplierStatementPeriod } from "../shared/supplierStatementPeriod.js";
 
 const clean = (value) => String(value ?? "").trim();
 const referenceKey = (value) => clean(value).normalize("NFKC").toUpperCase();
@@ -59,6 +59,28 @@ const sqlReference = (value) => `upper(btrim(normalize(coalesce(${value}, ''), N
 // Keep historical supplier spellings comparable without rewriting any rows.
 const sqlSupplier = (value) => `regexp_replace(regexp_replace(${value}, '[[:space:]·,，。()（）_/-]', '', 'g'),
   '有限责任公司|股份有限公司|有限公司|销售单|销货单|送货单|退货单|无纺布', '', 'g')`;
+
+// A different API process may have approved a return after this workspace
+// loaded its receipts. Recheck the same supplier and inclusive document dates
+// inside the transaction, before accepting a consistent review or statement.
+export function buildSupplierReturnCoverageSql(review, operation, returnIds, parameters) {
+  const finalizing = operation === "confirm_raw_material_supplier_statement"
+    || (operation === "confirm_raw_material_supplier_statement_review" && review.status === "已人工复核/一致");
+  const period = supplierStatementPeriod(review.periodStart, review.periodEnd);
+  if (!finalizing || !period) return "";
+  const aliases = parameters.textArray(normalizedSupplierAliases(review.supplierName));
+  return `AND erp_require(NOT EXISTS (
+    SELECT 1 FROM raw_material_inbounds r
+    CROSS JOIN LATERAL (SELECT regexp_match(btrim(coalesce(
+      nullif(r.payload_json->>'receivedAt', ''), nullif(r.payload_json->>'reviewedAt', ''), r.payload_json->>'ocrRecognizedAt'
+    )), '^(20[0-9]{2})[-/.年]([0-9]{1,2})[-/.月]([0-9]{1,2})') AS parts) AS receipt_date
+    WHERE r.status = '退货单已复核' AND r.payload_json->>'documentDirection' = 'supplier_return'
+      AND ${sqlSupplier("r.supplier_name")} = ANY(${aliases})
+      AND NOT (r.id = ANY(${parameters.textArray(returnIds)}))
+      AND concat(receipt_date.parts[1], '-', lpad(receipt_date.parts[2], 2, '0'), '-', lpad(receipt_date.parts[3], 2, '0'))
+        BETWEEN ${parameters.text(period.from)} AND ${parameters.text(period.through)}
+  ), 'ERP_SUPPLIER_RETURNS_CHANGED')`;
+}
 
 export function buildSupplierSettlementClaimsSql(review, operation, parameters) {
   const claimStatement = ["confirm_raw_material_supplier_statement", "generate_raw_material_supplier_payable_draft"].includes(operation);

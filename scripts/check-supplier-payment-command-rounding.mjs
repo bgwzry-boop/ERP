@@ -47,11 +47,11 @@ assert.equal(paid.review.supplierPayableDraft.payableAmount, 10850, "rounding is
 assert.equal(paid.review.inventoryEffect, "none");
 assert.equal(single.workspace.operationLogs.length, 1);
 assert.equal(single.workspace.operationLogs[0].operatorId, operatorId);
-await rejected(single, { paidAmount: 10800, roundingAmount: 50 }, /already confirmed/);
+await rejected(single, { paidAmount: 10800, roundingAmount: 50 }, { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED" });
 // A refreshed client receives the persisted paid snapshot; repeating the
 // completed request cannot create a second installment or audit event.
 const refreshed = setup(paid.review);
-await rejected(refreshed, { paidAmount: 10800, roundingAmount: 50 }, /already confirmed/);
+await rejected(refreshed, { paidAmount: 10800, roundingAmount: 50 }, { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED" });
 
 const withoutRounding = setup();
 const partial = await withoutRounding.pay({ paidAmount: 10800, paymentReferenceNo: "BANK-PARTIAL" });
@@ -70,10 +70,10 @@ assert.equal(final.review.supplierPaymentRecords.length, 2);
 assert.equal(final.paymentRecord.paymentVoucherNo, "CASH-RECEIPT-1");
 
 const invalid = setup();
-await rejected(invalid, { paidAmount: 10850, roundingAmount: 50 }, /exceeds the remaining payable/);
+await rejected(invalid, { paidAmount: 10850, roundingAmount: 50 }, { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING" });
 await rejected(invalid, { paidAmount: -1 }, { code: "RAW_MATERIAL_SUPPLIER_PAYMENT_AMOUNT_INVALID" });
 await rejected(invalid, { paidAmount: 10800, roundingAmount: -1 }, { code: "RAW_MATERIAL_SUPPLIER_PAYMENT_AMOUNT_INVALID" });
-await rejected(invalid, { paidAmount: 6000, roundingAmount: 50 }, /only allowed on the payment that clears/);
+await rejected(invalid, { paidAmount: 6000, roundingAmount: 50 }, { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ROUNDING_NOT_FINAL" });
 await rejected(invalid, { paidAmount: 6000, paymentReferenceNo: "   ", paymentVoucherNo: "\u200b" }, { code: "RAW_MATERIAL_SUPPLIER_PAYMENT_REFERENCE_REQUIRED" });
 
 console.log("PASS supplier payment command rounding: full and final installment forward rounding, missing rounding stays partial, invalid/overpaid requests do not write, and completed retries after refresh cannot duplicate payment.");

@@ -77,8 +77,9 @@ export function RawMaterialMobileReceiving({
     [records],
   );
   const resumableRecord = pendingRecords[0] ?? null;
-  const stage = selected || mobileStage === "home" ? mobileStage : "home";
   const isSupplierReturn = selected?.documentDirection === "supplier_return";
+  const needsRolls = ["print", "print-success", "print-result", "attach", "receive-partial", "receive-complete", "label-deferred"].includes(mobileStage);
+  const stage = !selected || (needsRolls && (isSupplierReturn || !selected.rolls?.length)) ? "home" : mobileStage;
   const currentStep = getStageStep(stage);
 
   function openRecord(record) {

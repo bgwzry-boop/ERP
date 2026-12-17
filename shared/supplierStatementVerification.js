@@ -42,11 +42,20 @@ const eligibleReceipts = new Set([
 
 function batchKey(value) {
   const text = cleanText(value).replace(/^(?:批号|卷号)\s*[:：]?\s*/u, "");
-  return /^待核对/u.test(text) ? "" : text;
+  return /^(?:OCR)?待核对/iu.test(text) ? "" : text;
 }
 
 function sameWeight(actual, expected) {
   return Math.abs(actual - expected) <= Math.max(0.5, expected * 0.01);
+}
+
+function possibleRollsByWeight(row, rolls) {
+  const weight = Math.abs(Number(row.rollWeightKg || row.totalWeightKg));
+  if (!(weight > 0) || (!row.rollWeightKg && Number(row.quantity) > 1)) return [];
+  return rolls.filter(roll => {
+    const original = Number(roll.originalWeightKg || roll.weightKg);
+    return original > 0 && sameWeight(weight, original);
+  });
 }
 
 // Recompute the match from the original receipt, never from today's remaining roll weight.
@@ -71,6 +80,8 @@ export function matchSupplierReceipt(row, inbounds = [], supplierName = row.supp
     if (matchedDocument) reasons.push("供应商单号精确匹配");
     if (batchRolls.length) reasons.push("批号/卷号匹配");
     const rollWeights = (batchRolls.length ? batchRolls : rolls).map(roll => Number(roll.originalWeightKg || roll.weightKg)).filter(n => n > 0);
+    const possibleRolls = !batchRolls.length && matchedDocument && !isReturn
+      ? possibleRollsByWeight(row, rolls) : batchRolls;
     const total = Math.abs(Number(source.totalWeightKg));
     const nearWeight = weight > 0 && (rollWeights.some(value => sameWeight(weight, value))
       || (!batchRolls.length && total > 0 && sameWeight(weight, total)));
@@ -81,7 +92,7 @@ export function matchSupplierReceipt(row, inbounds = [], supplierName = row.supp
     if (ambiguous) reasons.push("批号不唯一或不符");
     if (!matchedDocument && !batchRolls.length && !nearWeight) continue;
     candidates.push({
-      inboundId: source.id, rollId: batchRolls.length === 1 ? batchRolls[0].id : "",
+      inboundId: source.id, rollId: possibleRolls.length === 1 ? possibleRolls[0].id : "",
       score: !conflict && !ambiguous && (matchedDocument || batchRolls.length) ? 100 : 60, reasons,
     });
   }
@@ -96,6 +107,63 @@ export function matchSupplierReceipt(row, inbounds = [], supplierName = row.supp
     matchReasons: duplicate ? ["存在多个匹配单据"] : best?.reasons ?? [],
     matchCandidates: candidates.slice(0, 3),
   };
+}
+
+// One receipt may span several rows. For equal weights, only check whether
+// enough distinct physical rolls exist. Never invent or persist a tie-break.
+export function duplicateSupplierRollIssues(rows, inbounds = []) {
+  const receipts = new Map(inbounds.filter(Boolean).map(item => [item.id, item]));
+  const totals = new Map();
+  const assigned = new Map();
+  const issues = [];
+  function assign(entry, visited) {
+    // Prefer a free roll. Only rearrange earlier ambiguous matches if needed.
+    const free = entry.keys.find(key => !assigned.has(key));
+    if (free) { assigned.set(free, entry); return true; }
+    for (const key of entry.keys) {
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const previous = assigned.get(key);
+      if (assign(previous, visited)) {
+        assigned.set(key, entry);
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const row of rows) {
+    if (row.lineType === "return" || row.matchingStatus !== "matched") continue;
+    const receipt = receipts.get(row.matchedInboundId);
+    const weight = Math.abs(Number(row.rollWeightKg || row.totalWeightKg));
+    const total = Number(receipt?.totalWeightKg);
+    if (weight > 0 && total > 0) {
+      const entry = totals.get(receipt.id) || { receipt, total, billed: 0, lines: 0, whole: false };
+      entry.billed += weight;
+      entry.lines++;
+      entry.whole ||= weight === total;
+      totals.set(receipt.id, entry);
+    }
+    const ids = row.matchedRollId ? [row.matchedRollId]
+      : possibleRollsByWeight(row, receipt?.rolls ?? []).map(roll => roll.id).filter(Boolean);
+    if (!ids?.length) continue;
+    const keys = ids.map(id => JSON.stringify([row.matchedInboundId, id]));
+    const label = row.sourceRow ? `${row.sourceSheet || ""}第 ${row.sourceRow} 行` : row.id || row.matchedRollId;
+    if (!assign({ keys, label }, new Set())) issues.push({
+      id: `duplicate-roll-${row.id}`, severity: "error", severityLabel: "阻断",
+      message: keys.length === 1 ? `${assigned.get(keys[0]).label}与${label}重复计算了同一卷（${row.batchNo || row.matchedRollId}），请核实后重新上传。`
+        : `${label}的同重量明细超过原单实际卷数，请核实后重新上传。`,
+    });
+  }
+  // A full note total and its individual rolls can each look valid alone.
+  // Check positive receipt weights together, never offset by return credits.
+  for (const { receipt, total, billed, lines, whole } of totals.values()) {
+    if (lines < 2 || billed <= total || (!whole && sameWeight(billed, total))) continue;
+    issues.push({
+      id: `duplicate-receipt-${receipt.id}`, severity: "error", severityLabel: "阻断",
+      message: `送货单 ${receipt.deliveryNoteNo || receipt.id} 的明细合计 ${Number(billed.toFixed(3))} kg，超过原单 ${total} kg，请核对是否重复列入整单和逐卷明细。`,
+    });
+  }
+  return issues;
 }
 
 export function statementControlKind(label) {

@@ -89,6 +89,15 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
   };
 }
 
+export function hasUnaccountedSupplierReturn(review, inbounds, returnIds) {
+  const period = supplierStatementPeriod(review.periodStart, review.periodEnd);
+  if (!period) return false;
+  const included = new Set(returnIds);
+  return inbounds.some(item => isReviewedSupplierReturn(item) && !included.has(cleanText(item.id))
+    && suppliersAreEquivalent(review.supplierName, item.supplierName)
+    && supplierDayInPeriod(returnDate(item), period));
+}
+
 function isReviewedSupplierReturn(item = {}) {
   return cleanText(item.documentDirection) === "supplier_return"
     && cleanText(item.status) === "退货单已复核"

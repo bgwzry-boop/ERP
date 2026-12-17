@@ -251,7 +251,10 @@
   font-size: 12px;
 }
 
-.office-roll-editor input {
+.office-roll-editor input,
+.office-roll-editor select {
+  min-width: 0;
+  width: 100%;
   min-height: 32px;
   border: 1px solid var(--erp-border);
   border-radius: 6px;

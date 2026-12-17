@@ -1,3 +1,4 @@
+import { checkSupplierPostgresApi } from "./helpers/checkSupplierPostgresApi.mjs";
 import {createPostgresInventoryIntentTransactionRepository} from "../server/inventoryIntentTransactionRepository.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -32,6 +33,7 @@ try {
     const saved = await pool.query("SELECT payload_json FROM raw_material_inbounds WHERE id = ANY($1::text[])", [sources.map(source => source.id)]);
     return saved.rows.map(row => row.payload_json);
   }
+  await checkSupplierPostgresApi({ pool, postgresClient, seedSources });
   const workspace = { rawMaterialSupplierStatementReviews: [], rawMaterialInbounds: await seedSources([
     { id: "BASE-SUPPLIER-RECEIPT", deliveryNoteNo: "FIRST-SHIP", status: "已入库", supplierName: "测试供应商" },
   ]) };

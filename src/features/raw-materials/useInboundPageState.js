@@ -99,6 +99,13 @@ export function useInboundPageState({
   const selected = authoritativeSelectedId || mobileStage !== "home" || mobileDetailOpen
     ? inbounds.find((item) => item.id === selectedId && item.status !== "已作废") ?? null
     : visibleRecords.find((item) => item.id === selectedId) ?? visibleRecords[0] ?? null;
+  // The first visible receipt may differ from the workspace's last selection
+  // after filtering. Align them before review, or review itself retires the
+  // selection-bound callback needed to acknowledge this receipt's labels.
+  useEffect(() => {
+    if (!authoritativeSelectedId && desktopView === "收货录入" && mobileStage === "home" && !mobileDetailOpen
+      && selected?.id && selected.id !== selectedId) setSelectedId(selected.id);
+  }, [authoritativeSelectedId, desktopView, mobileStage, mobileDetailOpen, selected?.id, selectedId, setSelectedId]);
   const { handleMeasuredAction: onAction, measurementDialog } = useRawMaterialMeasurement({
     inbounds, selectedId: selected?.id, scope: JSON.stringify([currentUser?.userId, getAuthWorkspaceIdentity(authState), authState?.permissions?.actionPermissions]),
     getUiActionState, onAction: serverAction,
@@ -181,11 +188,17 @@ export function useInboundPageState({
     closeSupplierColorMapping();
   }
 
+  function resetMobileReceiptStep() {
+    setMobileStage("home");
+    setMobileMessage(null);
+    setMobileDetailOpen(false);
+    setMobileRecordSnapshot(null);
+  }
+
   function handleSelectInbound(inboundId) {
     setSelectedId(inboundId);
-    setMobileDetailOpen(false);
+    resetMobileReceiptStep();
     const inbound = inbounds.find((item) => item.id === inboundId);
-    setMobileRecordSnapshot(inbound ?? null);
     prepareOcrReviewDraft(inbound);
   }
 
@@ -392,8 +405,7 @@ export function useInboundPageState({
       changeTab(inbound.documentDirection === "supplier_return" ? "退货单" : "入库单");
       setSelectedId(inbound.id);
       prepareOcrReviewDraft(inbound);
-      setMobileRecordSnapshot(inbound);
-      setMobileDetailOpen(false);
+      resetMobileReceiptStep();
       return { inbound };
     } catch (error) {
       return { error };
@@ -486,7 +498,7 @@ export function useInboundPageState({
     const frame = isRawMaterialLabelPrintFrame(inboundOverride)
       ? inboundOverride
       : isRawMaterialLabelPrintFrame(preparedFrame) ? preparedFrame : createRawMaterialLabelPrintFrame();
-    const activeInbound = inboundOverride?.id && Array.isArray(inboundOverride.rolls) ? inboundOverride : mobileSelected ?? selected;
+    const activeInbound = inboundOverride?.id && Array.isArray(inboundOverride.rolls) ? inboundOverride : mobilePrinter ? mobileSelected : selected;
     if (!activeInbound || printState.disabled || !canPrintRawMaterialLabels(activeInbound)) {
       frame?.remove();
       return null;
@@ -508,6 +520,7 @@ export function useInboundPageState({
     const printerName = mobilePrinter ? `${mobilePrinter.name}（${mobilePrinter.id}）` : "打印机";
     if (!(await confirmInApp({ title: "确认打印结果", message: `请看${printerName}，${labelCount} 张 76×130 面单都出来了吗？\n没出来就点取消，系统不会记成已打印。`, confirmLabel: "都已打印" }))) {
       setPrintSheetInbound(null);
+      if (!mobilePrinter) return null;
       setMobileMessage({
         tone: "warning",
         title: "没有确认打印成功",
@@ -526,6 +539,10 @@ export function useInboundPageState({
       .filter(roll => roll.labelStatus === "已打印待贴标").map(roll => roll.id));
     if (result?.id !== activeInbound.id || result.status !== "已打印待贴标"
       || activeInbound.rolls.some(roll => roll.inventoryStatus !== "可用" && !confirmedRollIds.has(roll.id))) {
+      if (!mobilePrinter) {
+        setOcrReviewSubmitError("打印回执待核对，请刷新本单后再操作。");
+        return null;
+      }
       setMobileMessage({
         tone: "danger",
         title: "打印记录待核对",
@@ -536,6 +553,9 @@ export function useInboundPageState({
       scrollRawMaterialMobileToTop();
       return null;
     }
+    // The phone view is mounted even on desktop. Never carry a desktop print
+    // step over to the next receipt (a supplier return has no labels).
+    if (!mobilePrinter) return result;
     setMobileRecordSnapshot(result);
     setMobileMessage(null);
     setMobileStage("print-success");
@@ -580,9 +600,11 @@ export function useInboundPageState({
       setPrintSheetInbound(null);
       return null;
     }
-    const result = await onAction?.("重打卷标", selected.id, { rollId: roll.id, reason: "异常卷重新打印标签。" });
-    if (result) setPrintSheetInbound(null);
-    return result ?? null;
+    try {
+      return await submitInboundAction(onAction, selected, "重打卷标", { rollId: roll.id, reason: "异常卷重新打印标签。" }) ?? null;
+    } finally {
+      setPrintSheetInbound(null);
+    }
   }
 
   async function handleMobileAttach(options) {

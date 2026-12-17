@@ -99,9 +99,12 @@ export async function checkRootSupplierReturn(browser) {
     runtimeIdentityRepository, runtimeStorageRoot: storageRoot, rawMaterialInboundRepositoryOptions: { storageRoot },
   }));
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
+  const other = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(7000);
+  other.setDefaultTimeout(7000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  other.on("pageerror", (error) => errors.push(error.message));
   try {
     await server.ready;
     await new Promise((resolve, reject) => {
@@ -135,12 +138,36 @@ export async function checkRootSupplierReturn(browser) {
     await scan();
     await dialog.getByLabel("已复核的供应商退货单").selectOption(note.id);
     await dialog.getByLabel("实物已核对并移到供应商退货暂存区").check();
+    // Both windows have checked the holding step. Only the first save may succeed.
+    await mountInventory(other, getTestServerBaseUrl(server));
+    assert.equal((await other.evaluate((credentials) => window.login(credentials),
+      { loginName: "return.management", password })).ok, true);
+    await other.getByRole("button", { name: "原料退厂", exact: true }).click();
+    const stale = other.getByRole("dialog", { name: "原料退厂" });
+    await stale.getByLabel("实物卷码").fill("RM-HTTP-01");
+    await stale.getByLabel("实物卷码").press("Enter");
+    await stale.getByLabel("已复核的供应商退货单").selectOption(note.id);
+    await stale.getByLabel("实物已核对并移到供应商退货暂存区").check();
     const refresh = () => page.waitForResponse((r) => r.request().method() === "GET"
       && new URL(r.url()).pathname === "/api/raw-material-inbounds" && r.ok());
     await Promise.all([refresh(), dialog.getByRole("button", { name: "确认暂存" }).click()]);
     await dialog.getByText(/已移入退货暂存区/).waitFor();
     await available(1);
     assert.deepEqual(readStock().rolls.map((r) => r.inventoryStatus), ["供应商退货暂存", "可用"]);
+    await stale.getByRole("button", { name: "确认暂存" }).click();
+    await stale.getByRole("alert").waitFor();
+    assert.equal(await stale.getByRole("button", { name: "确认退厂" }).count(), 0,
+      "a stale holding checkbox is not a fresh physical scan or proof of handoff");
+    assert.equal(await stale.getByLabel("实物卷码").inputValue(), "");
+    await stale.getByLabel("实物卷码").fill("RM-HTTP-01");
+    await stale.getByLabel("实物卷码").press("Enter");
+    await stale.getByLabel("已将该卷实物交还供应商").waitFor();
+    assert.equal(await stale.getByLabel("已将该卷实物交还供应商").isChecked(), false);
+    assert.equal(await stale.getByRole("button", { name: "确认退厂" }).isDisabled(), true);
+    await stale.getByLabel("已将该卷实物交还供应商").check();
+    await stale.getByRole("button", { name: "刷新", exact: true }).click();
+    await stale.getByRole("button", { name: "确认退厂" }).waitFor({ state: "detached" });
+    assert.equal(await stale.getByLabel("实物卷码").inputValue(), "");
     await scan();
     const confirm = dialog.getByRole("button", { name: "确认退厂" });
     await confirm.waitFor();
@@ -159,11 +186,12 @@ export async function checkRootSupplierReturn(browser) {
     assert.equal(saved.rawMaterialSupplierReturnRecords[0].stagedByUserId, "RETURN-management");
     assert.equal(saved.rawMaterialSupplierReturnRecords[0].shippedByUserId, "RETURN-management");
     assert.deepEqual(errors, []);
-    console.log("PASS registered office inventory: signed login, role boundary, stage and handoff, immediate stock refresh, no duplicate return.");
+    console.log("PASS registered office inventory: signed login, role boundary, concurrent windows require a fresh scan and handoff, immediate stock refresh, no duplicate return.");
   } catch (error) {
     console.error(errors, (await page.locator("body").innerText()).slice(0, 650));
     throw error;
   } finally {
+    await other.close();
     await page.close();
     await closeTestServer(server);
     rmSync(storageRoot, { recursive: true, force: true });

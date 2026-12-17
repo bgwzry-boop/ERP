@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getSupplierReturnAccess, supplierReturnShipped, supplierReturnStaged } from "../../../shared/rawMaterialSupplierReturnStock.js";
+import { getSupplierReturnAccess, supplierReturnShipped, supplierReturnStaged, supplierReturnStageBlocker } from "../../../shared/rawMaterialSupplierReturnStock.js";
 import { normalizeRawMaterialScanCode } from "../../../shared/rawMaterialRollScanCode.js";
 import { createOfficeIdempotencyKey } from "../../services/officeApiClientCore.js";
 import { getDriverPackageCameraScannerSupport, startDriverPackageCameraScanner } from "../../services/driverPackageCameraScannerClient.js";
@@ -39,6 +39,13 @@ function SupplierReturnDialog({ authState, access, onChanged, onClose }) {
 
   const read = useCallback(async (page = 1, rollCode = "") => {
     const generation = ++readGeneration.current;
+    // A queue refresh or a rejected write must never turn a previous scan
+    // and holding checkbox into confirmation of a physical handoff.
+    setMatch(null);
+    setInputCode(rollCode);
+    setMatchedCode(rollCode);
+    setChecked(false);
+    setSourceId("");
     setReading(true);
     setError("");
     const result = await listOfficeSupplierReturnStock({ authState, operatorId, page, rollCode });
@@ -69,18 +76,20 @@ function SupplierReturnDialog({ authState, access, onChanged, onClose }) {
   function scan(code) {
     const normalized = normalizeRawMaterialScanCode(code);
     if (!normalized || writing.current || pending) return;
-    setInputCode(normalized);
-    setMatchedCode(normalized);
-    setMatch(null);
-    setChecked(false);
-    setSourceId("");
     setNotice("");
     void read(queue?.page, normalized);
   }
 
+  function refreshQueue(page) {
+    if (matchedCode) setNotice("请重新扫描实物卷码。");
+    void read(page);
+  }
+
   const roll = match?.matchedRoll;
   const viewedRoll = roll && normalizeRawMaterialScanCode(roll.id) === matchedCode && inputCode === matchedCode ? roll : null;
-  const stage = viewedRoll?.status === "可用" && access.canStage && viewedRoll.labelStatus?.includes("已贴标");
+  const stageBlocker = viewedRoll?.status === "可用"
+    ? viewedRoll.stageBlocker || supplierReturnStageBlocker({ ...viewedRoll, inventoryStatus: viewedRoll.status }) : "";
+  const stage = viewedRoll?.status === "可用" && access.canStage && !stageBlocker;
   const ship = viewedRoll?.status === supplierReturnStaged && access.canShip && viewedRoll.returnRecord?.id;
   const disabled = reading || busy || Boolean(pending);
 
@@ -102,8 +111,8 @@ function SupplierReturnDialog({ authState, access, onChanged, onClose }) {
       const definiteRejection = status >= 400 && status < 500 && status !== 408;
       if (definiteRejection) {
         setPending(null);
-        await read(queue?.page, normalizeRawMaterialScanCode(request.rollId));
-        if (live.current) setError(result.error?.message || "当前卷料已变化，请重新核对。");
+        await read(queue?.page);
+        if (live.current) setError(`${result.error?.message || "当前卷料已变化。"} 请重新扫描实物卷码。`);
       } else {
         setPending(request);
         setError("暂未收到操作回执。请按原操作重试，或关闭后重新扫描核对状态。");
@@ -111,11 +120,6 @@ function SupplierReturnDialog({ authState, access, onChanged, onClose }) {
       return;
     }
     setPending(null);
-    setMatch(null);
-    setMatchedCode("");
-    setInputCode("");
-    setSourceId("");
-    setChecked(false);
     setNotice(expectedStatus === supplierReturnStaged
       ? `${request.rollId} 已移入退货暂存区。交还供应商时再扫此卷。`
       : `${request.rollId} 已确认退厂。`);
@@ -170,17 +174,19 @@ function SupplierReturnDialog({ authState, access, onChanged, onClose }) {
             {stage ? "实物已核对并移到供应商退货暂存区" : "已将该卷实物交还供应商"}
           </label>
           <button className="supplier-return-primary" disabled={disabled || !checked || (stage && !sourceId)} onClick={write} type="button">{stage ? "确认暂存" : "确认退厂"}</button>
-        </> : <p>{viewedRoll.status === supplierReturnShipped ? "这卷已经退厂。" : "当前状态或账号权限不允许办理此卷退厂。"}</p>}
+        </> : <p>{viewedRoll.status === supplierReturnShipped ? "这卷已经退厂。" : stageBlocker ||
+          (viewedRoll.status === supplierReturnStaged && !viewedRoll.returnRecord?.id
+            ? "暂存记录与卷料不一致，请核对原收货单及退货单。" : "当前状态或账号权限不允许办理此卷退厂。")}</p>}
       </section> : null}
       <section aria-label="待确认退厂卷">
-        <div className="supplier-return-actions"><h3>待确认退厂{queue ? `（${queue.total}）` : ""}</h3><button disabled={disabled} onClick={() => void read(queue?.page, matchedCode)} type="button">刷新</button></div>
+        <div className="supplier-return-actions"><h3>待确认退厂{queue ? `（${queue.total}）` : ""}</h3><button disabled={disabled} onClick={() => refreshQueue(queue?.page)} type="button">刷新</button></div>
         {queue?.items.length ? <ul className="supplier-return-queue">{queue.items.map((item) => <li key={`${item.inboundId}:${item.id}`}>
           <strong>{item.id}</strong><span>{item.supplierName} · {item.returnRecord?.documentNo || item.returnRecord?.sourceId || "关联退货单待核实"}</span>
         </li>)}</ul> : queue ? <p>暂存区没有待退厂的卷料。</p> : null}
         {queue?.total > queue?.pageSize ? <div className="supplier-return-actions">
-          <button disabled={disabled || queue.page <= 1} onClick={() => void read(queue.page - 1, matchedCode)} type="button">上一页</button>
+          <button disabled={disabled || queue.page <= 1} onClick={() => refreshQueue(queue.page - 1)} type="button">上一页</button>
           <span>第 {queue.page} 页</span>
-          <button disabled={disabled || queue.page * queue.pageSize >= queue.total} onClick={() => void read(queue.page + 1, matchedCode)} type="button">下一页</button>
+          <button disabled={disabled || queue.page * queue.pageSize >= queue.total} onClick={() => refreshQueue(queue.page + 1)} type="button">下一页</button>
         </div> : null}
       </section>
     </div>

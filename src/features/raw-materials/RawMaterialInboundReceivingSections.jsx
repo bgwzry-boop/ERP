@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { buildRawMaterialPickList, checkRollAgainstPickTask, PRINT_WORKSHOP } from "../../domain/rawMaterialTaskPicking.js";
 import { getAuthApiBaseUrl } from "../../services/officeAuthService.js";
 import { listOfficeProductionMachineQueue } from "../../services/officeProductionPackingLazyApi.js";
-import { rawMaterialRollWidthCm, RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS, RAW_MATERIAL_WHOLE_ROLL_PRINT_MACHINE_LABELS, resolveRawMaterialWholeRollMachine } from "../../domain/rawMaterialWholeRollPolicy.js";
+import { isPendingStickConfirmRoll, rawMaterialRollWidthCm, RAW_MATERIAL_WHOLE_ROLL_MACHINE_LABELS, RAW_MATERIAL_WHOLE_ROLL_PRINT_MACHINE_LABELS, resolveRawMaterialWholeRollMachine } from "../../domain/rawMaterialWholeRollPolicy.js";
 import { InfoGrid, StatusPill } from "../../shared/ui/operational.jsx";
 import { OfficeInboundFlow } from "./OfficeInboundFlow.jsx";
 import { RawMaterialSourceEvidence } from "./RawMaterialSourceEvidence.jsx";
@@ -91,6 +91,9 @@ export function RawMaterialInboundReceivingSections({
   } = actionStates;
   const handlePrintLabels = onPrintLabels;
   const handleReprintLabel = onReprintLabel;
+  // Once a roll is isolated or already attached, the whole-receipt action
+  // cannot be used. Keep the remaining printed rolls available individually.
+  const individualChecks = detailTab === "入库标签" && !officeInboundUsesCountGate(selected);
   const verificationRoll = labelVerification && selected?.rolls?.find(roll => roll.id === labelVerification.rollId);
   const missingWidth = verificationRoll && !rawMaterialRollWidthCm(verificationRoll, selected);
   const invalidMatch = missingWidth && labelVerification.matchResult === "matched";
@@ -253,8 +256,10 @@ export function RawMaterialInboundReceivingSections({
 <section className="detail-section raw-material-roll-section" hidden={!(["入库标签", "领料成本", "扫码出库"].includes(detailTab))}>
 <h3>{detailTab === "入库标签" ? "卷/件标签" : firstReleaseMode ? "按卷扫码出库" : "卷/件领料与消耗"}</h3>
 <div className="raw-material-roll-list">
-  {(selected.rolls ?? []).filter((roll) => (!rollId || roll.id === rollId) && (detailTab !== "入库标签" || /不符|作废|重打/.test(roll.labelStatus || ""))).map((roll) => {
-    const canAttachRoll = roll.labelStatus === "已打印待贴标" && roll.inventoryStatus !== "可用" && !officeInboundUsesCountGate(selected);
+  {(selected.rolls ?? []).filter((roll) => (!rollId || roll.id === rollId) && (
+    detailTab !== "入库标签" || /不符|作废|重打/.test(roll.labelStatus || "") || (individualChecks && isPendingStickConfirmRoll(roll))
+  )).map((roll) => {
+    const canAttachRoll = individualChecks && isPendingStickConfirmRoll(roll);
     const canIssueRoll = canIssueRawMaterialRoll(roll);
     const canConfirmConsumption = canConfirmRawMaterialConsumptionRoll(roll);
     const canPartialConsumeRoll = canConfirmConsumption && Number(roll.weightKg || 0) > 0;
@@ -268,9 +273,9 @@ export function RawMaterialInboundReceivingSections({
         <span>{roll.location || "待分配"}</span>
         <span>{formatRawMaterialLabelVerification(roll)}</span>
         <button
-          hidden={detailTab !== "入库标签"}
-          disabled={attachState.disabled || !canAttachRoll}
-          title={attachState.title || (!canAttachRoll ? "该卷/件还未到可贴标确认状态" : "")}
+          hidden={!canAttachRoll}
+          disabled={attachState.disabled}
+          title={attachState.title}
           onClick={() => setLabelVerification(buildRawMaterialLabelVerificationDraft(selected, roll))}
         >
           核对并确认
@@ -279,7 +284,7 @@ export function RawMaterialInboundReceivingSections({
           hidden={detailTab !== "入库标签" || roll.labelStatus !== "标签或实物不符/待确认"}
           disabled={printState.disabled}
           title={printState.title || "只作废当前异常卷的旧标签，不影响其他已确认卷"}
-          onClick={() => onAction?.("作废卷标", selected.id, { rollId: roll.id, reason: "标签与实物不符，作废当前卷旧标签。" })}
+          onClick={() => onAction?.("作废卷标", selected.id, { expectedRevision: selected.revision, rollId: roll.id, reason: "标签与实物不符，作废当前卷旧标签。" })}
         >
           作废旧标签
         </button>

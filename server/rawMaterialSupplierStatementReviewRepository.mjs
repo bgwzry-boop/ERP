@@ -1,4 +1,4 @@
-import { matchSupplierReceipt, statementControlKind, statementItemControlKind, suppliersAreEquivalent, verifyStatementControls } from "../shared/supplierStatementVerification.js";
+import { duplicateSupplierRollIssues, matchSupplierReceipt, statementControlKind, statementItemControlKind, suppliersAreEquivalent, verifyStatementControls } from "../shared/supplierStatementVerification.js";
 import { resolveStoreMode } from "./storeMode.mjs";
 import { buildIdempotencyConflictError, buildIdempotencyRequestHash, buildPostgresIdempotencyRequest, normalizeIdempotencyKey, readPostgresIdempotencyReplay, resolveRepositoryIdempotencyKey } from "./idempotency.mjs";
 import { supplierSettlementState } from "../shared/reviewListSemantics.js";
@@ -9,8 +9,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 import { createPostgresParameterBinder } from "./postgresSqlParameters.mjs";
-import { mergeReviewedSupplierReturnsIntoStatement } from "./services/rawMaterialSupplierReturnReconciliationService.mjs";
-import { assertSupplierPaymentReferenceUnclaimed, assertSupplierStatementSourceUnclaimed, buildSupplierSettlementClaimsSql, supplierSettlementClaimError } from "./supplierSettlementClaims.mjs";
+import { hasUnaccountedSupplierReturn, mergeReviewedSupplierReturnsIntoStatement } from "./services/rawMaterialSupplierReturnReconciliationService.mjs";
+import { buildSupplierReturnCoverageSql, assertSupplierPaymentReferenceUnclaimed, assertSupplierStatementSourceUnclaimed, buildSupplierSettlementClaimsSql, supplierSettlementClaimError } from "./supplierSettlementClaims.mjs";
 
 export const rawMaterialSupplierStatementReviewStoreKey = "metadata/raw-material-supplier-statement-reviews.json";
 const settlementScope = "raw-material.supplier-review.command";
@@ -163,6 +163,7 @@ export function createPostgresRawMaterialSupplierStatementReviewRepository(optio
         ...normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).filter((review) => review.reviewId !== saved.review.reviewId)];
       return { ...resultContext, ...saved };
     } catch (error) {
+      if (/ERP_SUPPLIER_RETURNS_CHANGED/.test(error?.message ?? "")) throw supplierReturnsChanged();
       if (/ERP_SUPPLIER_STATEMENT_SOURCE_USED/.test(error?.message ?? "")) throw supplierSettlementClaimError("statement");
       if (/ERP_SUPPLIER_PAYMENT_REFERENCE_USED/.test(error?.message ?? "")) throw supplierSettlementClaimError("payment");
       if (error?.code === "BUSINESS_WRITE_CONFLICT" || /ERP_SUPPLIER_REVIEW.*CONFLICT/.test(error?.message ?? "")) throw supplierReviewConflict();
@@ -271,6 +272,7 @@ export function buildUpsertReviewPayloadTransactionQuery(review, operationLog = 
   const settlementClaimGuard = buildSupplierSettlementClaimsSql(safeReview, safeOperationLog?.action, parameters);
   const expected = expectedReview ? normalizeReview(expectedReview) : null;
   const returnIds = collectSupplierReturnIds(safeReview);
+  const coverageGuard = buildSupplierReturnCoverageSql(safeReview, safeOperationLog?.action, returnIds, parameters);
   const hasReturnClaim = returnIds.length && (safeReview.statementConfirmationId || safeReview.supplierPayableId);
   const returnIdsSql = hasReturnClaim ? parameters.textArray(returnIds) : "";
   const reviewIdSql = hasReturnClaim ? parameters.text(safeReview.reviewId) : "";
@@ -340,6 +342,7 @@ WITH upserted_review AS (
     AND ${returnClaimGuard}
     ${sourceGuard}
     ${settlementClaimGuard}
+    ${coverageGuard}
   ON CONFLICT (id) ${conflictClause}
   RETURNING payload_json AS result
 )
@@ -424,6 +427,7 @@ export function createReviewDraftPayload(input = {}) {
     const match = matchSupplierReceipt(row, input.workspace?.rawMaterialInbounds, owner);
     return { ...row, supplierName: row.supplierName || owner, ...match };
   });
+  assertUniqueStatementRolls(sourceRows, input.workspace?.rawMaterialInbounds);
   const sourceAdjustments = normalizeAdjustments(submitted.adjustments).map(omitReturnTrace);
   const rawStatementResult = {
     ...submitted, rows: sourceRows,
@@ -593,11 +597,15 @@ export function applyReviewConfirmation(input = {}) {
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (before.reviewStatus !== "draft" || before.statementConfirmationId || before.supplierPayableId || before.supplierPaymentConfirmationId) {
-    throw Object.assign(new Error(`Raw material supplier statement review already reviewed: ${reviewId}`), { statusCode: 409 });
+    throw Object.assign(new Error("这张月结单已复核，请刷新后查看。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_REVIEW_ALREADY_REVIEWED",
+    });
   }
   const now = cleanText(input.now ?? input.body?.now) || new Date().toISOString();
   const operatorId = cleanText(input.operatorId ?? input.body?.operatorId);
@@ -698,7 +706,24 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
   });
 }
 
+function assertUniqueStatementRolls(rows, inbounds) {
+  const issues = duplicateSupplierRollIssues(rows, inbounds);
+  if (issues.length) throw Object.assign(new Error(issues[0].message), {
+    statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL", details: { issues },
+  });
+}
+
+function supplierReturnsChanged() {
+  return Object.assign(new Error("本账期有新复核的退货单，请在“更正账期”里重新保存账期，核对抵扣后再确认。"), {
+    statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_RETURNS_CHANGED",
+  });
+}
+
 function assertSupplierStatementReady(review, inbounds = []) {
+  // Do not reopen or silently recalculate a previously confirmed statement.
+  if (!review.statementConfirmationId && hasUnaccountedSupplierReturn(review, inbounds, collectSupplierReturnIds(review))) {
+    throw supplierReturnsChanged();
+  }
   if ((review.supplierReturnPeriodRequired || review.addedSupplierReturnIds?.length) && !supplierStatementPeriod(review.periodStart, review.periodEnd)) {
     throw Object.assign(new Error("请先确认账期起止日期，核对哪些退货属于本期。"), {
       statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_REQUIRED",
@@ -710,14 +735,17 @@ function assertSupplierStatementReady(review, inbounds = []) {
     && suppliersAreEquivalent(source.supplierName, review.supplierName)
     && (!item.documentNo || !source.deliveryNoteNo || item.documentNo === source.deliveryNoteNo)
     && (!item.totalWeightKg || !source.totalWeightKg || Math.abs(Math.abs(item.totalWeightKg) - Math.abs(source.totalWeightKg)) <= 0.1));
+  const matchedShipments = [];
   const unresolvedRows = rows.filter(row => {
     if (row.lineType === "return" || row.sourceReturnInboundId) {
       return row.lineType !== "return" || !validReturn(row) || !(row.amount < 0);
     }
     const match = matchSupplierReceipt(row, inbounds, review.supplierName);
+    matchedShipments.push({ ...row, ...match });
     return row.matchingStatus !== "matched" || match.matchingStatus !== "matched"
       || row.matchedInboundId !== match.matchedInboundId || (row.matchedRollId && row.matchedRollId !== match.matchedRollId);
   });
+  assertUniqueStatementRolls(matchedShipments, inbounds);
   const controls = verifyStatementControls(rows, review.adjustments ?? []);
   if (controls.length) throw Object.assign(new Error(controls[0].message), {
     statusCode: 422, code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT", details: { issues: controls },
@@ -775,15 +803,19 @@ export function applyStatementConfirmation(input = {}) {
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (before.reviewStatus === "statement_confirmed" || before.statementConfirmationId) {
-    throw Object.assign(new Error(`Raw material supplier statement already confirmed: ${reviewId}`), { statusCode: 409 });
+    throw Object.assign(new Error("这张月结单已确认对账，请勿重复确认。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_ALREADY_CONFIRMED",
+    });
   }
   if (before.reviewStatus !== "reviewed" || before.status !== "已人工复核/一致") {
-    throw Object.assign(new Error(`Raw material supplier statement must be reviewed as consistent before confirmation: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error("请先核对月结明细并标记一致，再确认对账。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_REVIEW_REQUIRED",
     });
   }
   assertSupplierStatementReady(before, input.workspace?.rawMaterialInbounds);
@@ -855,15 +887,19 @@ export function applyPayableDraftGeneration(input = {}) {
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (before.supplierPayableId || before.payableStatus) {
-    throw Object.assign(new Error(`Raw material supplier payable draft already generated: ${reviewId}`), { statusCode: 409 });
+    throw Object.assign(new Error("这张月结单已生成应付，请勿重复生成。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_ALREADY_GENERATED",
+    });
   }
   if (before.reviewStatus !== "statement_confirmed" || before.statementStatus !== "已确认对账") {
-    throw Object.assign(new Error(`Raw material supplier statement must be confirmed before payable draft generation: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error("请先确认对账，再生成应付。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_CONFIRMATION_REQUIRED",
     });
   }
   assertSupplierStatementReady(before, input.workspace?.rawMaterialInbounds);
@@ -925,16 +961,20 @@ export function applySupplierPaymentConfirmation(input = {}) {
   const reviewId = cleanText(input.reviewId ?? input.body?.reviewId);
   const index = reviews.findIndex((item) => item.reviewId === reviewId);
   if (index < 0) {
-    throw Object.assign(new Error(`Raw material supplier statement review not found: ${reviewId}`), { statusCode: 404 });
+    throw Object.assign(new Error("找不到这张供应商月结单，请刷新后核对。"), {
+      statusCode: 404, code: "RAW_MATERIAL_SUPPLIER_REVIEW_NOT_FOUND",
+    });
   }
   const before = reviews[index];
   if (!before.supplierPayableId || !before.supplierPayableDraft) {
-    throw Object.assign(new Error(`Raw material supplier payable draft must be generated before payment confirmation: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error("请先生成应付，再登记付款。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYABLE_REQUIRED",
     });
   }
   if (before.paymentStatus === "已确认付款") {
-    throw Object.assign(new Error(`Raw material supplier payment already confirmed: ${reviewId}`), { statusCode: 409 });
+    throw Object.assign(new Error("这笔应付已付清，请勿重复登记。"), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED",
+    });
   }
   // 2026-10-29 owner decision: suppliers are often paid in several installments,
   // and most settlements round off (抹零) the last few yuan. Installments add up;
@@ -957,16 +997,16 @@ export function applySupplierPaymentConfirmation(input = {}) {
     throw Object.assign(new Error("请明确填写本次实付和抹零金额，最多两位小数且合计大于零。"), { statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_AMOUNT_INVALID" });
   }
   if (paidCents > remainingCents || roundingCents > remainingCents - paidCents) {
-    throw Object.assign(new Error(`Raw material supplier payment exceeds the remaining payable: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error(`实付与抹零合计超过剩余应付 ${(remainingCents / 100).toFixed(2)} 元，请核对金额。`), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING",
       details: { payableAmount: payableCents / 100, paidBefore: priorPaidCents / 100, roundingBefore: priorRoundingCents / 100, remaining: remainingCents / 100 },
     });
   }
   const nextRemainingCents = remainingCents - paidCents - roundingCents;
   const clearsBalance = nextRemainingCents === 0;
   if (roundingCents > 0 && !clearsBalance) {
-    throw Object.assign(new Error(`Raw material supplier rounding (抹零) is only allowed on the payment that clears the balance: ${reviewId}`), {
-      statusCode: 409,
+    throw Object.assign(new Error(`抹零只能在付清时登记，请核对剩余应付 ${(remainingCents / 100).toFixed(2)} 元。`), {
+      statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ROUNDING_NOT_FINAL",
       details: { remaining: remainingCents / 100 },
     });
   }

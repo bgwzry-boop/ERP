@@ -46,9 +46,9 @@ assert.equal(first.inventoryEffect, "none");
 assert.equal(first.paymentEffect, "supplier_payment_installment_recorded");
 assert.equal(supplierSettlementState(first).completedCount, 3, "a partial payment is not settled");
 
-assert.throws(() => pay(first, { paidAmount: 4000, roundingAmount: 50 }, "2026-10-29T09:00:00.000Z"), /only allowed on the payment that clears/);
-assert.throws(() => pay(first, { paidAmount: 4900 }, "2026-10-29T09:00:00.000Z"), /exceeds the remaining payable/);
-assert.throws(() => pay(first, { paidAmount: 4800, roundingAmount: 60 }, "2026-10-29T09:00:00.000Z"), /exceeds the remaining payable/);
+assert.throws(() => pay(first, { paidAmount: 4000, roundingAmount: 50 }, "2026-10-29T09:00:00.000Z"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ROUNDING_NOT_FINAL" });
+assert.throws(() => pay(first, { paidAmount: 4900 }, "2026-10-29T09:00:00.000Z"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING" });
+assert.throws(() => pay(first, { paidAmount: 4800, roundingAmount: 60 }, "2026-10-29T09:00:00.000Z"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING" });
 assert.throws(() => pay(first, { paidAmount: 0 }, "2026-10-29T09:00:00.000Z"), (error) => error.code === "RAW_MATERIAL_SUPPLIER_PAYMENT_AMOUNT_INVALID");
 assert.throws(() => pay(first, { paidAmount: -1 }, "2026-10-29T09:00:00.000Z"), (error) => error.code === "RAW_MATERIAL_SUPPLIER_PAYMENT_AMOUNT_INVALID");
 
@@ -64,7 +64,7 @@ assert.equal(second.supplierPaymentRecords[1].roundingAmount, 50);
 assert.equal(second.supplierPaymentRecords[1].installmentNo, 2);
 assert.equal(second.revision, baseReview.revision + 2);
 assert.equal(supplierSettlementState(second).completedCount, 4);
-assert.throws(() => pay(second, { paidAmount: 1 }, "2026-10-29T11:00:00.000Z"), /already confirmed/);
+assert.throws(() => pay(second, { paidAmount: 1 }, "2026-10-29T11:00:00.000Z"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED" });
 
 // 2. One payment that rounds off: 10850 paid as 10800 + 抹零 50.
 const single = pay(baseReview, { paidAmount: 10800, roundingAmount: 50, paymentReferenceNo: "BANK-SINGLE" }, "2026-10-29T08:00:00.000Z");
@@ -91,7 +91,7 @@ const legacy = {
   supplierPaymentConfirmationId: "RMSPAY-OLD",
   supplierPaymentRecord: { supplierPaymentConfirmationId: "RMSPAY-OLD", paidAmount: 10850 },
 };
-assert.throws(() => pay(legacy, { paidAmount: 1 }, "2026-10-29T12:00:00.000Z"), /already confirmed/);
+assert.throws(() => pay(legacy, { paidAmount: 1 }, "2026-10-29T12:00:00.000Z"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_ALREADY_CONFIRMED" });
 assert.equal(supplierSettlementState(legacy).completedCount, 4);
 assert.equal(supplierSettlementState({ supplierPaymentConfirmationId: "RMSPAY-OLD" }).completedCount, 4, "legacy rows without paymentStatus stay settled");
 
@@ -99,7 +99,7 @@ const tenYuan = { ...baseReview, supplierPayableDraft: { ...baseReview.supplierP
 const oneCentLeft = pay(tenYuan, { paidAmount: 9.99, paymentReferenceNo: "BANK-NEAR-EXACT" }, "2026-10-29T08:00:00.000Z");
 assert.equal(oneCentLeft.paymentStatus, "部分付款");
 assert.equal(oneCentLeft.supplierPayableRemaining, 0.01);
-assert.throws(() => pay(tenYuan, { paidAmount: 10.01 }, "2026-10-29T08:00:00.000Z"), /exceeds the remaining payable/);
+assert.throws(() => pay(tenYuan, { paidAmount: 10.01 }, "2026-10-29T08:00:00.000Z"), { statusCode: 409, code: "RAW_MATERIAL_SUPPLIER_PAYMENT_EXCEEDS_REMAINING" });
 assert.equal(pay(oneCentLeft, { paidAmount: 0, roundingAmount: 0.01 }, "2026-10-29T09:00:00.000Z").paymentStatus, "已确认付款");
 
 console.log("raw-material supplier payment installment check passed: installments add up, 抹零 only clears the balance, overpayment blocked, legacy single payments preserved.");
