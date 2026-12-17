@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { checkPerOrderBilling } from "./helpers/checkPerOrderBilling.mjs";
 import { checkConcurrentDeliveryBilling } from "./helpers/checkConcurrentDeliveryBilling.mjs";
+import { checkIncomingRollOutbound } from "./helpers/checkIncomingRollOutbound.mjs";
 import pg from "pg";
 import { startLivePostgres, stopLivePostgres } from "./postgres-live/runtime.mjs";
 import { createPostgresPoolClient } from "../server/postgresPoolClient.mjs";
@@ -95,5 +96,6 @@ try {
   assert.equal(again.response.replayed, true); assert.deepEqual(await stateCounts(), afterCarrier);
   await checkPerOrderBilling({ pool, workspace, service });
   await checkConcurrentDeliveryBilling({ pool, workspace, service });
+  await checkIncomingRollOutbound({ pool, workspace, service, stateCounts });
   console.log("PASS PostgreSQL cold-read preparation before paper, observed print-void/statement-close lock races roll back atomically, actual business time/confirmation time persist separately, July accounting and exact replay avoid a second stock movement.");
 } finally { await pool.end(); await stopLivePostgres(runtime); }

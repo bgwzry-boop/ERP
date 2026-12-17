@@ -1,4 +1,5 @@
 import { autoQuantityDifference } from "../../shared/quantityTolerance.js";
+import { verifiedRollBatch } from "./incomingRollShipment.mjs";
 const id=row=>String(row?.fulfillmentId??row?.id??'');
 const positive=value=>Number.isSafeInteger(Number(value))&&Number(value)>0;
 export function captureWarehouseInstruction(workspace,fulfillment) {
@@ -31,6 +32,7 @@ function autoAccepted(workspace,fulfillment,expectedQty,actualQty){
  if((workspace.fulfillmentExceptions??[]).some(e=>e.fulfillmentId===id(fulfillment)&&e.exceptionType==='quantity_mismatch'&&!['已解决','已作废'].includes(e.status)))return false;
  const lineId=String(fulfillment.lineId??fulfillment.orderLineId??'');
  const orderLine=(workspace.orderLines??[]).find(row=>String(row.id??row.orderLineId)===lineId);
+ if(expectedQty===0 && orderLine)return verifiedRollBatch(workspace,orderLine,fulfillment);
  return Boolean(autoQuantityDifference({orderLine,expectedQty,actualQty}));
 }
 

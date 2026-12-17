@@ -1,4 +1,5 @@
 import { AUTO_QUANTITY_TOLERANCE_RATE } from "../shared/quantityTolerance.js";
+import { verifiedRollBatchSql } from "./services/incomingRollShipment.mjs";
 import { noteDocumentTypes, productionLineStages, shippedNoteStatuses, stockPreparationAction, voidNoteStatuses } from "../shared/fulfillmentNoteReadiness.js";
 import { orderTypeAliasesFor, REPLENISHMENT_FULFILLMENT } from "../shared/orderRouting.js";
 import { invalidPackageStatuses } from "../shared/packageContents.js";
@@ -108,7 +109,7 @@ export function fulfillmentNoteReadinessSql(printRecord, fulfillment, parameters
         OR (
           f.actual_qty > 0 AND (${printedQuantityMatches}) AND f.actual_qty = ${parameters.nullableInteger(fulfillment.actualQty)}
           AND (
-            (l.qty_basis='incoming_rolls' AND l.order_type <> ALL(${parameters.textArray(stockTypes)}))
+            ${verifiedRollBatchSql(parameters)}
             OR (
               f.expected_qty > 0 AND (f.actual_qty=f.expected_qty OR (
                 l.order_type <> ALL(${parameters.textArray(stockTypes)})

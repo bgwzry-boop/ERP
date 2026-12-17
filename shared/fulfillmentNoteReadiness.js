@@ -1,4 +1,5 @@
 import { finishedHandleKey } from "./finishedGoodsAvailability.js";
+import { isIncomingRollsLine } from "./externalPrintQuantity.js";
 import { hasPendingQuantityDifference, requiresPackingQuantityReview } from "./quantityTolerance.js";
 import { isShippedFulfillment } from "./deliveryBatches.js";
 import { isReplenishmentRow, isStockOrderType, normalizeOrderType, stockSupplyRoute } from "./orderRouting.js";
@@ -140,6 +141,9 @@ export function fulfillmentNoteReadiness(workspace, fulfillment, orderLine, opti
   const completedPacking = (workspace.packingTasks ?? []).filter(task => lineIdOf(task) === lineId
     && task.status === "已完成" && Number(task.actualPackedQty) > 0);
   if (!completedPacking.length || !Number.isSafeInteger(actualQty) || actualQty <= 0) return blocked("请先完成本批打包，确认实际数量。");
+  if (isIncomingRollsLine(orderLine) && Number(options.requiredStockQty) !== actualQty) {
+    return blocked("请核对来料印刷的完工报数、计价和本批实包数量，再打印出库单。");
+  }
   const fulfillmentId = fulfillmentIdOf(fulfillment);
   const anchor = packageAnchorId(fulfillment) || fulfillmentId;
   const items = (workspace.packages ?? []).filter(row => isActivePackage(row) && row.fulfillmentId === anchor)

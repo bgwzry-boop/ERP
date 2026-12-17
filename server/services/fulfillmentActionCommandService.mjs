@@ -551,7 +551,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
         ? "unable_to_outbound"
         : "";
     const todo = exceptionType
-      ? buildWarehouseExecutionTodo(workspace, before, executionResult, actualQty, operatorId)
+      ? buildWarehouseExecutionTodo(workspace, before, executionResult, actualQty, operatorId, expectedQty)
       : null;
     const fulfillmentException = exceptionType
       ? buildExceptionRecord(
@@ -1659,8 +1659,7 @@ export function createFulfillmentActionCommandService(dependencies = {}) {
     return new Date(source).toISOString();
   }
 
-  function buildWarehouseExecutionTodo(workspace, fulfillment, result, actualQty, operatorId) {
-    const expectedQty = Number(fulfillment.qty ?? fulfillment.expectedQty ?? 0);
+  function buildWarehouseExecutionTodo(workspace, fulfillment, result, actualQty, operatorId, expectedQty) {
     const isUnable = result === "无法出库";
     return buildTodo(workspace, {
       type: isUnable ? "无法出库待处理" : "数量差异待处理",

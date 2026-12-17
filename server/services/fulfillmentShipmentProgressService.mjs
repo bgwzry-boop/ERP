@@ -1,3 +1,6 @@
+import { isIncomingRollsLine, incomingRollCountOf, INCOMING_ROLLS_QTY_BASIS } from "../../shared/externalPrintQuantity.js";
+import { verifiedRollOutput, verifiedRollBatch } from "./incomingRollShipment.mjs";
+
 const clean = value => String(value ?? '').trim();
 const quantity = value => {
   if (value === null || value === undefined || clean(value) === '') return null;
@@ -18,6 +21,20 @@ export function buildFulfillmentShipmentProgress(workspace, fulfillment, orderLi
   const known = Boolean(lineId) && !related.some(legacyUnverified) && quantities.every(value => value !== null);
   const totalIssuedQty = known ? quantities.reduce((sum, value) => sum + value, 0) : null;
   const currentIssued = physicallyIssued(fulfillment);
+  if (isIncomingRollsLine(orderLine)) {
+    const output = verifiedRollOutput(workspace, orderLine);
+    const packed = !currentIssued && verifiedRollBatch(workspace, orderLine, fulfillment);
+    return {
+      qtyBasis: INCOMING_ROLLS_QTY_BASIS,
+      incomingRollCount: incomingRollCountOf(orderLine) || null,
+      orderedQty: null,
+      totalIssuedQty,
+      currentQty: currentIssued || packed ? quantity(fulfillment.actualQty ?? fulfillment.actual_qty) : null,
+      currentQtyLabel: currentIssued ? "本次实出" : "本次实包",
+      remainingQty: output !== null && totalIssuedQty !== null && output >= totalIssuedQty ? output - totalIssuedQty : null,
+      evidenceComplete: known && output !== null && output >= totalIssuedQty,
+    };
+  }
   const currentQty = currentIssued ? quantity(fulfillment.actualQty ?? fulfillment.actual_qty) : quantity(fulfillment.expectedQty ?? fulfillment.expected_qty ?? fulfillment.qty);
   return {
     orderedQty,

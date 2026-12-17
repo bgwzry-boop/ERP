@@ -1,4 +1,5 @@
 import { orderBillFilterSql } from "./services/orderStatementScope.mjs";
+import { verifiedRollBatchSql } from "./services/incomingRollShipment.mjs";
 import { matchesDeliveryPeriod, deliveryPeriodGuardSql } from "./services/customerStatementPeriod.mjs";
 import {
   createLocalNoteCorrectionMethods, createPostgresNoteCorrectionMethods, netDeductedFulfillmentQuantity,
@@ -2066,10 +2067,13 @@ function buildWarehouseExecutionGuardSql(execution, parameters) {
        FOR SHARE OF r,d)
       OR (NOT EXISTS(SELECT 1 FROM locked_execution_paper_document WHERE instruction_resolution_id IS NOT NULL OR instruction_decision_id IS NOT NULL)
        AND EXISTS(SELECT 1 FROM locked_fulfillment f JOIN order_lines l ON l.id=f.order_line_id
-         WHERE f.actual_qty=${parameters.integer(execution.actualQty)} AND f.expected_qty>0 AND f.actual_qty<>f.expected_qty
-           AND abs(f.actual_qty-f.expected_qty)<=floor(f.expected_qty*${AUTO_QUANTITY_TOLERANCE_RATE})
+         WHERE f.actual_qty=${parameters.integer(execution.actualQty)}
            AND f.status NOT IN ('数量差异待处理','待补货','无法出库','送货异常')
-           AND l.order_type=ANY(${parameters.textArray(PRODUCTION_MADE_ORDER_TYPE_ALIASES)}) AND COALESCE(l.qty_basis,'pieces')='pieces')
+           AND ((f.expected_qty>0 AND f.actual_qty<>f.expected_qty
+             AND abs(f.actual_qty-f.expected_qty)<=floor(f.expected_qty*${AUTO_QUANTITY_TOLERANCE_RATE})
+             AND l.order_type=ANY(${parameters.textArray(PRODUCTION_MADE_ORDER_TYPE_ALIASES)}) AND COALESCE(l.qty_basis,'pieces')='pieces')
+           OR (${verifiedRollBatchSql(parameters)}
+             AND NOT EXISTS(SELECT 1 FROM fulfillment_quantity_variance_resolutions rv WHERE rv.fulfillment_id=f.id))))
        AND NOT EXISTS(SELECT 1 FROM fulfillment_exceptions e WHERE e.fulfillment_id=(SELECT id FROM locked_fulfillment) AND e.exception_type='quantity_mismatch' AND e.status NOT IN('已解决','已作废'))))` : ""}`;
 }
 
