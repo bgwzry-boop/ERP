@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { payrollDisbursement } from "../../../shared/payrollDisbursement.js";
 import {
   CheckCircleOutlined,
   ClockCircleOutlined,
@@ -222,6 +223,7 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
   const correctionDraft = paidRun && latestRun?.status !== "paid";
   const exportRun = paidRun ?? latestRun;
   const latestPayrollLine = runDetail?.payrollRun?.id === latestRun?.id ? runDetail?.payrollLines?.find((line) => line.employeeId === selectedEmployeeId) || null : null;
+  const payment = latestPayrollLine && payrollDisbursement(latestPayrollLine, latestRun);
 
   useEffect(() => {
     if (!selectedEmployeeId) {
@@ -591,7 +593,13 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
         <div className="payroll-review-detail-scroll">
           <section className="payroll-estimate"><span>本月暂估工资</span><strong>{selected.estimate ? formatMoney(selected.estimate.netWage) : "—"}</strong><small>{selected.estimate ? `${formatHours(selected.estimate.totalWorkMinutes)} 已确认工时 · 非最终工资` : "发布计薪规则并补齐员工资料后计算"}</small></section>
           {selected.blockers?.length ? <section className="payroll-detail-warning"><WarningOutlined /><div><strong>生成草稿前还需处理</strong><p>{selected.blockers.join("；")}</p></div></section> : null}
-          {latestPayrollLine ? <section className="payroll-detail-section"><header><h3>本期工资构成</h3><span>{runStatusLabels[latestRun?.status] || latestRun?.status}</span></header><dl className="payroll-line-breakdown"><div><dt>基础工资</dt><dd>{formatMoney(latestPayrollLine.baseWage)}</dd></div><div><dt>岗位补贴</dt><dd>{formatMoney(latestPayrollLine.positionAllowance)}</dd></div><div><dt>加班工资</dt><dd>{formatMoney(latestPayrollLine.overtimeWage)}</dd></div><div><dt>工龄奖</dt><dd>{formatMoney(latestPayrollLine.seniorityAward)}</dd></div><div><dt>绩效/奖励</dt><dd>{formatMoney(latestPayrollLine.performanceAward)}</dd></div><div><dt>请假/缺勤扣款</dt><dd>-{formatMoney(latestPayrollLine.leaveDeduction)}</dd></div><div><dt>其他扣款</dt><dd>-{formatMoney(latestPayrollLine.otherDeduction)}</dd></div><div><dt>实发工资</dt><dd>{formatMoney(latestPayrollLine.netWage)}</dd></div></dl></section> : null}
+          {latestPayrollLine ? <section className="payroll-detail-section"><header><h3>本期工资构成</h3><span>{runStatusLabels[latestRun?.status] || latestRun?.status}</span></header><dl className="payroll-line-breakdown"><div><dt>基础工资</dt><dd>{formatMoney(latestPayrollLine.baseWage)}</dd></div><div><dt>岗位补贴</dt><dd>{formatMoney(latestPayrollLine.positionAllowance)}</dd></div><div><dt>加班工资</dt><dd>{formatMoney(latestPayrollLine.overtimeWage)}</dd></div><div><dt>工龄奖</dt><dd>{formatMoney(latestPayrollLine.seniorityAward)}</dd></div><div><dt>绩效/奖励</dt><dd>{formatMoney(latestPayrollLine.performanceAward)}</dd></div><div><dt>请假/缺勤扣款</dt><dd>-{formatMoney(latestPayrollLine.leaveDeduction)}</dd></div><div><dt>其他扣款</dt><dd>-{formatMoney(latestPayrollLine.otherDeduction)}</dd></div>
+            <div><dt>扣暂存前净额</dt><dd>{formatMoney(latestPayrollLine.netWage)}</dd></div>
+            {payment.insuranceDepositWithheld > 0 ? <div><dt>保险押金（年底结算）</dt><dd>-{formatMoney(payment.insuranceDepositWithheld)}</dd></div> : null}
+            {payment.heldWage > 0 ? <div><dt>压月工资（年底结算）</dt><dd>-{formatMoney(payment.heldWage)}</dd></div> : null}
+            <div><dt>本次应发</dt><dd>{payment.payableNow == null ? "待核对" : formatMoney(payment.payableNow)}</dd></div>
+            <div><dt>发放状态</dt><dd>{payment.paymentStatus}</dd></div>
+          </dl></section> : null}
           {adjustmentConflict && latestPayrollLine ? <section className="payroll-detail-warning" role="alert"><div>
             <strong>核对工资调整</strong>
             {Object.entries(adjustmentLabels).map(([key, label]) => <p key={key}>
@@ -641,7 +649,13 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
             {paidRuns.length > 1 ? <p className="payroll-minute-note" role="status">该月保留了多份历史发薪记录，请财务逐笔对照原付款凭证。</p> : null}
             {correctionDraft ? <p className="payroll-minute-note">该月第 {paidRun.revision} 版已发薪。当前版本用于核对更正，差额或补发须关联原批次另行办理。</p> : null}
           </section>
-          <section className="payroll-detail-section"><header><h3>历史工资</h3><span>{payrollHistory?.total || 0} 条</span></header>{payrollHistory?.items?.length ? <div className="payroll-history-list">{payrollHistory.items.map(({ payrollRun, payrollLine }) => <div key={payrollLine.id}><span>{formatMonth(payrollRun.payrollMonth)} · 第{payrollRun.revision}版</span><strong>{formatMoney(payrollLine.netWage)}</strong><small>{runStatusLabels[payrollRun.status] || payrollRun.status}</small></div>)}</div> : <p className="payroll-detail-empty">尚无历史工资记录。</p>}</section>
+          <section className="payroll-detail-section"><header><h3>历史工资</h3><span>{payrollHistory?.total || 0} 条</span></header>{payrollHistory?.items?.length ? <div className="payroll-history-list">{payrollHistory.items.map(({ payrollRun, payrollLine }) => {
+            const history = payrollDisbursement(payrollLine, payrollRun);
+            return <div key={payrollLine.id}><span>{formatMonth(payrollRun.payrollMonth)} · 第{payrollRun.revision}版</span>
+              <strong>本次应发 {history.payableNow == null ? "待核对" : formatMoney(history.payableNow)}</strong>
+              <small>扣暂存前净额 {formatMoney(payrollLine.netWage)} · {history.paymentStatus}</small>
+            </div>;
+          })}</div> : <p className="payroll-detail-empty">尚无历史工资记录。</p>}</section>
         </div>
         {latestRun && !paidRun && attendanceChanged ? <p className="payroll-minute-note" role="alert">
           本批工资生成后，打卡或复核记录已变化。请重新核对考勤并生成新版工资草稿。

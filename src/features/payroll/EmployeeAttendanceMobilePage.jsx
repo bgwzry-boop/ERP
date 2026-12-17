@@ -97,14 +97,15 @@ function PayslipSection({ month, state, onConfirm }) {
     }
   }
   return <section className="attendance-mobile-payslip" aria-label="本人工资条">
-    <header><div><span>{formatMonth(month)} · 工资条</span><h2>{slip ? formatMoney(slip.payableNow) : "—"}</h2></div><FileDoneOutlined /></header>
+    <header><div><span>{formatMonth(month)} · 工资条 · 本次应发</span><h2>{slip ? formatMoney(slip.payableNow) : "—"}</h2></div><FileDoneOutlined /></header>
     {state.loading || (state.data && !forThisMonth) ? <p role="status">正在读取工资条…</p> : state.error ? <p className="is-warning" role="alert">{state.error}</p> : !slip ? <p>本月工资还没有复核，复核后在这里显示工资条。</p> : <>
-      <p className="attendance-payslip-status">{slip.statusLabel}{slip.paidAt ? ` · ${slip.paidAt.slice(0, 10)}` : ""} · 本次发放</p>
+      <p className="attendance-payslip-status">{slip.statusLabel}{slip.status === "paid" && slip.payableNow > 0 && slip.paidAt ? ` · ${slip.paidAt.slice(0, 10)}` : ""}</p>
       <dl>
         {slip.items.map((item) => <div key={item.label}><dt>{item.label}</dt><dd className={item.amount < 0 ? "is-negative" : undefined}>{formatMoney(item.amount)}</dd></div>)}
-        <div className="is-total"><dt>实发工资</dt><dd>{formatMoney(slip.netWage)}</dd></div>
+        <div><dt>扣暂存前净额</dt><dd>{formatMoney(slip.netWage)}</dd></div>
         {slip.insuranceDepositWithheld ? <div><dt>保险押金（年底结算）</dt><dd className="is-negative">{formatMoney(-slip.insuranceDepositWithheld)}</dd></div> : null}
         {slip.heldWage ? <div><dt>压月工资（年底结算）</dt><dd className="is-negative">{formatMoney(-slip.heldWage)}</dd></div> : null}
+        <div className="is-total"><dt>本次应发</dt><dd>{formatMoney(slip.payableNow)}</dd></div>
       </dl>
       {slip.adjustmentReason ? <p className="attendance-payslip-reason">调整说明：{slip.adjustmentReason}</p> : null}
       {slip.acknowledgedAt
