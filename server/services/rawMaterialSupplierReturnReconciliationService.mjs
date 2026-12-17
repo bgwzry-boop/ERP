@@ -91,11 +91,12 @@ export function mergeReviewedSupplierReturnsIntoStatement(statementResult = {}, 
 
 export function hasUnaccountedSupplierReturn(review, inbounds, returnIds) {
   const period = supplierStatementPeriod(review.periodStart, review.periodEnd);
-  if (!period) return false;
+  const months = period ? null : inferStatementMonths(review);
   const included = new Set(returnIds);
   return inbounds.some(item => isReviewedSupplierReturn(item) && !included.has(cleanText(item.id))
     && suppliersAreEquivalent(review.supplierName, item.supplierName)
-    && supplierDayInPeriod(returnDate(item), period));
+    && (period ? supplierDayInPeriod(returnDate(item), period)
+      : !months.size || returnBelongsToStatementMonth(item, months)));
 }
 
 function isReviewedSupplierReturn(item = {}) {
@@ -269,7 +270,7 @@ function rebuildStatementSummary(summary = {}, rows = [], adjustments = [], coun
   };
 }
 
-function inferStatementMonths(statementResult = {}, fileName = "") {
+export function inferStatementMonths(statementResult = {}, fileName = "") {
   const months = new Set();
   for (const row of Array.isArray(statementResult.rows) ? statementResult.rows : []) {
     const month = extractMonth(row.documentDate);

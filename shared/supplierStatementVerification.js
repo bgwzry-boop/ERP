@@ -49,9 +49,13 @@ function sameWeight(actual, expected) {
   return Math.abs(actual - expected) <= Math.max(0.5, expected * 0.01);
 }
 
+function isRollGroup(row) {
+  return !row.rollWeightKg && Number(row.quantity) > 1;
+}
+
 function possibleRollsByWeight(row, rolls) {
   const weight = Math.abs(Number(row.rollWeightKg || row.totalWeightKg));
-  if (!(weight > 0) || (!row.rollWeightKg && Number(row.quantity) > 1)) return [];
+  if (!(weight > 0) || isRollGroup(row)) return [];
   return rolls.filter(roll => {
     const original = Number(roll.originalWeightKg || roll.weightKg);
     return original > 0 && sameWeight(weight, original);
@@ -85,8 +89,11 @@ export function matchSupplierReceipt(row, inbounds = [], supplierName = row.supp
     const total = Math.abs(Number(source.totalWeightKg));
     const nearWeight = weight > 0 && (rollWeights.some(value => sameWeight(weight, value))
       || (!batchRolls.length && total > 0 && sameWeight(weight, total)));
-    if (nearWeight) reasons.push("重量相符");
-    const conflict = weight > 0 && !nearWeight && (rollWeights.length || total > 0);
+    // A group can match the receipt without matching any single roll. The
+    // disjoint weight check below runs across ALL rows for this receipt.
+    const grouped = !isReturn && matchedDocument && !batch && isRollGroup(row) && rollWeights.length > 1;
+    if (nearWeight && !grouped) reasons.push("重量相符");
+    const conflict = weight > 0 && !nearWeight && !grouped && (rollWeights.length || total > 0);
     const ambiguous = batchRolls.length > 1 || (batch && !batchRolls.length && rolls.some(roll => batchKey(roll.supplierRollNo)));
     if (conflict) reasons.push("原单重量不符");
     if (ambiguous) reasons.push("批号不唯一或不符");
@@ -109,11 +116,74 @@ export function matchSupplierReceipt(row, inbounds = [], supplierName = row.supp
   };
 }
 
+// Groups cannot spend rolls already billed separately or by another group.
+// Only prove that a disjoint allocation exists; never persist guessed roll IDs.
+function groupsFitReceipt(receipt, rows) {
+  const rolls = receipt.rolls ?? [];
+  if (!rolls.length && rows.length === 1) {
+    // Legacy receipts can have a documented total but no individual rolls.
+    return Number.isSafeInteger(Number(rows[0].quantity)) && Number(receipt.totalWeightKg) > 0
+      && (!Number(receipt.rollCount) || Number(receipt.rollCount) === Number(rows[0].quantity))
+      && sameWeight(Number(rows[0].totalWeightKg), Number(receipt.totalWeightKg));
+  }
+  const available = new Map(rolls.map(roll => [roll.id, Number(roll.originalWeightKg || roll.weightKg)]));
+  const claims = [];
+  let needed = 0;
+  for (const row of rows) {
+    const count = isRollGroup(row) ? Number(row.quantity) : 1;
+    const weight = Math.abs(Number(row.rollWeightKg || row.totalWeightKg));
+    const fixed = row.matchedRollId ? available.get(row.matchedRollId) : 0;
+    if (row.matchedRollId && !available.delete(row.matchedRollId)) return false;
+    if (row.matchedRollId && count === 1) continue;
+    if (!Number.isSafeInteger(count) || !(weight > 0)) return false;
+    const remaining = count - Number(Boolean(row.matchedRollId));
+    claims.push({ count: remaining, weight, fixed });
+    needed += remaining;
+  }
+  const weights = [...available.values()].filter(kg => kg > 0 && Number.isFinite(kg)).sort((a, b) => a - b);
+  if (needed > weights.length) return false;
+  if (weights[0] === weights.at(-1)) {
+    return claims.every(claim => sameWeight(claim.weight, claim.fixed + claim.count * weights[0]));
+  }
+  if (claims.length === 1 && needed === weights.length) {
+    return sameWeight(claims[0].weight, weights.reduce((sum, kg) => sum + kg, claims[0].fixed));
+  }
+  // Bound both recursion depth and work on ambiguous spreadsheets. Prefer
+  // small groups first; equal free weights are interchangeable within a claim.
+  if (needed > 128) return false;
+  claims.sort((a, b) => a.count - b.count);
+  const used = new Set();
+  let budget = 20000;
+  function fit(index, start, left, sum) {
+    const target = claims[index].weight;
+    if (!left) {
+      if (!sameWeight(target, sum)) return false;
+      const next = claims[index + 1];
+      return !next || fit(index + 1, 0, next.count, next.fixed);
+    }
+    let previous;
+    for (let i = start; i <= weights.length - left; i++) {
+      if (--budget < 0) return false;
+      if (used.has(i) || weights[i] === previous) continue;
+      previous = weights[i];
+      const subtotal = sum + weights[i];
+      if (subtotal > target && !sameWeight(target, subtotal)) break;
+      used.add(i);
+      if (fit(index, i + 1, left - 1, subtotal)) return true;
+      used.delete(i);
+    }
+    return false;
+  }
+  return fit(0, 0, claims[0].count, claims[0].fixed);
+}
+
 // One receipt may span several rows. For equal weights, only check whether
 // enough distinct physical rolls exist. Never invent or persist a tie-break.
 export function duplicateSupplierRollIssues(rows, inbounds = []) {
   const receipts = new Map(inbounds.filter(Boolean).map(item => [item.id, item]));
   const totals = new Map();
+  const grouped = new Map(rows.filter(row => row.lineType !== "return" && row.matchingStatus === "matched" && isRollGroup(row))
+    .map(row => [row.matchedInboundId, []]));
   const assigned = new Map();
   const issues = [];
   function assign(entry, visited) {
@@ -143,6 +213,11 @@ export function duplicateSupplierRollIssues(rows, inbounds = []) {
       entry.whole ||= weight === total;
       totals.set(receipt.id, entry);
     }
+    // On a mixed receipt the bounded group check assigns single rolls too.
+    if (grouped.has(row.matchedInboundId)) {
+      grouped.get(row.matchedInboundId).push(row);
+      continue;
+    }
     const ids = row.matchedRollId ? [row.matchedRollId]
       : possibleRollsByWeight(row, receipt?.rolls ?? []).map(roll => roll.id).filter(Boolean);
     if (!ids?.length) continue;
@@ -161,6 +236,13 @@ export function duplicateSupplierRollIssues(rows, inbounds = []) {
     issues.push({
       id: `duplicate-receipt-${receipt.id}`, severity: "error", severityLabel: "阻断",
       message: `送货单 ${receipt.deliveryNoteNo || receipt.id} 的明细合计 ${Number(billed.toFixed(3))} kg，超过原单 ${total} kg，请核对是否重复列入整单和逐卷明细。`,
+    });
+  }
+  for (const [id, lines] of grouped) {
+    const receipt = receipts.get(id);
+    if (!receipt || !groupsFitReceipt(receipt, lines)) issues.push({
+      id: `unverified-roll-group-${id}`, severity: "error", severityLabel: "阻断",
+      message: `送货单 ${receipt?.deliveryNoteNo || id} 的合并明细无法核实每卷只计一次，请核对卷数、重量或按卷列明后重新上传。`,
     });
   }
   return issues;

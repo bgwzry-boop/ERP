@@ -3,6 +3,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildXlsxWorkbookFromWorksheets } from "../../src/domain/xlsxWorkbook.js";
+import { precheckRawMaterialSupplierStatementWorkbook } from "../../src/domain/rawMaterialSupplierStatementImport.js";
 import { createApiServer } from "../../server/apiServer.mjs";
 import { hashRuntimeUserPassword } from "../../server/authSeed.mjs";
 import { createPostgresRawMaterialInboundRepository } from "../../server/rawMaterialInboundRepository.mjs";
@@ -31,6 +33,12 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
   const credit = { id: "ISO-RETURN", deliveryNoteNo: "ISO-RET-01", documentDirection: "supplier_return",
     supplierName, status: "退货单已复核", receivedAt: "2026-09-15", totalWeightKg: -2, amount: -25 };
   await seedSources([delivery, { ...credit, id: "ISO-OUTSIDE", deliveryNoteNo: "ISO-OUTSIDE", receivedAt: "2026-09-16" }]);
+  const grouped = { ...delivery, id: "ISO-GROUP", supplierName: "合并明细测试厂", deliveryNoteNo: "GROUP-01",
+    totalWeightKg: 100, amount: 1000, rolls: [20, 30, 50].map((weightKg, i) => ({ id: "GROUP-" + i, weightKg, originalWeightKg: weightKg })) };
+  const older = { ...delivery, id: "ISO-OLD", supplierName: "待补账期测试厂", deliveryNoteNo: "OLD-01",
+    rolls: [{ ...delivery.rolls[0], id: "OLD-ROLL" }] };
+  await seedSources([grouped, older, { ...credit, supplierName: older.supplierName, id: "OLD-AUG",
+    deliveryNoteNo: "OLD-AUG", receivedAt: "2026-08-31" }]);
   if (process.argv.includes("--supplier-browser")) {
     await seedSources([
       { ...delivery, id: "UI-RECEIPT", deliveryNoteNo: "UI-01", supplierName: "北陈",
@@ -79,6 +87,52 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     await start();
     await request("", path, null, 401);
     await request("warehouse", path, null, 403);
+    // Two rolls (20 + 30 kg) billed together weigh as much as the third roll.
+    // The server must retain the count through saving, reload and confirmation.
+    const uploadGrouped = async (billed, expectedStatus) => {
+      const rows = [["日期", "单号", "商品名称", "颜色", "数量", "总重", "单价", "金额"],
+        ...billed.map(([qty, kg]) => ["2026-09-03", grouped.deliveryNoteNo, "布料", "红色", qty, kg, 10, kg * 10])];
+      const bytes = buildXlsxWorkbookFromWorksheets({ title: "月结", worksheets: [{ name: "月结", rows }] });
+      const input = { fileName: "mixed.xlsx", supplierName: grouped.supplierName };
+      const statementResult = await precheckRawMaterialSupplierStatementWorkbook({ ...input, bytes, existingInbounds: [grouped] });
+      if (expectedStatus === 200) assert.notEqual(statementResult.summary.status, "blocked");
+      return request("office", path, { ...input, ...period, statementResult }, expectedStatus);
+    };
+    const mixed = (await uploadGrouped([[2, 50], [1, 50]], 200)).review;
+    assert.deepEqual(mixed.rows.map(row => [row.quantity, row.matchedRollId]), [[2, ""], [1, "GROUP-2"]]);
+    for (const invalid of [[[1, 50], [1, 50]], [[2, 50], [2, 50]], [[2, 20], [1, 20]]]) {
+      assert.equal((await uploadGrouped(invalid, 422)).code, "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL");
+    }
+    await closeTestServer(server);
+    await start();
+    const groupedPath = path + "/" + mixed.reviewId;
+    await request("office", groupedPath + "/confirm-review", { decision: "一致" });
+    await request("office", groupedPath + "/confirm-statement", {});
+    const groupedPayable = await request("finance", groupedPath + "/generate-payable", {});
+    assert.equal(groupedPayable.review.supplierPayableDraft.payableAmount, 1000);
+    // A saved draft can predate the return. Cover both a stale API process
+    // (transaction guard) and a restarted one (in-memory check).
+    const legacyFile = { fileName: "old.xlsx", supplierName: older.supplierName,
+      statementResult: { rows: [{ ...row, documentNo: older.deliveryNoteNo }] } };
+    const pending = (await request("office", path, legacyFile)).review;
+    const legacy = (await request("office", path, { ...legacyFile, fileName: "old-b.xlsx" })).review;
+    const oldPath = path + "/" + legacy.reviewId;
+    const checked = (await request("office", oldPath + "/confirm-review", { decision: "一致" })).review;
+    await seedSources([{ ...credit, id: "OLD-SEP", deliveryNoteNo: "OLD-SEP", supplierName: older.supplierName }]);
+    const checkMissingPeriod = async () => {
+      const blocked = await request("office", path + "/" + pending.reviewId + "/confirm-review", { decision: "一致" }, 422);
+      assert.equal(blocked.code, "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_REQUIRED");
+      assert.equal((await request("office", oldPath + "/confirm-statement", {}, 422)).code, blocked.code);
+    };
+    await checkMissingPeriod();
+    await closeTestServer(server);
+    await start();
+    await checkMissingPeriod();
+    const fixed = await request("office", oldPath + "/set-period", { ...period, expectedRevision: checked.revision });
+    assert.deepEqual(fixed.review.addedSupplierReturnIds, ["OLD-SEP"]);
+    await request("office", oldPath + "/confirm-review", { decision: "一致" });
+    await request("office", oldPath + "/confirm-statement", {});
+    assert.equal((await request("finance", oldPath + "/generate-payable", {})).review.supplierPayableDraft.payableAmount, 75);
     const file = { ...period, fileName: "synthetic.xlsx", supplierName, statementResult: { rows: [row] } };
     const duplicate = await request("office", path, { ...file, statementResult: { rows: [row, { ...row, id: "ISO-2" }] } }, 422);
     assert.equal(duplicate.code, "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL");

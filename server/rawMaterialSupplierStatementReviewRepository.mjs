@@ -163,6 +163,7 @@ export function createPostgresRawMaterialSupplierStatementReviewRepository(optio
         ...normalizeReviews(input.workspace?.rawMaterialSupplierStatementReviews).filter((review) => review.reviewId !== saved.review.reviewId)];
       return { ...resultContext, ...saved };
     } catch (error) {
+      if (/ERP_SUPPLIER_RETURN_PERIOD_REQUIRED/.test(error?.message ?? "")) throw supplierReturnPeriodRequired();
       if (/ERP_SUPPLIER_RETURNS_CHANGED/.test(error?.message ?? "")) throw supplierReturnsChanged();
       if (/ERP_SUPPLIER_STATEMENT_SOURCE_USED/.test(error?.message ?? "")) throw supplierSettlementClaimError("statement");
       if (/ERP_SUPPLIER_PAYMENT_REFERENCE_USED/.test(error?.message ?? "")) throw supplierSettlementClaimError("payment");
@@ -719,16 +720,19 @@ function supplierReturnsChanged() {
   });
 }
 
+function supplierReturnPeriodRequired() {
+  return Object.assign(new Error("请先补填账期，核对哪些退货属于本期。"), {
+    statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_REQUIRED",
+  });
+}
+
 function assertSupplierStatementReady(review, inbounds = []) {
   // Do not reopen or silently recalculate a previously confirmed statement.
-  if (!review.statementConfirmationId && hasUnaccountedSupplierReturn(review, inbounds, collectSupplierReturnIds(review))) {
-    throw supplierReturnsChanged();
-  }
-  if ((review.supplierReturnPeriodRequired || review.addedSupplierReturnIds?.length) && !supplierStatementPeriod(review.periodStart, review.periodEnd)) {
-    throw Object.assign(new Error("请先确认账期起止日期，核对哪些退货属于本期。"), {
-      statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_STATEMENT_PERIOD_REQUIRED",
-    });
-  }
+  const missingReturn = !review.statementConfirmationId
+    && hasUnaccountedSupplierReturn(review, inbounds, collectSupplierReturnIds(review));
+  if ((missingReturn || review.supplierReturnPeriodRequired || review.addedSupplierReturnIds?.length)
+    && !supplierStatementPeriod(review.periodStart, review.periodEnd)) throw supplierReturnPeriodRequired();
+  if (missingReturn) throw supplierReturnsChanged();
   const rows = review.rows ?? [];
   const validReturn = item => inbounds.some(source => source.id === item.sourceReturnInboundId
     && source.documentDirection === "supplier_return" && source.status === "退货单已复核"
@@ -1194,6 +1198,9 @@ function normalizePrecheckRows(rows = []) {
     spec: cleanText(row.spec),
     color: cleanText(row.color),
     rollLabel: cleanText(row.rollLabel),
+    // Preserve multi-roll subtotals across draft normalization and revalidation.
+    // A 2-roll subtotal of 50 kg is not a second claim on one 50 kg roll.
+    quantity: nullableNumber(row.quantity),
     totalWeightKg: nullableNumber(row.totalWeightKg),
     rollWeightKg: nullableNumber(row.rollWeightKg),
     unitPrice: nullableNumber(row.unitPrice),

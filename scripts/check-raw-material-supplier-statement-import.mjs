@@ -9,6 +9,7 @@ import { initialRawMaterialInbounds } from "../src/data/fixtures.js";
 await checkBaihouStatementImport();
 await checkBeichenStatementImport();
 checkUnnumberedRolls();
+checkGroupedRolls();
 checkMissingSupplierDocumentNumberCandidateMatching();
 checkHistoricalBalanceAdjustmentReference();
 
@@ -131,6 +132,42 @@ function checkUnnumberedRolls() {
   assert.notEqual(equal.summary.status, "blocked", "two different rolls can legitimately weigh the same");
   assert.deepEqual(equal.rows.map(row => row.matchedRollId), ["", ""], "ambiguous matches must not invent roll numbers");
   assert.equal(normalize([20, 20], [20, 20, 20]).summary.status, "blocked");
+}
+
+function checkGroupedRolls() {
+  const supplierName = "合计行测试厂";
+  const normalize = (weights, billed) => normalizeRawMaterialSupplierStatementWorkbook({
+    sheets: [{ name: "月结", rows: [
+      { rowNumber: 1, cells: ["日期", "单号", "商品名称", "数量", "总重", "单价", "金额"] },
+      ...billed.map(([count, kg], index) => ({ rowNumber: index + 2,
+        cells: ["2026-09-03", kg < 0 ? "RET" : "D1", "布料", count, kg, 10, kg * 10] })),
+    ] }],
+  }, { supplierName, existingInbounds: [
+    { id: "IN", supplierName, deliveryNoteNo: "D1", status: "已入库",
+      totalWeightKg: weights.reduce((sum, kg) => sum + kg, 0),
+      rolls: weights.map((originalWeightKg, index) => ({ id: "R" + index, originalWeightKg, weightKg: 1 })) },
+    { id: "RET", supplierName, deliveryNoteNo: "RET", documentDirection: "supplier_return",
+      status: "退货单已复核", totalWeightKg: -10, amount: -100 },
+  ] });
+  const mixed = normalize([20, 30, 50], [[2, 50], [1, 50], [-1, -10]]);
+  assert.notEqual(mixed.summary.status, "blocked");
+  assert.equal(mixed.summary.totalAmount, 900);
+  assert.deepEqual(mixed.rows.map(row => row.matchedRollId), ["", "R2", ""]);
+  for (const [weights, billed] of [
+    [[20, 30, 50], [[2, 50], [2, 50]]],
+    [[20, 30, 50, 100], [[2, 50], [2, 50], [-1, -10]]], // enough rolls and kg, but only one valid pair
+    [[20, 30, 50], [[2, 20], [1, 20]]],
+    [[20, 30, 50], [[2, 50], [1, 20]]], // the individual roll is already in the subtotal
+    [[20, 30, 50], [[1.5, 50], [1, 50]]],
+  ]) assert.equal(normalize(weights, billed).summary.status, "blocked", JSON.stringify({ weights, billed }));
+  assert.equal(normalize([20, 30, 70], [[2, 50], [1, 70]]).summary.status, "passed");
+  assert.equal(normalize([10, 20, 30, 40], [[2, 50], [2, 50]]).summary.status, "passed");
+  assert.equal(normalize([20, 20, 20, 20], [[2, 40], [2, 40]]).summary.status, "passed");
+  assert.equal(normalize(Array(200).fill(20), [[200, 4000]]).summary.status, "passed");
+  assert.equal(normalize(Array(200).fill(20), [[100, 2000], [100, 2000]]).summary.status, "passed");
+  const ambiguous = Array.from({ length: 200 }, (_, index) => index + 1);
+  assert.equal(normalize(ambiguous, [[100, 5050], [100, 15050]]).summary.status, "blocked",
+    "large ambiguous invoices require roll detail instead of unbounded subset searches");
 }
 
 function checkMissingSupplierDocumentNumberCandidateMatching() {

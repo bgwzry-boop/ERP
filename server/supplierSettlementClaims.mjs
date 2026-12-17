@@ -1,4 +1,4 @@
-import { normalizedSupplierAliases, suppliersAreEquivalent } from "./services/rawMaterialSupplierReturnReconciliationService.mjs";
+import { inferStatementMonths, normalizedSupplierAliases, suppliersAreEquivalent } from "./services/rawMaterialSupplierReturnReconciliationService.mjs";
 import { supplierStatementDay, supplierStatementPeriod } from "../shared/supplierStatementPeriod.js";
 
 const clean = (value) => String(value ?? "").trim();
@@ -67,7 +67,14 @@ export function buildSupplierReturnCoverageSql(review, operation, returnIds, par
   const finalizing = operation === "confirm_raw_material_supplier_statement"
     || (operation === "confirm_raw_material_supplier_statement_review" && review.status === "已人工复核/一致");
   const period = supplierStatementPeriod(review.periodStart, review.periodEnd);
-  if (!finalizing || !period) return "";
+  if (!finalizing) return "";
+  // A legacy draft without a range still needs the same month filter used
+  // when importing the file. Without a month, require an explicit decision.
+  const months = period ? [] : [...inferStatementMonths(review)];
+  const monthSql = "concat(receipt_date.parts[1], '-', lpad(receipt_date.parts[2], 2, '0'))";
+  const coveredDate = period
+    ? `concat(${monthSql}, '-', lpad(receipt_date.parts[3], 2, '0')) BETWEEN ${parameters.text(period.from)} AND ${parameters.text(period.through)}`
+    : months.length ? `${monthSql} = ANY(${parameters.textArray(months)})` : "TRUE";
   const aliases = parameters.textArray(normalizedSupplierAliases(review.supplierName));
   return `AND erp_require(NOT EXISTS (
     SELECT 1 FROM raw_material_inbounds r
@@ -77,9 +84,8 @@ export function buildSupplierReturnCoverageSql(review, operation, returnIds, par
     WHERE r.status = '退货单已复核' AND r.payload_json->>'documentDirection' = 'supplier_return'
       AND ${sqlSupplier("r.supplier_name")} = ANY(${aliases})
       AND NOT (r.id = ANY(${parameters.textArray(returnIds)}))
-      AND concat(receipt_date.parts[1], '-', lpad(receipt_date.parts[2], 2, '0'), '-', lpad(receipt_date.parts[3], 2, '0'))
-        BETWEEN ${parameters.text(period.from)} AND ${parameters.text(period.through)}
-  ), 'ERP_SUPPLIER_RETURNS_CHANGED')`;
+      AND ${coveredDate}
+  ), '${period ? "ERP_SUPPLIER_RETURNS_CHANGED" : "ERP_SUPPLIER_RETURN_PERIOD_REQUIRED"}')`;
 }
 
 export function buildSupplierSettlementClaimsSql(review, operation, parameters) {
