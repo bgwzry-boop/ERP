@@ -433,8 +433,13 @@ export function createReviewDraftPayload(input = {}) {
   const rawStatementResult = {
     ...submitted, rows: sourceRows,
     adjustments: sourceAdjustments.map(item => {
-      if (statementItemControlKind(item, sourceRows, sourceAdjustments)) return { ...item, adjustmentType: "statement_control", isCurrentPeriod: false,
-        typeLabel: "合计核对", calculationStatus: "not_calculated", requiresManualReview: false };
+      const control = statementItemControlKind(item, sourceRows, sourceAdjustments);
+      if (control) {
+        const mixed = control.startsWith("tube_") && isMixedTubeDeduction(item);
+        return { ...item, adjustmentType: "statement_control", isCurrentPeriod: false,
+          typeLabel: "合计核对", calculationStatus: mixed ? "split_required" : "not_calculated", requiresManualReview: mixed,
+          confirmedAmountAt: "", confirmedAmountBy: "", confirmedAmountByUserId: "", includedReturnKeys: [], noReturnIncluded: false };
+      }
       if (item.adjustmentType === "paper_tube_deduction") return {
         ...item, isCurrentPeriod: true, confirmedAmountAt: "", confirmedAmountBy: "", confirmedAmountByUserId: "",
         includedReturnKeys: [], noReturnIncluded: false,
@@ -684,12 +689,13 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
   );
   return current.map((adjustment) => {
     const submitted = submittedById.get(adjustment.id);
-    if (!submitted || isReferenceAdjustment(adjustment)) return adjustment;
+    const mixed = isMixedTubeDeduction(adjustment);
+    if (!submitted || (isReferenceAdjustment(adjustment) && !mixed)) return adjustment;
     const submittedAmount = nullableNumber(submitted.amount);
     const isSupplierReturn = adjustment.adjustmentType === "return_adjustment";
-    const isTube = adjustment.adjustmentType === "paper_tube_deduction";
+    const isTube = adjustment.adjustmentType === "paper_tube_deduction" || mixed;
     if (isTube && (submitted.confirmed !== true || !cleanText(submitted.note) || supplierAmountCents(submitted.amount) === null
-      || (!isMixedTubeDeduction(adjustment) && !submittedAmount))) {
+      || (!mixed && !submittedAmount))) {
       throw Object.assign(new Error("请核实纸管扣款金额并填写依据。"), {
         statusCode: 422, code: "RAW_MATERIAL_SUPPLIER_TUBE_CONFIRMATION_REQUIRED",
       });
@@ -710,7 +716,7 @@ function resolveReviewedAdjustments(currentAdjustments = [], submittedAdjustment
     return normalizeAdjustments([{
       ...adjustment,
       amount,
-      ...(isMixedTubeDeduction(adjustment) ? {
+      ...(mixed ? {
         includedReturnKeys: submitted.includedReturnKeys,
         noReturnIncluded: submitted.noReturnIncluded === true,
       } : {}),
@@ -751,7 +757,7 @@ function assertTubeDeductions(rows, adjustments) {
   const returns = new Map(supplierReturnOptions(rows, adjustments).map(item => [item.key, supplierAmountCents(item.amount)]));
   const used = new Set();
   for (const item of adjustments) {
-    if (item.adjustmentType !== "paper_tube_deduction" || item.isCurrentPeriod === false) continue;
+    if (!isMixedTubeDeduction(item) && (item.adjustmentType !== "paper_tube_deduction" || item.isCurrentPeriod === false)) continue;
     const tube = supplierAmountCents(item.amount);
     if (needsTubeConfirmation(item) || tube === null || tube > 0 || (!isMixedTubeDeduction(item) && !tube)) {
       throw Object.assign(new Error("请先核实纸管扣款的金额和依据。"), {

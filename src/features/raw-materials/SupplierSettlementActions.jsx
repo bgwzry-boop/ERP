@@ -187,8 +187,9 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
   const check = validateSupplierPaymentForm(record, form);
   const unresolvedRows = (record.rows ?? []).filter((row) => row.matchingStatus !== "matched" && !row.sourceReturnInboundId);
   const returns = supplierReturnOptions(record.rows ?? [], record.adjustments ?? []);
-  const unresolvedAdjustments = (record.adjustments ?? []).filter((item) => item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
-    && (needsTubeConfirmation(item) || supplierAmountCents(item.amount) === null || ["different", "missing_amount", "return_unconfirmed"].includes(item.calculationStatus) || (item.adjustmentType === "return_adjustment" && !item.sourceReturnInboundId && item.calculationStatus !== "manual_confirmed")));
+  const unresolvedAdjustments = (record.adjustments ?? []).filter((item) => needsTubeConfirmation(item)
+    || (item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
+      && (supplierAmountCents(item.amount) === null || ["different", "missing_amount", "return_unconfirmed"].includes(item.calculationStatus) || (item.adjustmentType === "return_adjustment" && !item.sourceReturnInboundId && item.calculationStatus !== "manual_confirmed"))));
   const adjustmentResolved = (item) => {
     const input = adjustmentInputs[item.id];
     return supplierAmountCents(input?.amount) !== null && input?.note?.trim()
@@ -245,7 +246,7 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
             }) : <label><input type="checkbox" checked={Boolean(adjustmentInputs[item.id]?.noReturnIncluded)}
               onChange={event => updateAdjustment(item.id, { noReturnIncluded: event.target.checked })} />已核实本项没有退货，全部是纸管扣款</label>}
           </> : null}
-          <label>{item.adjustmentType === "paper_tube_deduction" ? "纸管扣款（元，按扣减处理）" : "核实后金额（元）"}<input inputMode="decimal" step="0.01" type="number" value={adjustmentInputs[item.id]?.amount ?? ""} onChange={event => updateAdjustment(item.id, { amount: event.target.value })} /></label>
+          <label>{item.adjustmentType === "statement_control" ? "纸管明细合计（元，仅核对）" : item.adjustmentType === "paper_tube_deduction" ? "纸管扣款（元，按扣减处理）" : "核实后金额（元）"}<input inputMode="decimal" step="0.01" type="number" value={adjustmentInputs[item.id]?.amount ?? ""} onChange={event => updateAdjustment(item.id, { amount: event.target.value })} /></label>
           <label>核对依据<input value={adjustmentInputs[item.id]?.note ?? ""} onChange={event => updateAdjustment(item.id, { note: event.target.value })} /></label>
         </fieldset>)}
         <div className="supplier-action-row">

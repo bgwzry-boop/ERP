@@ -77,12 +77,13 @@ export async function checkSupplierFirstReleaseBrowser({ origin, password, dir }
       await expect(button("保存，开始核对")).toBeDisabled();
     }
     const tubeAndReturn = ["减退货减纸管合计", "", "", "", "", "", "", "", 12, "", -30];
-    await upload([[...row.slice(0, -2), 1.5, 30], other, tubeAndReturn]);
+    const tubeDetail = ["纸管扣项", "", "", "", "", "", "", "", 12, "", -10];
+    await upload([[...row.slice(0, -2), 1.5, 30], other, tubeDetail, tubeAndReturn]);
     const dates = page.locator(".supplier-upload-preview input[type=date]");
     await dates.nth(0).fill("2026-09-01");
     await dates.nth(1).fill("2026-09-14");
     await button("保存，开始核对").click();
-    await page.getByLabel(/纸管扣款（元/).fill("30");
+    await page.getByLabel("纸管明细合计（元，仅核对）").fill("30");
     await page.getByLabel("核对依据").fill("旧账期未列退货");
     await page.getByLabel(/已核实本项没有退货/).check();
     const oldPage = page;
@@ -98,7 +99,7 @@ export async function checkSupplierFirstReleaseBrowser({ origin, password, dir }
     await expect(page.getByText(/供应商对账或付款记录已被更新/).first()).toBeVisible();
     assert.deepEqual(reviews, [[1, 409]]);
     page = currentPage;
-    await page.getByLabel(/纸管扣款（元/).fill("10");
+    await page.getByLabel("纸管明细合计（元，仅核对）").fill("10");
     await page.getByLabel("核对依据").fill("已核实退货20元、纸管10元");
     await expect(button("核对一致")).toBeDisabled();
     await page.getByLabel(/UI-02/).check();
@@ -129,7 +130,7 @@ export async function checkSupplierFirstReleaseBrowser({ origin, password, dir }
     await expect(page.getByText("该月结已付清，无需操作。")).toBeVisible();
     assert.deepEqual(payments, [200, 200]);
     assert.deepEqual(errors, []);
-    console.log("PASS first-release Chromium + signed API + PostgreSQL: Excel, duplicate roll block, stale tab rejected, 110 - return 20 - tubes 10 = 80, office to finance, cancel, 30 + 49 + rounding 1.");
+    console.log("PASS first-release Chromium + signed API + PostgreSQL: Excel, duplicate roll block, stale tab rejected, 110 - return 20 - tubes 10 = 80 (combined footer only reconciles), office to finance, cancel, 30 + 49 + rounding 1.");
   } catch (error) {
     console.error("First-release fixture diagnostics", errors, (await page?.locator("body").innerText())?.slice(-700));
     throw error;

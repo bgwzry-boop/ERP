@@ -32,7 +32,7 @@ export function RawMaterialCostProcessingSections({
   canViewCost,
   hidden = false,
   inbounds,
-  orderLines,
+  marginSourceChanged = false,
   money,
   onAction,
   selected,
@@ -46,9 +46,10 @@ export function RawMaterialCostProcessingSections({
     marginSnapshot: marginSnapshotState,
   } = actionStates;
   const costHistory = Object.fromEntries(costHistoryKeys.map((key) => [key, selected[key]]));
-  const plan = planMaterialMargin(selected, inbounds, orderLines);
+  const plan = planMaterialMargin(selected, inbounds);
   const { pending, missing } = rawMaterialMarginScope(selected, inbounds);
-  const generate = plan.calibrations.length > 0;
+  const generate = plan.calibrations.length > 0
+    || (marginSourceChanged && pending.length > 0 && !plan.message && plan.sources.length > 0);
   const review = pending.length > 0 && !missing.length && !plan.message && !generate;
   const latest = pending.at(-1) ?? selected.rawMaterialOrderMarginReports?.at(-1);
   const sources = generate ? plan.sources : latest?.materialSources ?? [];

@@ -1,4 +1,4 @@
-import { duplicateSupplierRollIssues, matchSupplierReceipt, statementControlKind, statementItemControlKind, verifyStatementControls } from "../../shared/supplierStatementVerification.js";
+import { duplicateSupplierRollIssues, isMixedTubeDeduction, matchSupplierReceipt, statementControlKind, statementItemControlKind, verifyStatementControls } from "../../shared/supplierStatementVerification.js";
 import { readMasterDataWorkbook } from "./masterDataImportPrecheck.js";
 
 export const RAW_MATERIAL_SUPPLIER_STATEMENT_IMPORT_VERSION = "p0-raw-material-supplier-statement-import-v1";
@@ -77,9 +77,11 @@ export function normalizeRawMaterialSupplierStatementWorkbook(workbook, input = 
   }
 
   for (const item of adjustments) {
-    if (statementItemControlKind(item, matchedRows, adjustments)) Object.assign(item, {
+    const control = statementItemControlKind(item, matchedRows, adjustments);
+    const mixed = control.startsWith("tube_") && isMixedTubeDeduction(item);
+    if (control) Object.assign(item, {
       adjustmentType: "statement_control", typeLabel: getAdjustmentTypeLabel("statement_control"),
-      calculationStatus: "not_calculated", requiresManualReview: false, isCurrentPeriod: false,
+      calculationStatus: mixed ? "split_required" : "not_calculated", requiresManualReview: mixed, isCurrentPeriod: false,
       note: getAdjustmentNote("statement_control"),
     });
   }
@@ -483,7 +485,7 @@ function buildAdjustment(row, sheetName, rowText, input, issues = [], context = 
 }
 
 function classifyAdjustmentText(text) {
-  const value = cleanText(text);
+  const value = cleanText(text).replace(/\s+/gu, "");
   if (statementControlKind(value)) return "statement_control";
   if (/历史|欠款|余额|总欠款|上期|期初/.test(value)) return "reference_balance";
   if (/纸管/.test(value)) return "paper_tube_deduction";
@@ -635,7 +637,7 @@ function getLineType(row, fallback = "shipment") {
 }
 
 function isAdjustmentRowText(text) {
-  return Boolean(statementControlKind(text)) || /合计|纸管|扣|欠款|余额|退货合计|减退货|历史/.test(cleanText(text));
+  return Boolean(statementControlKind(text)) || /合计|纸管|扣|欠款|余额|退货合计|减退货|历史/.test(cleanText(text).replace(/\s+/gu, ""));
 }
 
 function isBlankRow(cells = []) {

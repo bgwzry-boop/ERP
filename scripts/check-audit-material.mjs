@@ -79,6 +79,63 @@ for (const printed of [null, 60]) {
   assert.equal(saved.supplierReportedAmount, printed);
   assert.equal(saved.amount, -60);
 }
+// A printed tube total is evidence, never another deduction. This must
+// work without a final payable total, including on data from an old page.
+for (const printed of [60, -60]) {
+  const parsed = await workbook([line, footer("纸管扣项", -60), footer("纸管合计", printed)]);
+  assert.equal(parsed.adjustments[1].adjustmentType, "statement_control");
+  assert.equal(parsed.adjustments[1].isCurrentPeriod, false);
+  const args = draft(parsed);
+  args.adjustments = [{ id: parsed.adjustments[1].id, confirmed: true, amount: 200, note: "合计不得覆盖" }];
+  assert.equal(payable(args), 940);
+  assert.equal(args.workspace.rawMaterialSupplierStatementReviews[0].adjustments[1].supplierReportedAmount, printed);
+  const old = structuredClone(parsed);
+  Object.assign(old.adjustments[1], { adjustmentType: "paper_tube_deduction", isCurrentPeriod: true });
+  assert.equal(payable(draft(old)), 940, "Old upload clients also go through server classification");
+  const legacy = draft(parsed);
+  legacy.workspace.rawMaterialSupplierStatementReviews[0].adjustments = old.adjustments;
+  legacy.adjustments = [{ id: old.adjustments[1].id, confirmed: true, amount: 60, note: "人工确认也不能再次扣款" }];
+  assert.throws(() => applyReviewConfirmation(legacy), { code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT" });
+}
+{
+  const parsed = await workbook([line, footer("纸管扣项", -35), footer("纸管小计", -35),
+    footer("纸管扣项", -25), footer("纸管小计", -25), footer("纸管总计", 60), footer("应付总计", 940)]);
+  assert.equal(payable(draft(parsed)), 940);
+  assert.equal(payable(draft(await workbook([line, footer("纸 管 扣项", -60), footer("纸 管 合 计", 60)]))), 940);
+  const crossSheet = await workbook([line, footer("纸管扣项", -60), footer("纸管合计", -60)]);
+  crossSheet.adjustments[1].sourceSheet = "另一页汇总";
+  assert.throws(() => draft(crossSheet), { code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT" });
+  for (const rows of [
+    [footer("纸管扣项", -60), footer("纸管合计", -65)],
+    [footer("纸管合计", -60), footer("纸管扣项", -60)],
+    [footer("纸管合计", -60), footer("纸管合计", -60)],
+    [footer("纸管扣项", -60), footer("纸管合计", null)],
+  ]) {
+    const invalid = await workbook([line, ...rows]);
+    assert.equal(invalid.summary.status, "blocked");
+    assert.throws(() => draft(invalid), { code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT" });
+  }
+}
+for (const footerAmount of [-160, 160]) {
+  const parsed = await workbook([line, footer("纸管扣项", -60), footer("减退货减纸管合计", footerAmount),
+    ...(footerAmount < 0 ? [] : [footer("应付总计", 840)])]);
+  assert.equal(parsed.adjustments[1].requiresManualReview, true);
+  const args = draft(parsed, [receipt, returned]);
+  const [, mixed] = args.workspace.rawMaterialSupplierStatementReviews[0].adjustments;
+  const credit = args.workspace.rawMaterialSupplierStatementReviews[0].adjustments.at(-1);
+  assert.equal(mixed.isCurrentPeriod, false);
+  assert.equal(mixed.calculationStatus, "split_required");
+  assert.throws(() => applyReviewConfirmation(args), { code: "RAW_MATERIAL_SUPPLIER_TUBE_CONFIRMATION_REQUIRED" });
+  const item = { id: mixed.id, amount: 60, confirmed: true, note: "原表纸管60，另列退货100" };
+  assert.throws(() => applyReviewConfirmation({ ...args, adjustments: [item] }), { code: "RAW_MATERIAL_SUPPLIER_MIXED_DEDUCTION_INVALID" });
+  args.adjustments = [{ ...item, includedReturnKeys: ["adjustment:" + credit.id] }];
+  assert.equal(payable(args), 840);
+  const saved = args.workspace.rawMaterialSupplierStatementReviews[0].adjustments[1];
+  assert.deepEqual(saved.includedReturnKeys, args.adjustments[0].includedReturnKeys);
+  assert.equal(saved.supplierReportedAmount, footerAmount);
+  const mismatch = draft(await workbook([line, footer("纸管扣项", -62), footer("减退货减纸管合计", footerAmount)]), [receipt, returned]);
+  assert.throws(() => applyReviewConfirmation({ ...mismatch, adjustments: args.adjustments }), { code: "RAW_MATERIAL_STATEMENT_TOTAL_DIFFERENT" });
+}
 for (const printed of [160, -160]) {
   const parsed = await workbook([line, footer("减退货减纸管合计", printed), footer("应付总计", 840)]);
   const args = draft(parsed, [receipt, returned]);

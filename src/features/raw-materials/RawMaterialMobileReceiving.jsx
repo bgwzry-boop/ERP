@@ -295,7 +295,7 @@ function CaptureDeliveryNote({
         >供应商退货</button>
       </div>
       <p className="raw-material-mobile-direction-note">
-        {isSupplierReturn ? "退货只保存负数对账证据，不生成卷码、不增加库存。" : "请选择实际业务方向后再拍单；拍摄后不可切换。"}
+        {isSupplierReturn ? "退货单用于对账。已入库的实物另扫码退厂。" : "识别后请核对单据类型、数量和重量。"}
       </p>
       {isSupplierReturn ? (
         <label className="raw-material-mobile-return-supplier">

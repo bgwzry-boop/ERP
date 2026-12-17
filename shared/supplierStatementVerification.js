@@ -265,11 +265,13 @@ export function duplicateSupplierRollIssues(rows, inbounds = []) {
 }
 
 export function isMixedTubeDeduction(item) {
-  return item.adjustmentType === "paper_tube_deduction" && /退货/u.test(item.label);
+  const label = cleanText(item.label).replace(/\s+/gu, "");
+  return label.includes("退货") && (item.adjustmentType === "paper_tube_deduction"
+    || (item.adjustmentType === "statement_control" && label.includes("纸管")));
 }
 
 export function needsTubeConfirmation(item) {
-  if (item.adjustmentType !== "paper_tube_deduction" || item.isCurrentPeriod === false) return false;
+  if (!isMixedTubeDeduction(item) && (item.adjustmentType !== "paper_tube_deduction" || item.isCurrentPeriod === false)) return false;
   if (item.calculationStatus === "manual_confirmed" && item.confirmedAmountAt && item.note) return false;
   return isMixedTubeDeduction(item) || !(item.amount < 0) || supplierAmountCents(item.amount) !== supplierAmountCents(item.supplierReportedAmount)
     || item.calculationStatus === "different" || item.calculationStatus === "missing_amount";
@@ -297,6 +299,20 @@ export function statementItemControlKind(item, rows, adjustments = []) {
   const label = cleanText(item.label).replace(/\s+/gu, "");
   const precedes = row => row !== item && row.sourceSheet === item.sourceSheet
     && (Number(row.sourceRow) || 1) < (Number(item.sourceRow) || Infinity);
+  // A lone tube footer can be the supplier's only deduction. When there
+  // are other tube entries on the sheet, the footer must reconcile them,
+  // never add a second charge. An empty/ambiguous scope fails below.
+  if (label.includes("纸管") && /合计|总计|小计/u.test(label) && !/欠款|余额|历史|期初|上期/u.test(label)
+    && adjustments.some(row => {
+      if (row === item) return false;
+      const text = cleanText(row.label).replace(/\s+/gu, "");
+      // A total on a separate sheet cannot safely be added on top of
+      // explicit detail elsewhere, or silently matched across sheets.
+      if (row.adjustmentType === "paper_tube_deduction") return row.sourceSheet === item.sourceSheet || !/合计|总计|小计/u.test(text);
+      return row.sourceSheet === item.sourceSheet && row.adjustmentType === "statement_control" && text.includes("纸管");
+    })) {
+    return label.includes("小计") ? "tube_subtotal" : "tube_total";
+  }
   // A standalone return amount has to be reconciled. A footer that repeats
   // the return detail on this sheet must not create a second deduction.
   if (!label.includes("纸管") && /退货(?:金额)?(?:合计|总计|小计)|(?:合计|总计|小计)退货/u.test(label)
@@ -320,12 +336,15 @@ export function verifyStatementControls(rows, adjustments, { precheck = false } 
   for (const control of controls) {
     const kind = statementItemControlKind(control, rows, adjustments);
     const returnOnly = kind.startsWith("return_");
+    const tubeOnly = kind.startsWith("tube_");
     const group = `${control.sourceSheet}:${kind}`;
     const through = Number(control.sourceRow) || Infinity;
     const from = subtotals.get(group) || 0;
     const inScope = row => (!control.sourceSheet || row.sourceSheet === control.sourceSheet)
       && (Number(row.sourceRow) || 1) > from && (Number(row.sourceRow) || 1) < through;
-    const entries = rows.filter(row => inScope(row) && (!returnOnly || row.lineType === "return"));
+    const entries = tubeOnly ? adjustments.filter(item => !controls.includes(item) && inScope(item)
+      && item.isCurrentPeriod !== false && item.adjustmentType === "paper_tube_deduction")
+      : rows.filter(row => inScope(row) && (!returnOnly || row.lineType === "return"));
     if (kind.endsWith("subtotal")) subtotals.set(group, through);
     if (kind === "payable" || returnOnly) entries.push(...adjustments.filter(item =>
       !controls.includes(item) && item.isCurrentPeriod !== false && item.adjustmentType !== "reference_balance"
@@ -333,14 +352,25 @@ export function verifyStatementControls(rows, adjustments, { precheck = false } 
       && (inScope(item) || (kind === "payable" && singleSheet && item.returnMatchStatus === "erp_return_adjustment"))));
     // A paper-tube footer can include a return that is only linked after
     // selecting the period. Recheck the printed balance after manual splitting.
-    if (precheck && kind === "payable" && entries.some(needsTubeConfirmation)) continue;
+    if (tubeOnly && (control.adjustmentType !== "statement_control" || control.isCurrentPeriod !== false
+      || !entries.length || !control.sourceSheet || !(Number(control.sourceRow) > 0)
+      || entries.some(item => !(Number(item.sourceRow) > 0)) || supplierAmountCents(control.supplierReportedAmount) === null)) {
+      issues.push({ id: `check-${control.id}`, severity: "error", severityLabel: "阻断",
+        message: `${control.sourceSheet || ""} 第 ${control.sourceRow || "?"} 行纸管合计无法与明细核对，请分列纸管扣款后重新上传。` });
+      continue;
+    }
+    if (precheck && kind === "payable" && (entries.some(needsTubeConfirmation)
+      || controls.some(item => inScope(item) && needsTubeConfirmation(item)))) continue;
+    if (precheck && tubeOnly && (needsTubeConfirmation(control) || entries.some(needsTubeConfirmation))) continue;
     const cents = entries.map(item => {
       const value = supplierAmountCents(item.amount);
       return value !== null && (item.adjustmentType === "return_adjustment" || item.lineType === "return") ? -Math.abs(value) : value;
     });
     const expected = cents.reduce((sum, n) => sum + n, 0);
-    const reported = supplierAmountCents(control.amount);
-    const printed = returnOnly && reported !== null ? -Math.abs(reported) : reported;
+    // For a combined footer the operator has already separated the return
+    // and the server reconciles their sum with the immutable printed total.
+    const reported = supplierAmountCents(tubeOnly && !isMixedTubeDeduction(control) ? control.supplierReportedAmount : control.amount);
+    const printed = (returnOnly || tubeOnly) && reported !== null ? -Math.abs(reported) : reported;
     if (printed === null || !cents.length || cents.includes(null) || expected !== printed) {
       const detail = printed === null || !cents.length || cents.includes(null) ? "缺少可核对金额"
         : `票面 ${(printed / 100).toFixed(2)} 元，计算 ${(expected / 100).toFixed(2)} 元，差额 ${((printed - expected) / 100).toFixed(2)} 元`;
