@@ -200,6 +200,12 @@ export async function handleMasterDataReadRoutes({
   if (listRoute) {
     if (!requireActionPermission(response, permissionContext, listRoute.permission)) return true;
     const body = paginate(await listRoute.list(), url.searchParams);
+    if (url.pathname === "/api/master-data/personnel/registration-reviews" && url.searchParams.get("includeAssignmentOptions") === "1") {
+      body.assignmentOptions = phoneIdentityCommandService.getRegistrationAssignmentOptions({
+        workspace,
+        operatorPermissions: [...(permissionContext.buttonPermissions ?? []), ...(permissionContext.actionPermissions ?? [])],
+      });
+    }
     if (url.pathname === "/api/master-data/employee-account-reviews") {
       body.readiness = buildRuntimeEmployeeAccountReadiness({ users: workspace.users, machines: workspace.machines });
       body.assignmentOptions = buildEmployeeAssignmentOptions(workspace);

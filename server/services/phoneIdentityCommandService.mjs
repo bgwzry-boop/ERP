@@ -3,12 +3,12 @@ import { createRuntimeSession } from "../authSeed.mjs";
 import { getWorkspaceSecurityPolicy } from "../apiSecurityPolicy.mjs";
 import { getEffectivePermissions } from "../seedData.mjs";
 import { resolveConfiguredMasterDataMachine } from "../../shared/masterDataMachineIdentity.js";
-import { findSensitivePermissionEscalation } from "../../shared/auth/roleCatalog.js";
+import { findSensitivePermissionEscalation, normalizeV1RuntimeEmployeeRoleKeys, roleCatalog, v1RuntimeEmployeeRoleKeys } from "../../shared/auth/roleCatalog.js";
+import { isEmployeeDeparted, isMergedDuplicate } from "./masterDataEmployeeAccountCommandService.mjs";
 import {
   getEmployeeAccountDepartment,
   getInvalidEmployeeAccountRoleInputs,
-  normalizeEmployeeAccountRoleKey,
-  normalizeEmployeeAccountRoleKeys,
+  validateEmployeeAccountIdentityConfirmation,
 } from "./runtimeEmployeeAccountPolicy.mjs";
 import {
   commitRuntimeIdentityWorkspace,
@@ -42,6 +42,7 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     completeRegistration,
     loginWithPhoneCode,
     listRegistrationReviews,
+    getRegistrationAssignmentOptions,
     assignRegistration,
   };
 
@@ -271,6 +272,7 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     return runtimeUsers(workspace)
       .filter((user) => cleanText(user.source) === phoneIdentitySource)
       .filter((user) => !status || cleanText(user.registrationStatus) === status)
+      .filter((user) => status !== "pending_assignment" || isPhoneLoginAccount(user))
       .filter((user) => {
         if (!keyword) return true;
         return [user.userId, user.displayName, user.phoneE164, user.employeeId]
@@ -280,13 +282,45 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
       .sort((left, right) => cleanText(right.registeredAt).localeCompare(cleanText(left.registeredAt)));
   }
 
+  function getRegistrationAssignmentOptions({ workspace, operatorPermissions }) {
+    if (requirePhoneRegistrationEnabled(workspace)) return { employees: [], roles: [] };
+    // The review dialog does not need salary, attendance, account credentials or other HR fields.
+    const bound = new Set(runtimeUsers(workspace).map((user) => cleanText(user.employeeId)));
+    const employees = (workspace.employees ?? [])
+      .filter((employee) => cleanText(employee.id) && !bound.has(cleanText(employee.id)) &&
+        !cleanText(employee.userId) && !isEmployeeDeparted(employee) && !isMergedDuplicate(employee))
+      .map((employee) => ({
+        employeeId: cleanText(employee.id),
+        name: cleanText(employee.name),
+        defaultWorkshop: cleanText(employee.defaultWorkshop),
+        defaultMachineId: cleanText(employee.defaultMachineId),
+        updatedAt: cleanText(employee.updatedAt),
+      }));
+    const roleKeys = workspace.firstReleaseScope === "raw_material_only"
+      ? ["office", "warehouse", "finance"]
+      : v1RuntimeEmployeeRoleKeys;
+    const roles = roleKeys.map((roleKey) => {
+      const missing = findSensitivePermissionEscalation({ roles: [roleKey], operatorPermissions });
+      const delegated = missing.some((permission) => permission.startsWith("statement.") && permission.endsWith(".record_delegated"));
+      return {
+        roleKey, name: roleCatalog[roleKey].displayName,
+        blockedReason: !missing.length ? "" : delegated
+          ? "你没有该岗位所需的对账差额代录权限，请交有相应权限的管理员审核。"
+          : "该岗位包含你未获授权的权限，请交有相应权限的管理员审核。",
+      };
+    });
+    return { employees, roles };
+  }
+
   async function assignRegistration({ workspace, userId, body = {}, operatorId, operatorPermissions }) {
+    const enabledError = requirePhoneRegistrationEnabled(workspace);
+    if (enabledError) return enabledError;
     const safeUserId = cleanText(userId);
     const runtimeUser = runtimeUsers(workspace).find(
       (user) => cleanText(user.userId ?? user.id) === safeUserId && cleanText(user.source) === phoneIdentitySource,
     );
     if (!runtimeUser) return notFound("PHONE_REGISTRATION_NOT_FOUND");
-    if (cleanText(runtimeUser.registrationStatus) !== "pending_assignment") {
+    if (cleanText(runtimeUser.registrationStatus) !== "pending_assignment" || !isPhoneLoginAccount(runtimeUser)) {
       return businessError(409, "PHONE_REGISTRATION_NOT_PENDING", "该注册账号已完成岗位分配或已失效。");
     }
     if (body.confirmed !== true) {
@@ -297,6 +331,12 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     const employeeIndex = (workspace.employees ?? []).findIndex((employee) => cleanText(employee.id) === employeeId);
     if (employeeIndex < 0) return notFound("PERSONNEL_EMPLOYEE_NOT_FOUND");
     const employee = workspace.employees[employeeIndex];
+    if (isEmployeeDeparted(employee) || isMergedDuplicate(employee)) {
+      return businessError(409, "PERSONNEL_EMPLOYEE_UNAVAILABLE", "该员工已离职或档案已合并，请刷新后重新核对。");
+    }
+    if (body.expectedEmployeeUpdatedAt !== undefined && cleanText(body.expectedEmployeeUpdatedAt) !== cleanText(employee.updatedAt)) {
+      return businessError(409, "PERSONNEL_EMPLOYEE_CHANGED", "员工档案已更新，请刷新后重新核对。");
+    }
     const conflictingUser = runtimeUsers(workspace).find(
       (user) => cleanText(user.employeeId) === employeeId && cleanText(user.userId ?? user.id) !== safeUserId,
     );
@@ -311,12 +351,16 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     if (!roleInputs || (Array.isArray(roleInputs) && roleInputs.length === 0)) {
       return businessError(422, "PERSONNEL_ROLE_REQUIRED", "请为员工分配至少一个岗位。");
     }
-    const invalidRoleInputs = getInvalidEmployeeAccountRoleInputs(roleInputs);
-    if (invalidRoleInputs.length) {
+    const invalidRoleInputs = [...getInvalidEmployeeAccountRoleInputs(roleInputs), ...getInvalidEmployeeAccountRoleInputs(body.roleKey ?? [])];
+    // Employee profile descriptions are not a grant. Only assign explicitly reviewed roles.
+    const roles = normalizeV1RuntimeEmployeeRoleKeys(roleInputs);
+    const defaultRole = body.roleKey == null ? roles[0] : normalizeV1RuntimeEmployeeRoleKeys(body.roleKey)[0];
+    if (invalidRoleInputs.length || !roles.includes(defaultRole)) {
       return businessError(422, "PERSONNEL_ROLE_INVALID", "存在无法识别的岗位。", { invalidRoleInputs });
     }
-    const defaultRole = normalizeEmployeeAccountRoleKey(body.roleKey, employee.roleName);
-    const roles = normalizeEmployeeAccountRoleKeys(roleInputs, defaultRole, employee.roleName);
+    if (validateEmployeeAccountIdentityConfirmation(employee, roles, workspace.operationLogs)) {
+      return businessError(409, "PERSONNEL_IDENTITY_CONFIRMATION_REQUIRED", "请先由有权限的管理员完成该员工的正式身份确认。");
+    }
     // 2026-11-07：注册复核分配岗位也是发权限的入口，敏感域不能超过操作者本人。
     const roleEscalation = findSensitivePermissionEscalation({ roles, operatorPermissions });
     if (roleEscalation.length) {
@@ -397,7 +441,11 @@ export function createPhoneIdentityCommandService(dependencies = {}) {
     return success(200, {
       assigned: true,
       registrationReview: toRegistrationReview(assignedUser),
-      employee: stagedEmployee,
+      employee: {
+        id: employeeId, employeeId, name: stagedEmployee.name, userId: safeUserId,
+        reviewedRoleKey: defaultRole, reviewedRoleKeys: roles,
+        defaultWorkshop, defaultMachineId, accountEnabled: true, profileStatus: stagedEmployee.profileStatus,
+      },
       permissions: getEffectivePermissions(safeUserId, { runtimeUsers: workspace.users }),
       operationLogId: operationLog.id,
     });

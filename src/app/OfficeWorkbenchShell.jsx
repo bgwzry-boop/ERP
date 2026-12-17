@@ -10,6 +10,7 @@ import { OfficeWorkspacePages } from "./OfficeWorkspacePages.jsx";
 import { PageErrorBoundary } from "../shared/ui/PageErrorBoundary.jsx";
 import { getTopbarLogoutAction } from "./runtimeAuthViewState.js";
 import { WorkspaceOverlayController } from "./WorkspaceOverlayController.jsx";
+import { PhoneRegistrationReview } from "./PhoneRegistrationReview.jsx";
 
 export function OfficeWorkbenchShell({ runtime }) {
   const {
@@ -40,6 +41,11 @@ export function OfficeWorkbenchShell({ runtime }) {
     unhandledTodos,
   } = runtime;
 
+  const registrationReview = formalLoginRequired && !signedPreviewMode &&
+    authState.session?.sessionType === "runtime" &&
+    permissionContext.actionPermissions?.includes("master_data.employee_account.review")
+    ? <PhoneRegistrationReview key={currentUserId} authState={authState} /> : null;
+
   return (
     <div className={`app-shell app-shell-${renderedPage}${roleFocusedShellPage ? " app-shell-mobile-role" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
       {!roleFocusedShellPage ? <aside className="sidebar">
@@ -69,6 +75,7 @@ export function OfficeWorkbenchShell({ runtime }) {
       <div className="workspace">
         {roleFocusedShellPage ? (
           <MobileRoleShellHeader
+            registrationReview={registrationReview}
             canViewOwnAttendance={!firstReleaseMode && permissionContext.actionPermissions?.includes("attendance.self.read") === true}
             currentUser={currentUser}
             currentUserId={currentUserId}
@@ -83,6 +90,7 @@ export function OfficeWorkbenchShell({ runtime }) {
             userOptions={seedUserOptions}
           />
         ) : <Topbar
+          registrationReview={registrationReview}
           authSourceLabel={authSourceLabel}
           currentUserId={currentUserId}
           currentUser={currentUser}

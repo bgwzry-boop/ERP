@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getRolePermissionSet } from "../shared/auth/roleCatalog.js";
 import { createPhoneIdentityCommandService, normalizeMainlandChinaPhone } from "../server/services/phoneIdentityCommandService.mjs";
 
 const fixedNow = new Date("2026-07-24T13:00:00.000Z");
@@ -111,6 +112,37 @@ assert.equal(pendingReviews[0].phoneE164, "+8613800000001");
 assert.equal(pendingReviews[0].actionRequired, true);
 
 const userId = registered.response.user.userId;
+const supervisor = getRolePermissionSet(["management", "finance"]);
+const operatorPermissions = [...supervisor.actionPermissions, ...supervisor.buttonPermissions];
+const options = service.getRegistrationAssignmentOptions({ workspace, operatorPermissions });
+assert.match(options.roles.find((item) => item.roleKey === "office").blockedReason, /代录/);
+assert.equal(options.roles.find((item) => item.roleKey === "warehouse").blockedReason, "");
+const grant = { confirmed: true, employeeId: "EMP-PHONE-1", roleKeys: ["office"] };
+const suspended = { ...workspace, users: [{ ...workspace.users[0], enabled: false }] };
+assert.deepEqual(service.listRegistrationReviews({ workspace: suspended, filters: { status: "pending_assignment" } }), []);
+assert.equal((await service.assignRegistration({ workspace: suspended, userId, body: grant, operatorId: "TEST-MANAGER", operatorPermissions })).code,
+  "PHONE_REGISTRATION_NOT_PENDING");
+for (const [request, expectedCode] of [
+  [grant, "PERSONNEL_ROLE_ESCALATION_BLOCKED"],
+  [{ ...grant, roleKey: "management" }, "PERSONNEL_ROLE_INVALID"],
+  [{ ...grant, expectedEmployeeUpdatedAt: "old" }, "PERSONNEL_EMPLOYEE_CHANGED"],
+]) {
+  const blocked = await service.assignRegistration({ workspace, userId, body: request, operatorId: "TEST-MANAGER", operatorPermissions });
+  assert.equal(blocked.code, expectedCode);
+}
+for (const profileStatus of ["departed", "merged_duplicate"]) {
+  const target = { ...workspace, employees: [{ ...workspace.employees[0], profileStatus }] };
+  assert.equal(service.getRegistrationAssignmentOptions({ workspace: target, operatorPermissions }).employees.length, 0);
+  const denied = await service.assignRegistration({ workspace: target, userId, body: grant, operatorId: "TEST-MANAGER", operatorPermissions });
+  assert.equal(denied.code, "PERSONNEL_EMPLOYEE_UNAVAILABLE");
+}
+const protectedEmployee = { ...workspace, employees: [{ ...workspace.employees[0], identityConfirmationRequired: true }] };
+const protectedResult = await service.assignRegistration({
+  workspace: protectedEmployee, userId, body: grant, operatorId: "TEST-MANAGER", operatorPermissions,
+});
+assert.equal(protectedResult.code, "PERSONNEL_IDENTITY_CONFIRMATION_REQUIRED");
+assert.equal(workspace.users[0].registrationStatus, "pending_assignment");
+assert.deepEqual(workspace.users[0].roles, []);
 const unconfirmedAssignment = await service.assignRegistration({
   workspace,
   userId,

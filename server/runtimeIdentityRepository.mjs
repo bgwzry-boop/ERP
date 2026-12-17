@@ -727,7 +727,7 @@ function phoneVerificationChallengeSqlRow(record, parameters) {
     ${parameters.integer(safeRecord.failedAttempts)},
     ${parameters.integer(safeRecord.maxAttempts)},
     ${parameters.text(safeRecord.deliveryStatus)},
-    ${parameters.nullableText(safeRecord.deliveryReference)},
+    ${parameters.text(safeRecord.deliveryReference)},
     ${parameters.timestamp(safeRecord.createdAt)},
     ${parameters.timestamp(safeRecord.updatedAt)}
   )`;

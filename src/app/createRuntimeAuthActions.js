@@ -4,6 +4,7 @@ import {
   createLocalSeedAuthState,
   createServerRequiredAuthState,
   loginRuntimeUser,
+  loginRuntimePhoneUser,
   loginSeedUser,
   logoutRuntimeUser,
   readStoredSeedSession,
@@ -39,6 +40,7 @@ export function createRuntimeAuthActions(dependencies = {}) {
     logoutRuntimeUserSession,
     revalidateRuntimeUserSession,
     submitRuntimeLogin,
+    submitRuntimePhoneLogin,
     submitRuntimePasswordChange,
     switchSeedUser,
   };
@@ -56,6 +58,15 @@ export function createRuntimeAuthActions(dependencies = {}) {
 
   async function submitRuntimeLogin(event) {
     event.preventDefault();
+    return runLogin(() => runtimeLogin(runtimeLoginForm, { serverRequired: true }));
+  }
+
+  async function submitRuntimePhoneLogin(credentials) {
+    if (!runtimeServerRequired) return;
+    return runLogin(() => loginRuntimePhoneUser(credentials, { serverRequired: true }));
+  }
+
+  async function runLogin(login) {
     if (runtimeLoginLoading) return;
     const requestId = nextRuntimeLoginRequestId(runtimeLoginRequestRef);
     const pendingAuthState = createServerRequiredAuthState("runtime_login_pending");
@@ -63,7 +74,7 @@ export function createRuntimeAuthActions(dependencies = {}) {
     clearStoredSeedSession();
     setAuthState(pendingAuthState);
     setRuntimeLoginLoading(true);
-    const nextAuthState = await runtimeLogin(runtimeLoginForm, { serverRequired: true });
+    const nextAuthState = await login();
     if (requestId !== runtimeLoginRequestRef.current) return;
     if (nextAuthState.authenticated) writeStoredSeedSession(nextAuthState.session);
     else clearStoredSeedSession();
@@ -73,6 +84,7 @@ export function createRuntimeAuthActions(dependencies = {}) {
       setRuntimeLoginForm((current) => ({ ...current, password: "" }));
       setToast(`已登录：${nextAuthState.permissions.user.displayName}。权限由后端正式账号返回。`);
     }
+    return nextAuthState.error?.message;
   }
 
   async function logoutRuntimeUserSession() {

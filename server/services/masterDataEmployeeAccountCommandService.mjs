@@ -1438,11 +1438,11 @@ function hasFormalRuntimeUser(workspace, employee) {
   return Boolean(resolveEmployeeRuntimeUser(workspace, employee));
 }
 
-function isMergedDuplicate(employee = {}) {
+export function isMergedDuplicate(employee = {}) {
   return cleanText(employee.profileStatus) === "merged_duplicate";
 }
 
-function isEmployeeDeparted(employee = {}) {
+export function isEmployeeDeparted(employee = {}) {
   return ["departed", "left", "retired", "inactive_employee"].includes(
     cleanText(employee.profileStatus).toLowerCase(),
   );

@@ -11,6 +11,7 @@ export function MobileRoleShellHeader({
   onNavigate,
   onUserChange,
   pageKey,
+  registrationReview,
   canViewOwnAttendance = false,
   userOptions = [],
 }) {
@@ -24,6 +25,7 @@ export function MobileRoleShellHeader({
         <strong>{currentUser?.displayName || "当前员工"}</strong>
       </div>
       <div className="mobile-role-shell-session">
+        {registrationReview}
         {fieldPreviewAvailable ? <button type="button" onClick={() => onNavigate?.(pageKey === "workshopMobile" ? "todos" : "workshopMobile")}>
           {pageKey === "workshopMobile" ? "返回收货" : "现场流程测试"}
         </button> : null}

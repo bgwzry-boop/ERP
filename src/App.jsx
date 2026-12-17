@@ -63,6 +63,7 @@ export function App({ signedPreviewUserId = "" } = {}) {
     logoutRuntimeUserSession,
     revalidateRuntimeUserSession,
     submitRuntimeLogin,
+    submitRuntimePhoneLogin,
     submitRuntimePasswordChange,
     switchSeedUser,
   } = createRuntimeAuthActions({
@@ -90,6 +91,7 @@ export function App({ signedPreviewUserId = "" } = {}) {
   if (shouldShowRuntimeAuthBoundary({ authState, formalLoginRequired })) {
     return (
       <RuntimeAuthBoundary
+        allowPhoneIdentity={!signedPreviewAuthOptions}
         authState={authState}
         passwordChange={{
           error: runtimePasswordChangeError,
@@ -106,7 +108,11 @@ export function App({ signedPreviewUserId = "" } = {}) {
           loading: runtimeLoginLoading,
           onChange: (field, value) => setRuntimeLoginForm((current) => ({ ...current, [field]: value })),
           onSubmit: submitRuntimeLogin,
+          onPhoneSubmit: submitRuntimePhoneLogin,
         }}
+        onRefresh={revalidateRuntimeUserSession}
+        onLogout={logoutRuntimeUserSession}
+        notice={runtimeNotice}
         runtimeServerRequired={formalLoginRequired}
         user={currentUser}
       />
