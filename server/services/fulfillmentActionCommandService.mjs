@@ -9,6 +9,7 @@ import { outboundPackageEvidence } from "./outboundPackageEvidence.mjs";
 import { confirmPackageGroupLoaded } from "./packageGroupLoadService.mjs";
 import { findDriverDeliveryExceptionReason } from "../../shared/driverDeliveryExceptionReasons.js";
 import { isDirectProductionOrderType } from "../../shared/orderRouting.js";
+import { availableFinishedGoodsQty, isEligibleFinishedGoods } from "../../shared/finishedGoodsAvailability.js";
 import { hasTrustedWarehousePaper } from "../../shared/warehousePaperTrust.js";
 import { normalizeCarrierHandoffTimestamp, carrierFinalDeliveryPayload } from "../../shared/fulfillmentHandoffTime.js";
 import { prepareDriverDeliveryExceptionResolution } from "./driverDeliveryExceptionResolutionPolicy.mjs";
@@ -1806,32 +1807,23 @@ function cleanText(value) {
     if (!inventoryItem) {
       return inventoryMovementError(
         "LEGACY_FULFILLMENT_INVENTORY_NOT_MATCHED",
-        "Cannot deduct unreserved legacy fulfillment because no unique inventory item matched the order line.",
+        "没有匹配到唯一且已核实的成品库存，请先核对库存和商品规格。",
       );
     }
 
-    const onHandBefore = Math.max(0, Number(inventoryItem.inStock ?? inventoryItem.onHand ?? 0));
-    const reservedBefore = Math.max(0, Number(inventoryItem.reserved ?? 0));
-    const lockedBefore = Math.max(0, Number(inventoryItem.locked ?? inventoryItem.waitingPickupLocked ?? 0));
-    const shouldReleaseReserved = shouldReleaseLegacyReservedInventory(orderLine, fulfillment);
-    const reservedQtyChange = shouldReleaseReserved ? -Math.min(actualQty, reservedBefore) : 0;
-    const availableForUnreserved = Math.max(0, onHandBefore - reservedBefore - lockedBefore);
-    if (!shouldReleaseReserved && availableForUnreserved < actualQty) {
+    const onHandBefore = Math.max(0, Number(inventoryItem.inStock ?? inventoryItem.onHandQty ?? inventoryItem.onHand ?? 0));
+    // 备货只证明经手人清点过实物。没有本单占用明细，不能释放库存汇总中的任何占用。
+    const availableForUnreserved = availableFinishedGoodsQty(inventoryItem);
+    if (!Number.isSafeInteger(availableForUnreserved) || availableForUnreserved < actualQty) {
       return inventoryMovementError(
         "LEGACY_FULFILLMENT_AVAILABLE_INVENTORY_INSUFFICIENT",
-        "Cannot deduct unreserved legacy fulfillment because available inventory is insufficient.",
-      );
-    }
-    if (shouldReleaseReserved && onHandBefore < actualQty) {
-      return inventoryMovementError(
-        "LEGACY_FULFILLMENT_ON_HAND_INVENTORY_INSUFFICIENT",
-        "Cannot deduct unreserved legacy fulfillment because on-hand inventory is insufficient.",
+        "本单没有占用记录，可用库存不足。请先核对库存，不能使用其他订单的货。",
       );
     }
 
     return {
       inventoryReservations: [],
-      inventoryAdjustments: [{ inventoryItemId: inventoryItem.id, onHandQtyChange: -actualQty, reservedQtyChange }],
+      inventoryAdjustments: [{ inventoryItemId: inventoryItem.id, onHandQtyChange: -actualQty, reservedQtyChange: 0 }],
       inventoryLedgerEntries: [
         {
           ledgerId: nextPlainId("LEDGER", `${fulfillmentId}-LEGACY-OUT`),
@@ -1851,10 +1843,10 @@ function cleanText(value) {
           operatorId: input.operatorId ?? "U-OFFICE-A",
           confirmedBy: input.operatorId ?? "U-OFFICE-A",
           reason: input.notePrint === true ? "打印送货单 / 自提单扣减库存（订单没有占用，按同款库存扣）" : "旧单无 reservation，经库存匹配后完成出库扣减",
-          remark: shouldReleaseReserved ? `同步释放旧汇总占用 ${Math.abs(reservedQtyChange)}` : "未发现旧汇总占用，仅扣在库",
+          remark: "本单没有占用明细，仅扣可用库存",
         },
       ],
-      inventoryDeductionMode: shouldReleaseReserved ? "legacy_reserved_stock_match" : "legacy_available_stock_match",
+      inventoryDeductionMode: "legacy_available_stock_match",
     };
   }
 
@@ -2019,8 +2011,7 @@ function cleanText(value) {
         item.color === (line.color ?? line.bagColor) &&
         item.handle === (line.handle ?? line.handleType) &&
         item.style === line.style &&
-        !String(item.state ?? "").includes("待处理") &&
-        !String(item.state ?? "").includes("报废"),
+        isEligibleFinishedGoods(item),
     );
     return matches.length === 1 ? matches[0] : null;
   }
@@ -2145,20 +2136,6 @@ function isLegacyStockDeductionEligible(orderLine) {
   if (orderType.includes("现货") || orderType.includes("通货")) return true;
   const printFlag = String(orderLine.print ?? orderLine.printFlag ?? "").trim();
   return printFlag === "否" || printFlag === "false" || printFlag === "";
-}
-
-function shouldReleaseLegacyReservedInventory(orderLine, fulfillment) {
-  const values = [
-    orderLine.inventory,
-    orderLine.inventoryStatus,
-    orderLine.status,
-    orderLine.lineStatus,
-    fulfillment.source,
-    fulfillment.status,
-  ]
-    .map((value) => String(value ?? ""))
-    .join(" ");
-  return /已占用|待提货锁定|已备货|reserved|locked/i.test(values);
 }
 
 function isCancelableFulfillment(fulfillment) {

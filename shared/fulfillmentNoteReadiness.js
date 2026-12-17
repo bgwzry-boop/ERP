@@ -1,4 +1,4 @@
-import { requiresPackingQuantityReview } from "./quantityTolerance.js";
+import { hasPendingQuantityDifference, requiresPackingQuantityReview } from "./quantityTolerance.js";
 import { isShippedFulfillment } from "./deliveryBatches.js";
 import { isReplenishmentRow, isStockOrderType, normalizeOrderType, stockSupplyRoute } from "./orderRouting.js";
 import { fulfillmentIdOf, isActivePackage, packageAnchorId, packageContents } from "./packageContents.js";
@@ -94,7 +94,7 @@ export function fulfillmentNoteReadiness(workspace, fulfillment, orderLine, opti
   if (!orderType) return blocked("请先核对订单类型和发货方式。");
   const tasks = (workspace.productionTasks ?? []).filter(task => lineIdOf(task) === lineId && !["已作废", "已取消"].includes(task.taskStatus ?? task.status));
   if (isDirectStockShipment(workspace, fulfillment, orderLine)) {
-    if (["待补货", "数量差异待处理", "无法出库", "送货异常"].includes(fulfillment.status)) {
+    if (["待补货", "无法出库", "送货异常"].includes(fulfillment.status) || hasPendingQuantityDifference(workspace, fulfillment)) {
       return blocked("请先处理这批货的数量或出库差异。");
     }
     const requiredQty = options.requiredStockQty ?? fulfillment.expectedQty ?? fulfillment.qty;

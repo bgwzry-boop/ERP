@@ -5,6 +5,8 @@ import {
   netDeductedFulfillmentQuantitySql, operationalPaperNetDeduction,
 } from "./fulfillmentNoteCorrectionTransaction.mjs";
 import { directProductionOrderTypeAliases, isDirectProductionOrderType } from "../shared/orderRouting.js";
+import { availableFinishedGoodsQty, isEligibleFinishedGoods } from "../shared/finishedGoodsAvailability.js";
+import { eligibleFinishedGoodsSql } from "./finishedGoodsAvailabilitySql.mjs";
 import { AUTO_QUANTITY_TOLERANCE_RATE } from "../shared/quantityTolerance.js";
 // P2-05: produced orders whose outbound may differ from the plan by up to 1% without an office decision.
 const PRODUCTION_MADE_ORDER_TYPE_ALIASES = directProductionOrderTypeAliases();
@@ -621,6 +623,10 @@ locked_inventory_items AS MATERIALIZED (
     item.id,
     item.on_hand_qty,
     item.reserved_qty,
+    item.waiting_pickup_locked_qty,
+    item.pending_handling_qty,
+    item.inventory_state,
+    item.trust_level,
     delta.on_hand_qty_change,
     delta.reserved_qty_change
   FROM inventory_items AS item
@@ -2928,8 +2934,17 @@ function assertDriverResolutionInput(input) {
 
 function checksOutboundInventory(input) {
   return input.operationLog?.action === "driver_complete_delivery"
+    || (input.operationLog?.action === "confirm_fulfillment_print_from_driver"
+      && Boolean(input.inventoryAdjustments?.length || input.inventoryReservations?.length || input.inventoryLedgerEntries?.length))
     || (input.operationLog?.action === "record_warehouse_outbound_execution"
       && input.warehouseOutboundExecution?.result === "实物已出库");
+}
+
+function deductionQuantity(input, fulfillment) {
+  // 常规现货打单时尚未交货，实交数可以为空。其他出库动作仍必须给出实数。
+  return input.operationLog?.action === "confirm_fulfillment_print_from_driver"
+    ? fulfillment.actualQty ?? fulfillment.expectedQty ?? fulfillment.qty
+    : fulfillment.actualQty;
 }
 
 function assertLocalOutboundInventoryConservation(input) {
@@ -2956,7 +2971,7 @@ function assertLocalOutboundInventoryConservation(input) {
     if (!noMovements) fail();
     return;
   }
-  const actual = integer(fulfillment.actualQty);
+  const actual = integer(deductionQuantity(input, fulfillment));
   if (actual <= 0) fail();
   if (current?.stockDeductedAt) {
     const netDeducted = netDeductedFulfillmentQuantity(workspace, fulfillmentId);
@@ -2970,6 +2985,8 @@ function assertLocalOutboundInventoryConservation(input) {
     return;
   }
   const deltas = new Map();
+  if (!reservations.length && (workspace.inventoryReservations ?? []).some(row =>
+    (row.orderLineId ?? row.order_line_id) === lineId && isReleasableInventoryReservation(row))) fail();
   for (const adjustment of adjustments) {
     const itemId = adjustment.inventoryItemId ?? adjustment.inventory_item_id;
     if (!itemId) fail();
@@ -3012,14 +3029,15 @@ function assertLocalOutboundInventoryConservation(input) {
   for (const [itemId, delta] of deltas) {
     const item = (workspace.inventories ?? []).find(row => (row.inventoryItemId ?? row.id) === itemId);
     if (!item) fail();
-    const onHand = integer(item.inStock ?? item.onHandQty ?? item.on_hand_qty);
+    const onHand = integer(item.inStock ?? item.onHandQty ?? item.onHand ?? item.on_hand_qty);
     const reserved = integer(item.reserved ?? item.reservedQty ?? item.reserved_qty);
     const ledger = ledgerByItem.get(itemId);
     if (delta.onHand > 0 || delta.reserved > 0 || onHand + delta.onHand < 0 || reserved + delta.reserved < 0
       || delta.onHand !== (ledger?.change ?? 0)
       || (delta.onHand < 0 && (ledger?.before !== onHand || ledger?.after !== onHand + delta.onHand))
       || (reservations.length && (delta.reserved !== -(holds.get(itemId) ?? 0) || -delta.onHand > (holds.get(itemId) ?? 0)))
-      || (!reservations.length && delta.reserved < delta.onHand)) fail();
+      || (!reservations.length && (delta.reserved !== 0 || !isEligibleFinishedGoods(item)
+        || integer(availableFinishedGoodsQty(item)) < -delta.onHand))) fail();
     totalDeducted -= delta.onHand;
   }
   if (!Number.isSafeInteger(totalDeducted) || totalDeducted !== actual) fail();
@@ -3038,7 +3056,7 @@ function buildOutboundLedgerDeltasSql(records, fulfillmentId, parameters) {
 function buildOutboundInventoryConservationSql(input, fulfillment, parameters) {
   if (!checksOutboundInventory(input)) return "TRUE";
   const noMovements = "NOT EXISTS (SELECT 1 FROM inventory_deltas) AND NOT EXISTS (SELECT 1 FROM reservation_updates) AND NOT EXISTS (SELECT 1 FROM inventory_ledger_deltas)";
-  const required = parameters.integer(fulfillment.actualQty);
+  const required = parameters.integer(deductionQuantity(input, fulfillment));
   const netDeducted = netDeductedFulfillmentQuantitySql("(SELECT id FROM locked_fulfillment)", parameters);
   // 负责人 2026-11-08：打送货单 / 自提单时已经扣过库存的，出库、送达时不能再扣。
   return `CASE WHEN ${input.operationLog?.action === "driver_complete_delivery" ? "EXISTS (SELECT 1 FROM locked_fulfillment WHERE physical_outbound_at IS NOT NULL)" : "FALSE"}
@@ -3055,6 +3073,9 @@ function buildOutboundInventoryConservationSql(input, fulfillment, parameters) {
       )
         AND EXISTS (SELECT 1 FROM locked_inventory_order_line WHERE order_type = ANY(${parameters.textArray(PRODUCTION_MADE_ORDER_TYPE_ALIASES)})))
         OR ((SELECT COALESCE(-SUM(on_hand_qty_change),0) FROM inventory_deltas) = ${required}
+          AND (EXISTS (SELECT 1 FROM reservation_updates) OR NOT EXISTS (
+            SELECT 1 FROM inventory_reservations r WHERE r.order_line_id=(SELECT id FROM locked_inventory_order_line)
+              AND r.status = ANY(${parameters.textArray(releasableInventoryReservationStatuses)}) FOR UPDATE OF r))
           AND NOT EXISTS (SELECT 1 FROM inventory_deltas WHERE on_hand_qty_change > 0 OR reserved_qty_change > 0)
           AND NOT EXISTS (
             SELECT 1 FROM locked_inventory_reservations AS locked JOIN reservation_updates AS updates ON updates.id=locked.id
@@ -3069,7 +3090,11 @@ function buildOutboundInventoryConservationSql(input, fulfillment, parameters) {
                OR (delta.on_hand_qty_change < 0 AND (ledger.valid_rows IS NOT TRUE OR ledger.qty_before <> item.on_hand_qty OR ledger.qty_after <> item.on_hand_qty + delta.on_hand_qty_change))
                OR (EXISTS (SELECT 1 FROM reservation_updates) AND delta.reserved_qty_change <> -(SELECT COALESCE(SUM(reserved_qty),0) FROM locked_inventory_reservations WHERE inventory_item_id=delta.inventory_item_id))
                OR (EXISTS (SELECT 1 FROM reservation_updates) AND -delta.on_hand_qty_change > (SELECT COALESCE(SUM(reserved_qty),0) FROM locked_inventory_reservations WHERE inventory_item_id=delta.inventory_item_id))
-               OR (NOT EXISTS (SELECT 1 FROM reservation_updates) AND delta.reserved_qty_change < delta.on_hand_qty_change)
+               OR (NOT EXISTS (SELECT 1 FROM reservation_updates) AND (
+                    delta.reserved_qty_change <> 0
+                    OR NOT ${eligibleFinishedGoodsSql("item")}
+                    OR item.on_hand_qty::bigint - item.reserved_qty - item.waiting_pickup_locked_qty - item.pending_handling_qty
+                      < -delta.on_hand_qty_change))
           )
           AND NOT EXISTS (SELECT 1 FROM locked_inventory_reservations WHERE inventory_item_id NOT IN (SELECT inventory_item_id FROM inventory_deltas))
           AND NOT EXISTS (SELECT 1 FROM inventory_ledger_deltas WHERE inventory_item_id NOT IN (SELECT inventory_item_id FROM inventory_deltas))

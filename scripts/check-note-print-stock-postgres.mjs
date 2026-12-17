@@ -2,6 +2,7 @@
 // 开关关着时一切照旧；打开后，送货单 / 自提单确认打出来就扣成品库存（有占用按占用扣），重复确认不再扣，
 // 库房登记实物出库不扣第二次；线上库存对不上时要出库工确认才能打，打出来不扣并留提醒；取消出库把扣掉的退回库存。
 import { checkFulfillmentNoteReadinessPostgres } from "./helpers/checkFulfillmentNoteReadinessPostgres.mjs";
+import { checkShipmentStockAndQuantityPostgres } from "./helpers/checkShipmentStockAndQuantityPostgres.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import pg from "pg";
@@ -247,6 +248,7 @@ try {
   const returned = (await pool.query("SELECT qty_change, source_type FROM inventory_ledger_entries WHERE source_id = 'F-NP-2' ORDER BY qty_change")).rows;
   assert.deepEqual(returned, [{ qty_change: -200, source_type: "fulfillment_note_print" }, { qty_change: 200, source_type: "fulfillment_cancel_note_print_return" }]);
 
+  await checkShipmentStockAndQuantityPostgres({ pool, client, services, prepare, prepareStock, print, confirm });
   console.log(`PASS note print stock PG (${migrations.length} migrations): 开关默认关不扣；打开后确认打出来按占用扣、重复确认不扣、库房实物出库不扣第二次；库存对不上要出库工确认、不扣并提醒盘点；取消出库退回库存。`);
 } finally {
   if (pool) await pool.end();

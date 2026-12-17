@@ -73,14 +73,16 @@ try{
  for(const config of [{},{actual:6,reserved:10,deduct:6},{reservation:false,deduct:10}]){
   const valid=await fixture(config);await repo.recordFulfillmentAction(valid.input);const item=(await pool.query('SELECT on_hand_qty,reserved_qty FROM inventory_items WHERE id=$1',[valid.itemId])).rows[0];assert.deepEqual(item,{on_hand_qty:100-(config.deduct??10),reserved_qty:0});
  }
- for(const kind of ['quantity','order-owner','item-owner','stock-ledger']){
-  const f=await fixture(),blocker=await pool.connect();let pending;
+ const changedFreeStock = {pending:'pending_handling_qty=91',locked:'waiting_pickup_locked_qty=91',other:'reserved_qty=91',unverified:"trust_level='pending_review'",estimate:"trust_level='估算'"};
+ for(const kind of ['quantity','order-owner','item-owner','stock-ledger',...Object.keys(changedFreeStock)]){
+  const f=await fixture({reservation:!changedFreeStock[kind]}),blocker=await pool.connect();let pending;
   try{
    await blocker.query('BEGIN');
    if(kind==='quantity')await blocker.query('UPDATE inventory_reservations SET reserved_qty=6 WHERE id=$1',[f.reservationId]);
    if(kind==='order-owner')await blocker.query("UPDATE inventory_reservations SET order_line_id='ORD-0629-001-01' WHERE id=$1",[f.reservationId]);
    if(kind==='item-owner')await blocker.query("UPDATE inventory_reservations SET inventory_item_id='INV-LIVE-PROD-001' WHERE id=$1",[f.reservationId]);
    if(kind==='stock-ledger')await blocker.query('UPDATE inventory_items SET on_hand_qty=95 WHERE id=$1',[f.itemId]);
+   if(changedFreeStock[kind])await blocker.query('UPDATE inventory_items SET '+changedFreeStock[kind]+' WHERE id=$1',[f.itemId]);
    const pid=(await blocker.query('SELECT pg_backend_pid() pid')).rows[0].pid;
    pending=repo.recordFulfillmentAction(f.input).then(value=>({value}),error=>({error}));
    let observed=false;for(let attempt=0;attempt<200;attempt++){if((await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))',[pid])).rowCount){observed=true;break;}await new Promise(resolve=>setTimeout(resolve,10));}

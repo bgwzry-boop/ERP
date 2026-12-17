@@ -3,7 +3,7 @@
 // - 少了：按实际数量开票、计价（下单 5000 出 4999 → 按 4999）；
 // - 多了：按下单数量开票，多出来的写明赠送、不收费（下单 5000 出 5010 → 按 5000，10 个赠送）。
 // 超过 1% 照旧由办公室确认（数量差异流程）。现货单不适用。
-import { normalizeOrderType } from "./orderRouting.js";
+import { isStockOrderType, normalizeOrderType } from "./orderRouting.js";
 
 export const AUTO_QUANTITY_TOLERANCE_RATE = 0.01;
 const PRODUCTION_MADE_TYPES = new Set(["custom_print", "custom_special", "external_print"]);
@@ -30,16 +30,25 @@ export function matchesQuantityResolution(resolution, expectedQty, actualQty) {
 
 // Compare this shipment with its own approved quantity, never the full order or other batches.
 export function requiresPackingQuantityReview(workspace, fulfillment, orderLine, actualQty = fulfillment?.actualQty) {
-  if (!fulfillment || !isProductionMadeOrderLine(orderLine)) return false;
+  if (!fulfillment) return false;
+  // 通货缺货转产仍按本批应交数逐个核对，不享受定制单的 1% 自动处理。
+  if (!isProductionMadeOrderLine(orderLine) && !isStockOrderType(orderLine?.orderType ?? orderLine?.order_type)) {
+    return hasPendingQuantityDifference(workspace, fulfillment);
+  }
   return requiresPackageGroupReview(workspace, fulfillment, orderLine, actualQty);
+}
+
+export function hasPendingQuantityDifference(workspace, fulfillment) {
+  const id = fulfillment.fulfillmentId ?? fulfillment.id;
+  return fulfillment.status === "数量差异待处理" || (workspace.fulfillmentExceptions ?? []).some(row =>
+    row.fulfillmentId === id && row.exceptionType === "quantity_mismatch" && !["已解决", "已作废"].includes(row.status));
 }
 
 export function requiresPackageGroupReview(workspace, fulfillment, orderLine, actualQty = fulfillment.actualQty) {
   const id = fulfillment.fulfillmentId ?? fulfillment.id;
   const expectedQty = Number(fulfillment.expectedQty ?? fulfillment.qty);
   const actual = Number(actualQty);
-  if (fulfillment.status === "数量差异待处理" || (workspace.fulfillmentExceptions ?? []).some(row =>
-    row.fulfillmentId === id && row.exceptionType === "quantity_mismatch" && !["已解决", "已作废"].includes(row.status))) return true;
+  if (hasPendingQuantityDifference(workspace, fulfillment)) return true;
   const latest = latestQuantityResolution(workspace, id);
   if (!latest) {
     if (actual === expectedQty && expectedQty > 0) return false;

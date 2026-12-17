@@ -137,8 +137,8 @@ for (const corrected of [false, true]) {
   assert.equal(workspace.workshopReports.find(row => row.evidence.carriedFromSplit).qualifiedQty, 120);
 }
 
-for (const actual of [601, 989, 990, 1000, 1010, 1011, 400]) {
-  const { workspace, line, complete } = fixture("custom_print");
+for (const orderType of ["custom_print", "stock", "stock_printed"]) for (const actual of [601, 989, 990, 1000, 1010, 1011, 400]) {
+  const { workspace, line, complete } = fixture(orderType);
   const expected = actual === 400 ? 400 : 1000;
   workspace.fulfillments.push({ id: "F", orderLineId: line.id, method: "自提", expectedQty: expected, status: "待打包", revision: 1 });
   const made = (await complete({ qualifiedQty: expected })).response;
@@ -165,7 +165,7 @@ for (const actual of [601, 989, 990, 1000, 1010, 1011, 400]) {
   const [batch] = workspace.fulfillments;
   assert.equal(batch.revision, 2, "审批从已提交的打包版本开始，相同请求重试不重复增加版本");
   const ready = () => fulfillmentNoteReadiness(workspace, batch, workspace.orderLines[0]).ready;
-  const review = Math.abs(actual - expected) > 10;
+  const review = isStockOrderType(orderType) ? actual !== expected : Math.abs(actual - expected) > 10;
   assert.equal(ready(), !review);
   assert.equal(workspace.packages.length, 2);
   assert.equal(batch.status, review ? "数量差异待处理" : "已备货");
