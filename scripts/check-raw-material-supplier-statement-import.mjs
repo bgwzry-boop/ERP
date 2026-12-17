@@ -10,6 +10,7 @@ await checkBaihouStatementImport();
 await checkBeichenStatementImport();
 checkUnnumberedRolls();
 checkGroupedRolls();
+checkAmountOnlyReceipts();
 checkMissingSupplierDocumentNumberCandidateMatching();
 checkHistoricalBalanceAdjustmentReference();
 
@@ -168,6 +169,37 @@ function checkGroupedRolls() {
   const ambiguous = Array.from({ length: 200 }, (_, index) => index + 1);
   assert.equal(normalize(ambiguous, [[100, 5050], [100, 15050]]).summary.status, "blocked",
     "large ambiguous invoices require roll detail instead of unbounded subset searches");
+}
+
+function checkAmountOnlyReceipts() {
+  const supplierName = "金额明细测试厂";
+  const make = (id, batches) => ({
+    id, supplierName, deliveryNoteNo: id, status: "已入库", totalWeightKg: 20 * batches.length, amount: 200 * batches.length,
+    rolls: batches.map((supplierRollNo, index) => ({ id: id + "-" + index, supplierRollNo, originalWeightKg: 20 })),
+  });
+  const existingInbounds = [make("A", [""]), make("B", ["B1", "B2"]), make("C", [""])];
+  const check = (...lines) => normalizeRawMaterialSupplierStatementWorkbook({
+    sheets: lines.map(([no, kg, batch, amount = 200], index) => ({
+      name: "月结" + index, rows: [
+        { rowNumber: 1, cells: ["日期", "单号", "商品名称", "数量", "金额", "总重", "批号"] },
+        { rowNumber: 2, cells: ["2026-09-03", no, "布料", 1, amount, kg ?? "", batch ?? ""] },
+      ],
+    })),
+  }, { supplierName, existingInbounds });
+  const twice = check(["A"], ["A"]);
+  assert.equal(twice.summary.status, "blocked");
+  assert.ok(twice.issues.some(item => item.message.includes("月结0第 2 行") && item.message.includes("批号")));
+  for (const other of [["A", 20], ["A", 0, "OCR待核对1", 100], ["A", "", "未核实"]]) {
+    assert.equal(check(["A"], other).summary.status, "blocked");
+    assert.equal(check(other, ["A"]).summary.status, "blocked");
+  }
+  assert.equal(check(["A"]).summary.status, "passed");
+  assert.equal(check(["A"], ["C"]).summary.status, "passed");
+  assert.equal(check(["B", 0, "B1"], ["B", 0, "B2"]).summary.status, "passed");
+  assert.equal(check(["B", 0, "B1"], ["B", 0, "B1"]).summary.status, "blocked");
+  assert.equal(check(["B", 0, "B1"], ["B"]).summary.status, "blocked");
+  assert.equal(check(["B", 40], ["B", 0, "B1"]).summary.status, "blocked");
+  assert.equal(check(["B", 20], ["B", 0, "B2"]).summary.status, "passed");
 }
 
 function checkMissingSupplierDocumentNumberCandidateMatching() {

@@ -206,11 +206,18 @@ export function duplicateSupplierRollIssues(rows, inbounds = []) {
     const receipt = receipts.get(row.matchedInboundId);
     const weight = Math.abs(Number(row.rollWeightKg || row.totalWeightKg));
     const total = Number(receipt?.totalWeightKg);
-    if (weight > 0 && total > 0) {
-      const entry = totals.get(receipt.id) || { receipt, total, billed: 0, lines: 0, whole: false };
-      entry.billed += weight;
+    const label = row.sourceRow ? `${row.sourceSheet || ""}第 ${row.sourceRow} 行` : row.id || row.matchedRollId;
+    if (receipt) {
+      const entry = totals.get(receipt.id) || { receipt, total, billed: 0, lines: 0, whole: false, unverified: "" };
       entry.lines++;
-      entry.whole ||= weight === total;
+      if (weight > 0 && Number.isFinite(weight)) {
+        entry.billed += weight;
+        entry.whole ||= weight === total;
+      } else if (!row.matchedRollId) {
+        // A receipt number alone can justify one line, never a second claim.
+        // Only a batch actually matched to a roll can replace missing weight.
+        entry.unverified ||= label || "明细";
+      }
       totals.set(receipt.id, entry);
     }
     // On a mixed receipt the bounded group check assigns single rolls too.
@@ -222,7 +229,6 @@ export function duplicateSupplierRollIssues(rows, inbounds = []) {
       : possibleRollsByWeight(row, receipt?.rolls ?? []).map(roll => roll.id).filter(Boolean);
     if (!ids?.length) continue;
     const keys = ids.map(id => JSON.stringify([row.matchedInboundId, id]));
-    const label = row.sourceRow ? `${row.sourceSheet || ""}第 ${row.sourceRow} 行` : row.id || row.matchedRollId;
     if (!assign({ keys, label }, new Set())) issues.push({
       id: `duplicate-roll-${row.id}`, severity: "error", severityLabel: "阻断",
       message: keys.length === 1 ? `${assigned.get(keys[0]).label}与${label}重复计算了同一卷（${row.batchNo || row.matchedRollId}），请核实后重新上传。`
@@ -231,11 +237,21 @@ export function duplicateSupplierRollIssues(rows, inbounds = []) {
   }
   // A full note total and its individual rolls can each look valid alone.
   // Check positive receipt weights together, never offset by return credits.
-  for (const { receipt, total, billed, lines, whole } of totals.values()) {
-    if (lines < 2 || billed <= total || (!whole && sameWeight(billed, total))) continue;
+  for (const { receipt, total, billed, lines, whole, unverified } of totals.values()) {
+    if (lines < 2) continue;
+    if (unverified) {
+      issues.push({
+        id: `missing-roll-evidence-${receipt.id}`, severity: "error", severityLabel: "阻断",
+        message: `送货单 ${receipt.deliveryNoteNo || receipt.id} 有多行明细，${unverified}无法核实是否重复计费。请补填重量或可核对的批号后重新上传。`,
+      });
+      continue;
+    }
+    if (!(total > 0) || (!whole && (billed <= total || sameWeight(billed, total)))) continue;
     issues.push({
       id: `duplicate-receipt-${receipt.id}`, severity: "error", severityLabel: "阻断",
-      message: `送货单 ${receipt.deliveryNoteNo || receipt.id} 的明细合计 ${Number(billed.toFixed(3))} kg，超过原单 ${total} kg，请核对是否重复列入整单和逐卷明细。`,
+      message: billed === total
+        ? `送货单 ${receipt.deliveryNoteNo || receipt.id} 已列整单重量，又列了其他明细，请核对是否重复计费。`
+        : `送货单 ${receipt.deliveryNoteNo || receipt.id} 的明细合计 ${Number(billed.toFixed(3))} kg，超过原单 ${total} kg，请核对是否重复列入整单和逐卷明细。`,
     });
   }
   for (const [id, lines] of grouped) {

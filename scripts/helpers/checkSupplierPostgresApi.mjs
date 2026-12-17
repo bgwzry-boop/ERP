@@ -37,7 +37,9 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     totalWeightKg: 100, amount: 1000, rolls: [20, 30, 50].map((weightKg, i) => ({ id: "GROUP-" + i, weightKg, originalWeightKg: weightKg })) };
   const older = { ...delivery, id: "ISO-OLD", supplierName: "待补账期测试厂", deliveryNoteNo: "OLD-01",
     rolls: [{ ...delivery.rolls[0], id: "OLD-ROLL" }] };
-  await seedSources([grouped, older, { ...credit, supplierName: older.supplierName, id: "OLD-AUG",
+  const amountOnly = { ...delivery, id: "ISO-AMOUNT", supplierName: "无重量金额行测试厂", deliveryNoteNo: "AMOUNT-01",
+    totalWeightKg: 20, amount: 200, rolls: [{ id: "AMOUNT-ROLL", weightKg: 20, originalWeightKg: 20 }] };
+  await seedSources([grouped, older, amountOnly, { ...credit, supplierName: older.supplierName, id: "OLD-AUG",
     deliveryNoteNo: "OLD-AUG", receivedAt: "2026-08-31" }]);
   if (process.argv.includes("--supplier-browser")) {
     await seedSources([
@@ -87,6 +89,35 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     await start();
     await request("", path, null, 401);
     await request("warehouse", path, null, 403);
+    const amountLine = ["2026-09-03", amountOnly.deliveryNoteNo, "布料", 1, 200];
+    const amountFile = { fileName: "amount-only.xlsx", supplierName: amountOnly.supplierName, ...period };
+    const amountBytes = buildXlsxWorkbookFromWorksheets({ title: "月结", worksheets: [{ name: "月结",
+      rows: [["日期", "单号", "商品名称", "数量", "金额"], amountLine, amountLine] }] });
+    const { rows: amountRows } = await precheckRawMaterialSupplierStatementWorkbook({
+      ...amountFile, bytes: amountBytes, existingInbounds: [amountOnly],
+    });
+    assert.deepEqual(amountRows.map(r => [r.quantity, r.amount, r.batchNo, r.rollWeightKg, r.totalWeightKg]),
+      [[1, 200, "", null, null], [1, 200, "", null, null]]);
+    // Strip all client issues and summary: the server must detect the duplicate itself.
+    const rejectedAmount = await request("office", path, { ...amountFile, statementResult: { rows: amountRows } }, 422);
+    assert.equal(rejectedAmount.code, "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL");
+    assert.equal((await pool.query("SELECT id FROM raw_material_supplier_statement_reviews WHERE supplier_name = $1",
+      [amountOnly.supplierName])).rowCount, 0);
+    const single = (await request("office", path, { ...amountFile, statementResult: { rows: amountRows.slice(0, 1) } })).review;
+    assert.equal(single.summary.totalAmount, 200);
+    // Seed only this disposable database, before the existing cold restart. Older
+    // versions saved neither quantity nor a roll ID for document-only matches.
+    const oldAmounts = ["draft", "reviewed"].map(reviewStatus => {
+      const id = "ISO-AMOUNT-" + reviewStatus;
+      return { ...single, id, reviewId: id, reviewStatus, status: reviewStatus === "draft" ? "待人工复核" : "已人工复核/一致",
+        rows: amountRows.map(r => ({ ...r, quantity: undefined, matchedRollId: "", matchedInboundId: amountOnly.id, matchingStatus: "matched" })),
+        summary: { ...single.summary, rowCount: 2, matchedRowCount: 2, shipmentRowCount: 2, totalAmount: 400 } };
+    });
+    for (const saved of oldAmounts) {
+      await pool.query(`INSERT INTO raw_material_supplier_statement_reviews
+        (id, supplier_name, file_name, status, review_status, payload_json) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
+      [saved.id, saved.supplierName, saved.fileName, saved.status, saved.reviewStatus, JSON.stringify(saved)]);
+    }
     // Two rolls (20 + 30 kg) billed together weigh as much as the third roll.
     // The server must retain the count through saving, reload and confirmation.
     const uploadGrouped = async (billed, expectedStatus) => {
@@ -105,6 +136,18 @@ export async function checkSupplierPostgresApi({ pool, postgresClient, seedSourc
     }
     await closeTestServer(server);
     await start();
+    for (const saved of oldAmounts) {
+      const draftState = saved.reviewStatus === "draft";
+      const failure = await request("office", path + "/" + saved.id + (draftState ? "/confirm-review" : "/confirm-statement"),
+        draftState ? { decision: "一致" } : {}, 422);
+      assert.equal(failure.code, "RAW_MATERIAL_SUPPLIER_DUPLICATE_ROLL");
+      const persisted = await pool.query("SELECT payload_json FROM raw_material_supplier_statement_reviews WHERE id = $1", [saved.id]);
+      assert.deepEqual(persisted.rows[0].payload_json, JSON.parse(JSON.stringify(saved)));
+    }
+    const singlePath = path + "/" + single.reviewId;
+    await request("office", singlePath + "/confirm-review", { decision: "一致" });
+    await request("office", singlePath + "/confirm-statement", {});
+    assert.equal((await request("finance", singlePath + "/generate-payable", {})).review.supplierPayableDraft.payableAmount, 200);
     const groupedPath = path + "/" + mixed.reviewId;
     await request("office", groupedPath + "/confirm-review", { decision: "一致" });
     await request("office", groupedPath + "/confirm-statement", {});
