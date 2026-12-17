@@ -844,9 +844,13 @@ export function createProductionReportingCommandService({
 }
 
 function buildActualPrintPriceSnapshot(workspace, orderLine, orderLineId, actualQty, operatorId, createdAt, reportId) {
+  const baseEvidence = (row) => {
+    const source = row?.sourceEvidence ?? row?.source_evidence_json;
+    return source?.kind === "office_price_quote" ? source.base : source;
+  };
   const confirmSnapshot = (workspace.priceSnapshots ?? []).find((row) => String(row.orderLineId ?? row.order_line_id ?? "") === orderLineId
-    && (row.sourceEvidence ?? row.source_evidence_json)?.pricedOnActualPrints === true);
-  const evidence = confirmSnapshot?.sourceEvidence ?? confirmSnapshot?.source_evidence_json ?? {};
+    && baseEvidence(row)?.pricedOnActualPrints === true);
+  const evidence = baseEvidence(confirmSnapshot) ?? {};
   const colorCount = Number(evidence.colorCount) || resolvePrintColorCount(orderLine);
   if (!colorCount) return { error: { error: true, statusCode: 409, code: "PRODUCTION_EXTERNAL_PRINT_PRICE_UNKNOWN", message: "外加工印刷颜色数不清楚，不能按实际数量定价；请办公室先核对订单。" } };
   const printSide = evidence.printSide ?? orderLine.printSide ?? "";

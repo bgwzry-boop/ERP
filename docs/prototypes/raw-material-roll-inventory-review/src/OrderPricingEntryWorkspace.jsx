@@ -21,6 +21,7 @@ import "./finance-dialogs.css";
 import "./order-pricing-entry.css";
 import { REPLENISHMENT_CUSTOMER_ID, REPLENISHMENT_FULFILLMENT } from "../../../../shared/orderRouting.js";
 import { DEFAULT_SALES_PRICE_RULES } from "../../../../shared/pricing/factorySalesPriceList.js";
+import { explicitPrintMethod } from "../../../../shared/largeMachinePrintPricing.js";
 const HANDLE_LENGTH_OPTIONS = DEFAULT_SALES_PRICE_RULES.handleAddons.map((item) => `加长提${item.lengthCm}cm`);
 
 const unresolvedWrites = new Map();
@@ -751,6 +752,9 @@ function OrderPricingEditor({
       !/已交付|已完成|已作废|取消/u.test(line.status || ""),
   );
   const missing = rows.some((line) => missingQuoteFields(line, locked).length > 0);
+  const deferredPrint = quote?.lines.some(line => line.pricedOnActualPrints);
+  const allDeferred = quote?.lines.every(line => line.pricedOnActualPrints);
+  const replenishmentOnly = quote?.lines.every(line => line.internalReplenishment);
   const multipleCustomers = customerIdsOf(rows.filter(line => !line.excludedFromConfirmation)).length > 1;
   // Lines converted from a hold use the held stock; only the server can judge them, and it
   // answers ORDER_SHORTAGE_DECISION_REQUIRED if the hold no longer covers them.
@@ -1161,6 +1165,14 @@ function OrderPricingEditor({
                   </label>
                   {privatePrint(line) ? (
                     <div className="pricing-print-fields">
+                      <label>印刷方式
+                        <select aria-label={`第${index + 1}行印刷方式`} value={explicitPrintMethod(line) ?? ""}
+                          onChange={e => update(index, "printMethod", e.target.value)}>
+                          <option value="">{byIncomingRolls(line) ? "按完工数量选择" : "按下单数量选择"}</option>
+                          <option value="manual">手工丝印</option>
+                          <option value="machine">大机器丝印</option>
+                        </select>
+                      </label>
                       {isCustomPrintDraft(line) ? <>
                         <label>印刷稿件
                           <select aria-label={`第${index + 1}行稿件状态`} value={["已有稿件", "已上传"].includes(line.artworkStatus) ? line.artworkStatus : "待上传"}
@@ -1514,9 +1526,13 @@ function OrderPricingEditor({
             {quote.lines.map((line, index) => (
               <section className="pricing-quote-line" key={line.draftLineId}>
                 <strong>
-                  第 {index + 1} 行 <b>{money(line.amount)}</b>
+                  第 {index + 1} 行 <b>{line.pricedOnActualPrints ? "完工后计价" : line.internalReplenishment ? "补库不收费" : money(line.amount)}</b>
                 </strong>
-                <dl>
+                {line.pricedOnActualPrints ? (
+                  <p>来料 {line.incomingRollCount} 卷，按实际印好数量计费。</p>
+                ) : line.internalReplenishment ? (
+                  <p>做好后入本厂库存，不生成送货单。</p>
+                ) : <dl>
                   <div>
                     <dt>袋子 / 印刷单价</dt>
                     <dd>
@@ -1525,7 +1541,7 @@ function OrderPricingEditor({
                   </div>
                   <div>
                     <dt>计费数量</dt>
-                    <dd>{line.sourceEvidence?.base?.pricedOnActualPrints ? "按实际印好数量，印完定档计价" : `${line.chargeableQty} 个`}</dd>
+                    <dd>{line.chargeableQty} 个</dd>
                   </div>
                   <div>
                     <dt>其他费 / 增减额</dt>
@@ -1533,7 +1549,7 @@ function OrderPricingEditor({
                       {money(line.otherFee)} / {money(line.adjustmentAmount)}
                     </dd>
                   </div>
-                </dl>
+                </dl>}
                 {line.override ? (
                   <p>
                     本单改价：{line.override.reason}
@@ -1545,9 +1561,9 @@ function OrderPricingEditor({
               </section>
             ))}
             <div className="pricing-total">
-              <span>本次新单合计</span>
+              <span>{deferredPrint && !allDeferred ? "已计价小计（不含待完工）" : "本次新单合计"}</span>
               <strong>
-                {money(quote.lines.reduce((sum, line) => sum + line.amount, 0))}
+                {allDeferred ? "完工后计价" : replenishmentOnly ? "本厂补库" : money(quote.lines.reduce((sum, line) => sum + line.amount, 0))}
               </strong>
             </div>
             {quote.groups

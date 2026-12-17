@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import { assertPublishedOrderPriceSnapshots } from "./orderDraftPublishedPricing.mjs";
+import { assertPublishedOrderPriceSnapshots, assertReplenishmentIdentity } from "./orderDraftPublishedPricing.mjs";
 import { normalizeOrderType, isReplenishmentRow, isStockOrderType } from "../shared/orderRouting.js";
-import { isValidIncomingRollsLine } from "../shared/externalPrintQuantity.js";
+import { incomingRollCountOf, isValidIncomingRollsLine, isIncomingRollsLine } from "../shared/externalPrintQuantity.js";
 import { allocatedPriceSnapshot } from "./orderStockAllocation.mjs";
 
 const clean = value => String(value ?? "").trim();
@@ -42,6 +42,7 @@ export function assertOrderConfirmationPriceSources({ orderLines = [], priceSnap
   priceSnapshots = priceSnapshots.filter(row => !allocatedIds.has(row.orderLineId));
   assertPublishedOrderPriceSnapshots(publishedPriceSource, orderLines, priceSnapshots);
   for (const line of orderLines) {
+    assertReplenishmentIdentity(line);
     const lineId = clean(line.orderLineId ?? line.id);
     const snapshots = priceSnapshots.filter(row => clean(row.orderLineId ?? row.order_line_id) === lineId);
     if (snapshots.length !== 1) throw missingPrice(lineId);
@@ -72,15 +73,23 @@ export function assertOrderConfirmationPriceSources({ orderLines = [], priceSnap
     // must not turn missing prices for ordinary billable units into free goods.
     const explicitGift = chargeableQty === 0 && finalAmount === 0 && clean(snapshot.overrideReason ?? snapshot.override_reason);
     // 按来料卷数下单的外加工：下单时 0 数量、0 金额，印完按实际数量定价（负责人 2026-11-03）。
-    const pricedOnActualPrints = (snapshot.sourceEvidence ?? snapshot.source_evidence_json)?.pricedOnActualPrints === true
-      && isValidIncomingRollsLine({ ...line, qty: line.qty ?? line.originalQty })
-      && chargeableQty === 0 && finalAmount === 0 && printPrice === 0 && bagPrice === 0;
-    if (pricedOnActualPrints) continue;
+    // Only unwrap the server-saved quote after the exact match above.
+    const source = snapshot.sourceEvidence ?? snapshot.source_evidence_json;
+    const basis = officePriceQuote ? source.base : source;
+    const noCharge = finalAmount === 0 && printPrice === 0 && bagPrice === 0 && otherFee === 0
+      && (snapshot.adjustmentAmount ?? snapshot.adjustment_amount ?? 0) === 0 && !source?.override;
+    if (isIncomingRollsLine(line)) {
+      if (basis?.kind !== "external_print_ladder" || basis.pricedOnActualPrints !== true
+        || basis.incomingRollCount !== incomingRollCountOf(line)
+        || !isValidIncomingRollsLine({ ...line, qty: line.qty ?? line.originalQty })
+        || chargeableQty !== 0 || !noCharge) throw missingPrice(lineId);
+      continue;
+    }
     // 负责人 2026-11-08：补库单（通货做好入本厂库存）不对外收费。
-    const internalReplenishment = (snapshot.sourceEvidence ?? snapshot.source_evidence_json)?.kind === "internal_replenishment"
-      && isReplenishmentRow(line) && isStockOrderType(line.orderType ?? line.order_type)
-      && finalAmount === 0 && printPrice === 0 && bagPrice === 0 && otherFee === 0;
-    if (internalReplenishment) continue;
+    if (isReplenishmentRow(line)) {
+      if (basis?.kind !== "internal_replenishment" || !noCharge || chargeableQty !== (line.qty ?? line.originalQty)) throw missingPrice(lineId);
+      continue;
+    }
     const hasRequiredPrice = normalizeOrderType(line.orderType ?? line.order_type) === "external_print"
       ? printPrice > 0 : bagPrice > 0;
     if (!hasRequiredPrice && !explicitGift) throw missingPrice(lineId);

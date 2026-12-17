@@ -25,6 +25,8 @@ export function makeOrderLine(input) {
   };
   return {
     ...orderLine,
+    ...(input.printMethod ? { printMethod: input.printMethod } : {}),
+    ...(input.printColorCount ? { printColorCount: input.printColorCount } : {}),
     ...(input.qtyBasis === "incoming_rolls" ? { qtyBasis: "incoming_rolls", incomingRollCount: input.incomingRollCount } : {}),
     ...(input.deliveryAddressId ? { deliveryAddressId: input.deliveryAddressId } : {}),
     ...(input.deliveryAddress ? { deliveryAddress: input.deliveryAddress } : {}),

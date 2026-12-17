@@ -3,6 +3,7 @@ import { latestPriceOrder } from "./orderPricingConfirmation.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  assertReplenishmentIdentity,
   getPublishedOrderPriceSource,
   resolvePublishedRow,
 } from "./orderDraftPublishedPricing.mjs";
@@ -33,6 +34,11 @@ const inputFields = [
   "qty",
   "printSide",
   "printColor",
+  "printMethod",
+  "printColorCount",
+  "qtyBasis",
+  "incomingRollCount",
+  "fulfillment",
   "printContent",
   "specialRequirements",
   "originalOrderGroupId",
@@ -240,6 +246,7 @@ export async function buildOfficeDraftPricingQuote({
   }
   const groups = buildOrderPrintingPriceGroups(scopedRows, relatedRows);
   for (const row of scopedRows) {
+    assertReplenishmentIdentity(row);
     let base;
     try {
       if (normalizeOrderType(row.orderType) === "custom_special") {
@@ -386,6 +393,9 @@ export async function buildOfficeDraftPricingQuote({
     }
     // 按来料卷数下单的外加工：下单时没有数量，印完按实际印好数量定档计费（负责人 2026-11-03）。
     const pricedOnActualPrints = base?.sourceEvidence?.pricedOnActualPrints === true && isValidIncomingRollsLine(row);
+    const replenishment = base?.sourceEvidence?.kind === "internal_replenishment";
+    if (replenishment && override)
+      throw fail("ORDER_PRICE_OVERRIDE_INVALID", "本厂补库不对外收费，不能改价。", 422);
     if (pricedOnActualPrints && override)
       throw fail("ORDER_PRICE_OVERRIDE_INVALID", "按来料卷数下单的外加工印完才有数量和金额，下单时不能改价。", 422);
     if (!resolved.chargeableQty && !override && !pricedOnActualPrints)
@@ -399,7 +409,7 @@ export async function buildOfficeDraftPricingQuote({
       finalAmount < 0 ||
       finalAmount > 999999999999.99 ||
       !Number.isFinite(finalAmount) ||
-      (resolved.chargeableQty > 0 &&
+      (!replenishment && resolved.chargeableQty > 0 &&
         (normalizeOrderType(row.orderType) === "external_print"
           ? resolved.printPrice
           : resolved.bagPrice) <= 0)
@@ -542,6 +552,9 @@ export function officeQuoteProjection(quote) {
       adjustmentAmount: row.adjustmentAmount,
       chargeableQty: row.chargeableQty,
       amount: row.finalAmount,
+      ...(row.sourceEvidence.base?.pricedOnActualPrints === true
+        ? { pricedOnActualPrints: true, incomingRollCount: row.sourceEvidence.base.incomingRollCount } : {}),
+      ...(row.sourceEvidence.base?.kind === "internal_replenishment" ? { internalReplenishment: true } : {}),
       override: row.sourceEvidence.override,
       ruleVersion: row.sourceEvidence.base?.ruleVersion,
       materialPriceVersion: row.sourceEvidence.base?.materialPriceVersion,

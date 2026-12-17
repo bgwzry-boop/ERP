@@ -375,8 +375,23 @@ try {
     (await confirmQuote(workspace, sq.response.quote, {}, "pg-special-ok"))
       .response,
   );
+  const incoming = { ...first, id: "L-ROLL", qty: 0, product: "外加工印刷", orderType: "external_print",
+    qtyBasis: "incoming_rolls", incomingRollCount: 10, printMethod: "丝印", printColorCount: 2, printColor: "红/蓝" };
+  await saveDraft([incoming], "external-print");
+  const rollQuote = await makeQuote(workspace, {}, "pg-external-print");
+  assert.ok(rollQuote.response, JSON.stringify(rollQuote));
+  const { quote } = rollQuote.response;
+  assert.equal(quote.lines[0].pricedOnActualPrints, true);
+  assert.equal(quote.lines[0].incomingRollCount, 10);
+  const result = await confirmQuote(workspace, quote, {}, "pg-external-print");
+  assert.ok(result.response, JSON.stringify(result));
+  const confirmedLine = result.response.orderLines[0].id;
+  assert.deepEqual((await pool.query(`SELECT l.original_qty, l.incoming_roll_count, t.planned_qty,
+    p.final_amount::float8 AS amount, p.source_evidence_json->'base'->>'pricedOnActualPrints' AS deferred
+    FROM order_lines l JOIN production_tasks t ON t.order_line_id=l.id JOIN price_snapshots p ON p.order_line_id=l.id
+    WHERE l.id=$1`, [confirmedLine])).rows, [{ original_qty: 0, incoming_roll_count: 10, planned_qty: 0, amount: 0, deferred: "true" }]);
   console.log(
-    "Office pricing PostgreSQL: persisted server quote, immutable original + atomic cross-order pricing revision/audit, affected acknowledgements, concurrent printing start, exact material-source conflict/rollback and successful special confirmation; real printing-consumption versus supplemental confirmation locks in both directions, 5kg retention and later-consumption exact original receipt replay passed.",
+    "Office pricing PostgreSQL: deferred external roll quote, persisted server quote, immutable original + atomic cross-order pricing revision/audit, affected acknowledgements, concurrent printing start, exact material-source conflict/rollback and successful special confirmation; real printing-consumption versus supplemental confirmation locks in both directions, 5kg retention and later-consumption exact original receipt replay passed.",
   );
 } finally {
   if (pool) await pool.end();

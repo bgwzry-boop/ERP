@@ -613,6 +613,8 @@ function normalizeOrderLine(line, fallbackOrderId = "") {
     style: String(line.style ?? "空白袋").trim() || "空白袋",
     printFlag: Boolean(line.printFlag ?? line.print_flag ?? line.print === "是"),
     printColor: String(line.printColor ?? line.print_color ?? "").trim(),
+    ...(line.printMethod ? { printMethod: line.printMethod } : {}),
+    ...(line.printColorCount ? { printColorCount: line.printColorCount } : {}),
     printSide: String(line.printSide ?? line.print_side ?? "").trim(),
     handleColor: String(line.handleColor ?? line.handle_color ?? "").trim(),
     revision: Math.max(1, toFiniteInteger(line.revision ?? 1)),

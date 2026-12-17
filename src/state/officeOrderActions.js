@@ -92,6 +92,8 @@ export function confirmDraftOrder({ draftRows, inventoryRecords, orderLines, ful
       inventory: row.inventory,
       printSide: row.printSide === "非印刷" ? "" : row.printSide,
       printColor: row.printColor === "非印刷" ? "" : row.printColor,
+      printMethod: row.printMethod,
+      printColorCount: row.printColorCount,
       artworkStatus: row.artworkStatus,
       artworkAttachment: row.artworkAttachment,
       // Goods labels and public documents use this field. Keep private text out.

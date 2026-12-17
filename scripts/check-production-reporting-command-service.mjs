@@ -409,6 +409,15 @@ const smallRun = { ...workspace.productionTasks.find((task) => task.productionTa
 workspace.productionTasks.push(smallRun);
 await service.completeProductionReport({ workspace, productionTaskId: "PT-ROLLS-2", operatorId: "U-WORKSHOP", body: { qualifiedQty: 800 } });
 assert.equal(calls.report.at(-1).priceSnapshots[0].printPrice, 0.18, "800 pieces without a chosen method default to 手工 single sided 0.09 × 2");
+workspace.priceSnapshots[0].sourceEvidence = { kind: "office_price_quote", base: {
+  kind: "external_print_ladder", pricedOnActualPrints: true, incomingRollCount: 10, printMethod: "machine", colorCount: 2, printSide: "单面",
+} };
+workspace.productionTasks.push({ ...smallRun, id: "PT-ROLLS-3", productionTaskId: "PT-ROLLS-3" });
+const specified = await service.completeProductionReport({ workspace, productionTaskId: "PT-ROLLS-3", operatorId: "U-WORKSHOP", body: { qualifiedQty: 800 } });
+assert.ok(specified.response, JSON.stringify(specified));
+const rolledQuote = calls.report.at(-1).priceSnapshots[0];
+assert.equal(rolledQuote.sourceEvidence.confirmPriceSnapshotId, "PS-CONFIRM");
+assert.equal(rolledQuote.finalAmount, 240, "800 × explicit machine unit price 0.15 × 2 colours, not the automatic manual tier");
 delete workspace.orderLines[0].qtyBasis;
 delete workspace.orderLines[0].incomingRollCount;
 workspace.priceSnapshots = [];
