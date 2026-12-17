@@ -1,4 +1,5 @@
 import { incomingRollsLabel } from "../../../shared/externalPrintQuantity.js";
+import { canOpenMobileRawMaterialScanner } from "../../app/navigation.js";
 import { getFixedPreviewFieldAccess } from "../../app/fixedPreviewFieldAccess.js";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { isDirectProductionOrderType, isReplenishmentRow, isStockOrderType, normalizeOrderType } from "../../../shared/orderRouting.js";
@@ -82,10 +83,9 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
   };
   const roleKeys = new Set([...(permissionContext?.roles ?? []), currentUser?.defaultRole].filter(Boolean));
   const fieldPreviewAccess = getFixedPreviewFieldAccess({ signedPreviewMode, authState });
-  const permissionKeys = new Set([...(permissionContext?.buttonPermissions ?? []), ...(permissionContext?.actionPermissions ?? [])]);
   const canUseProductionMode = roleKeys.has("workshop") || fieldPreviewAccess.production;
   const canUsePackingMode = roleKeys.has("packing") || fieldPreviewAccess.packing;
-  const canUseRawMaterialScan = permissionKeys.has("raw_material.issue.create");
+  const canUseRawMaterialScan = canOpenMobileRawMaterialScanner(permissionContext);
   const modeItems = [
     canUseProductionMode ? "生产报工" : "",
     canUsePackingMode ? "打包任务" : "",

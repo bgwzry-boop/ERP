@@ -298,6 +298,12 @@ export function getMobileViewportPage(activePage, permissionContext = {}) {
   return roleBoundaryPage.key;
 }
 
+// Field preview can open workshop tasks without changing the user's mobile role.
+export function canOpenMobileRawMaterialScanner(permissionContext = {}) {
+  return isNavigationPageVisible("rawMaterialScanner", permissionContext)
+    && getMobileViewportPage("rawMaterialScanner", permissionContext) === "rawMaterialScanner";
+}
+
 function navigationItemMatchesPermissions(item, permissions) {
   if (item.permissionKeys?.some((permissionKey) => permissions.has(permissionKey))) return true;
   return item.permissionPrefixes?.some((prefix) => [...permissions].some((permissionKey) => permissionKey.startsWith(prefix))) ?? false;
