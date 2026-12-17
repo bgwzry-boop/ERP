@@ -3,6 +3,7 @@
 // 所以由丝印工自己从任务池里领。领了的任务挂到他的丝印机上、显示“已被XX领取”；
 // 还没开始做时，本人可以释放，办公室也可以释放（要写原因）。
 import { getTrustedWorkerMachine } from "./businessReadAccessService.mjs";
+import { isProductionPlanQuantityValid } from "../../shared/productionTaskPolicy.js";
 
 const CLAIMED_TASK_STATUS = "丝印已排产";
 const UNCLAIMED_TASK_STATUS = "待排产";
@@ -46,6 +47,9 @@ export function createSilkScreenTaskClaimService({ buildOperationLog, now = () =
       }
       if (Number(beforeTask.revision ?? 1) !== expectedRevision) return staleTask(beforeTask);
 
+      if (!isProductionPlanQuantityValid(beforeOrderLine, Number(beforeTask.plannedQty))) {
+        return businessError(409, "PRODUCTION_PLAN_QUANTITY_INVALID", "计划件数或来料卷数有误，请办公室核对后再领任务。");
+      }
       const claimedAt = nowIso(now);
       const claimedByName = clean(permissionContext?.user?.displayName) || operatorId;
       const productionTask = {

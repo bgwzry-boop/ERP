@@ -1,5 +1,6 @@
 import { beginDailyProgress, dailyProgressKey, finishDailyProgress, pendingDailyProgress, pendingProgressError } from "./pendingProductionProgress.js";
 import { isOfficeApiServerRequired } from "./officeAuthService.js";
+import { isProductionPlanQuantityValid } from "../../shared/productionTaskPolicy.js";
 import {
   buildOfficeServerRequiredWriteError as buildServerRequiredWriteError,
   readOfficeApiJson as readJson,
@@ -483,15 +484,15 @@ export async function publishOfficeProductionSchedule(input = {}, options = {}) 
   } = input;
   const safeProductionTaskId = cleanText(productionTaskId);
   const safeOrderLineId = cleanText(orderLine?.id ?? orderLine?.orderLineId ?? input.orderLineId);
-  const safePlannedQty = Math.trunc(Number(plannedQty ?? 0));
+  const safePlannedQty = Number(plannedQty ?? 0);
 
-  if (!safeProductionTaskId || !safeOrderLineId || !Number.isFinite(safePlannedQty) || safePlannedQty <= 0) {
+  if (!safeProductionTaskId || !safeOrderLineId || !isProductionPlanQuantityValid(orderLine ?? {}, safePlannedQty)) {
     return {
       source: "api_error",
       blocked: true,
       error: {
         code: "PRODUCTION_SCHEDULE_PUBLISH_INPUT_INVALID",
-        message: "生产任务、订单明细和计划数量不能为空。",
+        message: "请核对生产任务、订单明细及计划件数或来料卷数。",
       },
     };
   }
@@ -671,9 +672,9 @@ export async function reportOfficeProductionDailyProgress(input = {}, options = 
   } = input;
   const safeProductionTaskId = cleanText(productionTaskId);
   const safeOrderLineId = cleanText(orderLine?.id ?? orderLine?.orderLineId ?? input.orderLineId);
-  const safeDailyQualifiedQty = Math.trunc(Number(dailyQualifiedQty ?? 0));
+  const safeDailyQualifiedQty = Number(dailyQualifiedQty ?? 0);
 
-  if (!safeProductionTaskId || !safeOrderLineId || !Number.isFinite(safeDailyQualifiedQty) || safeDailyQualifiedQty <= 0) {
+  if (!safeProductionTaskId || !safeOrderLineId || !Number.isSafeInteger(safeDailyQualifiedQty) || safeDailyQualifiedQty <= 0) {
     return {
       source: "api_error",
       blocked: true,
@@ -1263,7 +1264,7 @@ function mapProductionDailyProgressResponse(json, fallback = {}) {
     dailyQualifiedQty,
     previousQualifiedQty: Math.max(0, Math.trunc(Number(json?.previousQualifiedQty ?? 0))),
     cumulativeQualifiedQty: Math.max(dailyQualifiedQty, Math.trunc(Number(json?.cumulativeQualifiedQty ?? dailyQualifiedQty))),
-    remainingQty: Math.max(0, Math.trunc(Number(json?.remainingQty ?? 0))),
+    remainingQty: json?.remainingQty === null ? null : Math.max(0, Math.trunc(Number(json?.remainingQty ?? 0))),
     carryOver: json?.carryOver === true || json?.carry_over === true,
     nextWorkDate: cleanText(json?.nextWorkDate ?? json?.next_work_date),
     machineCount: machineCount === undefined || machineCount === null || machineCount === "" ? null : Math.trunc(Number(machineCount)),
@@ -1466,8 +1467,11 @@ function normalizeProductionMachineQueueItem(item) {
     bagColor: cleanText(item?.bagColor),
     handleType: cleanText(item?.handleType),
     style: cleanText(item?.style),
+    orderType: cleanText(item?.orderType),
+    qtyBasis: cleanText(item?.qtyBasis),
+    incomingRollCount: item?.incomingRollCount ?? null,
     plannedQty: Math.max(0, Math.trunc(Number(item?.plannedQty ?? 0))),
-    remainingQty: Math.max(0, Math.trunc(Number(item?.remainingQty ?? dailyProgress?.remainingQty ?? 0))),
+    remainingQty: item?.remainingQty === null ? null : Math.max(0, Math.trunc(Number(item?.remainingQty ?? dailyProgress?.remainingQty ?? 0))),
     dailyProgress,
     manualQueueSeq: Math.max(0, Math.trunc(Number(item?.manualQueueSeq ?? item?.manual_queue_seq ?? 0))),
     sequenceUpdatedAt: cleanText(item?.sequenceUpdatedAt ?? item?.sequence_updated_at),
@@ -1666,7 +1670,7 @@ function normalizeProductionDailyProgressDetail(progress) {
   if (!progress || typeof progress !== "object") return null;
   const latestReportId = cleanText(progress.latestReportId ?? progress.latest_report_id);
   const cumulativeQualifiedQty = Math.max(0, Math.trunc(Number(progress.cumulativeQualifiedQty ?? progress.cumulative_qualified_qty ?? 0)));
-  const remainingQty = Math.max(0, Math.trunc(Number(progress.remainingQty ?? progress.remaining_qty ?? 0)));
+  const remainingQty = progress.remainingQty === null ? null : Math.max(0, Math.trunc(Number(progress.remainingQty ?? progress.remaining_qty ?? 0)));
   if (!latestReportId && cumulativeQualifiedQty <= 0 && remainingQty <= 0) return null;
   const machineCount = progress.machineCount ?? progress.machine_count;
   return {

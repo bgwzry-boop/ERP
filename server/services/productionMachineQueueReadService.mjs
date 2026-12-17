@@ -1,3 +1,5 @@
+import { isIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
+
 export function createProductionMachineQueueReadService({ now = () => new Date() } = {}) {
   return {
     async buildMachineQueue({ workspace, query = {} } = {}) {
@@ -113,7 +115,7 @@ function buildQueueItem(workspace, item) {
   const assignedMachineId = cleanText(productionTask.machineId);
   const machineId = assignedMachineId || inferMachineId(productionTask.taskType);
   const plannedQty = toNonNegativeInteger(productionTask.plannedQty ?? orderLine.originalQty ?? orderLine.qty);
-  const remainingQty = dailyProgress ? toNonNegativeInteger(dailyProgress.remainingQty) : plannedQty;
+  const remainingQty = isIncomingRollsLine(orderLine) ? null : dailyProgress ? toNonNegativeInteger(dailyProgress.remainingQty) : plannedQty;
   const createdAt = cleanText(productionTask.createdAt);
   const scheduleRecord = findScheduleRecord(workspace, { productionTaskId, publishedScheduleId, machineId });
 
@@ -143,6 +145,9 @@ function buildQueueItem(workspace, item) {
     bagColor: cleanText(orderLine.bagColor ?? orderLine.color),
     handleType: cleanText(orderLine.handleType ?? orderLine.handle),
     style: cleanText(orderLine.style),
+    orderType: cleanText(orderLine.orderType),
+    qtyBasis: orderLine.qtyBasis ?? "pieces",
+    incomingRollCount: orderLine.incomingRollCount ?? null,
     plannedQty,
     remainingQty,
     dailyProgress,
@@ -158,7 +163,7 @@ function buildQueueItem(workspace, item) {
 function normalizeDailyProgress(progress) {
   if (!progress || typeof progress !== "object") return null;
   const cumulativeQualifiedQty = toNonNegativeInteger(progress.cumulativeQualifiedQty);
-  const remainingQty = toNonNegativeInteger(progress.remainingQty);
+  const remainingQty = progress.remainingQty === null ? null : toNonNegativeInteger(progress.remainingQty);
   const latestDailyQualifiedQty = toNonNegativeInteger(progress.latestDailyQualifiedQty);
   if (cumulativeQualifiedQty <= 0 && remainingQty <= 0 && latestDailyQualifiedQty <= 0) return null;
   return {

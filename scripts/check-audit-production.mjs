@@ -29,7 +29,7 @@ function fixture(orderType = "stock") {
   const attributes = { size: "3037", color: "红色", handle: "普通提", style: "纯色", revision: 1 };
   const line = { ...attributes, id: "L-1", orderLineId: "L-1", orderType, qty: 1000, status: "制袋中" };
   const task = { id: "T-1", productionTaskId: "T-1", orderLineId: "L-1", taskType: "制袋", plannedQty: 1000,
-    taskStatus: "制袋中", machineId: "BAG-01", revision: 1 };
+    taskStatus: "制袋中", machineId: "BAG-01", publishedScheduleId: "SCH-1", revision: 1 };
   const workspace = {
     productionPackingTransactionRepository: createLocalProductionPackingTransactionRepository(),
     productionTasks: [task], orderLines: [line],

@@ -154,6 +154,15 @@ const listed = await listOfficeProductionTasks({ query: {} }, {
 assert.equal(listed.source, "api");
 assert.deepEqual([listed.items[0].productionTask.claimedByUserId, listed.items[0].productionTask.claimedByName], ["U-P1", "丝印甲"]);
 
+workspace.productionTasks.push({ ...task("PT-ROLLS", "OL-ROLLS"), plannedQty: 0 });
+const rolls = { ...line("OL-ROLLS", "白", ""), qty: 0 };
+workspace.orderLines.push(rolls);
+const claimRolls = key => service.claimTask({ workspace, productionTaskId: "PT-ROLLS", body: { expectedRevision: 1, idempotencyKey: key }, operatorId: "U-P1", permissionContext: worker("U-P1") });
+assert.equal((await claimRolls("ordinary-zero")).code, "PRODUCTION_PLAN_QUANTITY_INVALID");
+Object.assign(rolls, { orderType: "external_print", qtyBasis: "incoming_rolls", incomingRollCount: 10 });
+const byRoll = await claimRolls("valid-ten-rolls");
+assert.equal(byRoll.response?.productionTask.plannedQty, 0, JSON.stringify(byRoll));
+assert.match(byRoll.response.productionTask.publishedScheduleId, /^CLAIM-PRINT-01-PT-ROLLS-/);
 console.log("Silk-screen claims: pool by ink order, one winner per task, release by claimer or office with a reason, not after work started.");
 
 function line(id, printColor, latestNeededAt) {

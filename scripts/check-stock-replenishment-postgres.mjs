@@ -67,8 +67,8 @@ try {
   // 2) 制袋做好：加到本厂库存，不锁给客户、不建打包任务，订单「已入库」
   const task = workspace.productionTasks.find((row) => row.orderLineId === lineId);
   assert.ok(task, "工作区里有生产任务");
-  await pool.query("UPDATE production_tasks SET task_status = '制袋中', task_type = '制袋', machine_id = 'RP-BAG' WHERE id = $1", [task.productionTaskId ?? task.id]);
-  Object.assign(task, { machineId: "RP-BAG", taskStatus: "制袋中", status: "制袋中", taskType: "制袋" });
+  await pool.query("UPDATE production_tasks SET task_status = '制袋中', task_type = '制袋', machine_id = 'RP-BAG', published_schedule_id = 'SCH-RP-BAG' WHERE id = $1", [task.productionTaskId ?? task.id]);
+  Object.assign(task, { machineId: "RP-BAG", publishedScheduleId: "SCH-RP-BAG", taskStatus: "制袋中", status: "制袋中", taskType: "制袋" });
   workspace.productionPackingTransactionRepository = createPostgresProductionPackingTransactionRepository({ databaseUrl });
   const production = createApiSharedServiceRegistry().productionReportingCommandService;
   const done = await production.completeProductionReport({ workspace, productionTaskId: task.productionTaskId ?? task.id, operatorId: "U-PRICE", body: { qualifiedQty: 100, idempotencyKey: "rp-complete" } });

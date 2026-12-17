@@ -133,7 +133,9 @@ export function ProductionTaskReportInputs({
           <button type="button" onClick={() => onChange("machineCount", 0)}>清零计数</button>
         </div>
         <div className="machine-proof-metrics">
-          <span>计划动作次数<strong>{Number(selectedProductionLine.qty || 0).toLocaleString("zh-CN")} 次</strong></span>
+          {incomingRollsLabel(selectedProductionLine)
+            ? <span>来料<strong>{selectedProductionLine.incomingRollCount} 卷</strong></span>
+            : <span>计划动作次数<strong>{Number(selectedProductionLine.qty || 0).toLocaleString("zh-CN")} 次</strong></span>}
           <span>机器动作次数<strong>{Number(reportMachineCount || 0).toLocaleString("zh-CN")} 次</strong></span>
           <span>良品动作次数<strong>{Number(reportQualifiedQty || 0).toLocaleString("zh-CN")} 次</strong></span>
           <span>不良动作次数<strong>{Number(reportExceptionQty || 0).toLocaleString("zh-CN")} 次</strong></span>

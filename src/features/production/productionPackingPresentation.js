@@ -1,4 +1,11 @@
 import { formatOperationalError } from "../../shared/ui/errorPresentation.js";
+import { incomingRollsLabel, isIncomingRollsLine } from "../../../shared/externalPrintQuantity.js";
+import { hasProductionAssignment } from "../../../shared/productionTaskPolicy.js";
+
+export function productionAssignmentHint(line) {
+  if (!line || hasProductionAssignment(line.productionTask ?? line, line.dailyProgress?.cumulativeQualifiedQty > 0)) return "";
+  return "请先排定机台并发布排产，或由丝印工领取任务。";
+}
 
 export function isProductionReportCandidate(line) {
   const status = String(line?.status ?? line?.lineStatus ?? "");
@@ -162,6 +169,7 @@ export function formatProductionScheduleQueueSpec(item) {
 }
 
 export function formatProductionScheduleQueueQty(item) {
+  if (item && isIncomingRollsLine(item)) return incomingRollsLabel(item) || "来料卷数待核对";
   const plannedQty = Math.max(0, Math.trunc(Number(item?.plannedQty ?? 0)));
   const remainingQty = Math.max(0, Math.trunc(Number(item?.remainingQty ?? plannedQty)));
   return `计划 ${plannedQty} / 剩 ${remainingQty}`;
@@ -381,6 +389,7 @@ export function formatProductionDailyProgressLabel(line) {
   const remainingQty = Math.max(0, Math.trunc(Number(progress.remainingQty ?? 0)));
   const latestDailyQualifiedQty = Math.max(0, Math.trunc(Number(progress.latestDailyQualifiedQty ?? 0)));
   const prefix = latestDailyQualifiedQty > 0 ? `今日 ${latestDailyQualifiedQty}` : "已报";
+  if (isIncomingRollsLine(line)) return `${prefix} / 累计印好 ${cumulativeQualifiedQty}`;
   return `${prefix} / 累计 ${cumulativeQualifiedQty} / 剩 ${remainingQty}`;
 }
 

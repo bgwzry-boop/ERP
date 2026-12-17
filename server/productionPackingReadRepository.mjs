@@ -1191,7 +1191,7 @@ function buildProductionDailyProgressSummary({ productionTask, reports }) {
   const sumQualifiedQty = dailyReports.reduce((total, report) => total + Math.max(0, toFiniteInteger(report.qualifiedQty)), 0);
   const cumulativeQualifiedQty = Math.max(sumQualifiedQty, toFiniteInteger(latestEvidence.cumulativeQualifiedQty));
   const plannedQty = toFiniteInteger(latestEvidence.plannedQty ?? productionTask?.plannedQty ?? productionTask?.planned_qty);
-  const remainingQty = Math.max(0, toFiniteInteger(latestEvidence.remainingQty ?? plannedQty - cumulativeQualifiedQty));
+  const remainingQty = latestEvidence.remainingQty === null ? null : Math.max(0, toFiniteInteger(latestEvidence.remainingQty ?? plannedQty - cumulativeQualifiedQty));
   return normalizeProductionDailyProgressSummary({
     latestReportId: latestReport.reportId,
     progressDate: latestEvidence.progressDate ?? "",
@@ -1214,7 +1214,7 @@ function normalizeProductionDailyProgressSummary(value) {
   if (!value || typeof value !== "object") return null;
   const latestReportId = cleanText(value.latestReportId ?? value.latest_report_id);
   const cumulativeQualifiedQty = toFiniteInteger(value.cumulativeQualifiedQty ?? value.cumulative_qualified_qty);
-  const remainingQty = toFiniteInteger(value.remainingQty ?? value.remaining_qty);
+  const remainingQty = value.remainingQty === null ? null : toFiniteInteger(value.remainingQty ?? value.remaining_qty);
   if (!latestReportId && cumulativeQualifiedQty <= 0 && remainingQty <= 0) return null;
   const machineCount = value.machineCount ?? value.machine_count;
   return {

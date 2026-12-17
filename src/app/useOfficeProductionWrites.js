@@ -483,7 +483,9 @@ export function createOfficeProductionWriteActions({
         () => refreshOrderPool({ showToast: false }),
         () => refreshProductionPackingTaskLists({ showToast: false }),
       ],
-      `已通过${sourceLabel}记录当日报数：今日合格 ${result.dailyQualifiedQty} 个，累计 ${result.cumulativeQualifiedQty} 个，剩余 ${result.remainingQty} 个；未入库、未占用、未生成打包任务。`,
+      result.remainingQty === null
+        ? `今日印好 ${result.dailyQualifiedQty} 个，累计 ${result.cumulativeQualifiedQty} 个。印完后请确认实数。`
+        : `已通过${sourceLabel}记录当日报数：今日合格 ${result.dailyQualifiedQty} 个，累计 ${result.cumulativeQualifiedQty} 个，剩余 ${result.remainingQty} 个；未入库、未占用、未生成打包任务。`,
       "生产当日报数已由后端提交，但订单池或生产任务池刷新失败，请手动刷新。",
     );
   }

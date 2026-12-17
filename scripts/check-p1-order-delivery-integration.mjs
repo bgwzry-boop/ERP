@@ -7,6 +7,7 @@ import { buildDriverDeliveryTask } from '../server/services/driverDeliveryTaskPr
 const registry = createApiSharedServiceRegistry();
 const line = { id:'OL-P1',orderLineId:'OL-P1',orderId:'ORD-P1',customerId:'C001',product:'特殊尺寸空白袋',orderType:'特殊尺寸',size:'43*51*12',color:'红色',handle:'普通提',style:'空白袋',print:'否',qty:100,status:'制袋中',revision:1,fulfillment:'送货' };
 const workspace = { users:[{id:'U-OFFICE-A'}],customers:[{id:'C001',name:'测试'}],orderLines:[line],productionTasks:[{id:'PT-P1',productionTaskId:'PT-P1',orderLineId:line.id,taskType:'制袋',machineId:'BAG-01',taskStatus:'制袋中',revision:1,plannedQty:100,createdBy:'U-OFFICE-A'}],fulfillments:[{id:'F-P1',fulfillmentId:'F-P1',lineId:line.id,orderLineId:line.id,method:'送货',qty:100,status:'待生产',revision:1}],inventories:[],inventoryReservations:[],inventoryLedgers:[],workshopReports:[],productionExceptions:[],packingTasks:[],packages:[],todos:[],operationLogs:[] };
+workspace.productionTasks[0].publishedScheduleId = "SCH-P1";
 workspace.productionPackingTransactionRepository=createLocalProductionPackingTransactionRepository();
 const complete=await registry.productionReportingCommandService.completeProductionReport({workspace,productionTaskId:'PT-P1',operatorId:'U-OFFICE-A',body:{qualifiedQty:100,idempotencyKey:'p1-special-production'}});
 assert.ok(complete.response,JSON.stringify(complete)); assert.equal(workspace.inventories.length,0);assert.equal(workspace.inventoryReservations.length,0);assert.equal(workspace.packingTasks.length,1);

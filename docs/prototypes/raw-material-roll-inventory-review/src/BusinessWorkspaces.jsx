@@ -1,4 +1,5 @@
 import { CustomerAddressPanel } from "./CustomerAddressPanel.jsx";
+import { incomingRollCountOf, isIncomingRollsLine } from "../../../../shared/externalPrintQuantity.js";
 import { getAuthWorkspaceIdentity } from "../../../../src/app/useSignedPreviewSessionRenewal.js";
 import { isVoidedStatement } from "../../../../shared/statementPaymentPolicy.js";
 import { CustomerProfilePanel } from "./CustomerProfilePanel.jsx";
@@ -187,6 +188,9 @@ function buildProductionRows(tasks = [], orderLines = [], customerNames = new Ma
       machineId: taskFacts.machineId,
       color: taskLine.bagColor || taskLine.color,
     };
+    const quantityLabel = isIncomingRollsLine(line)
+      ? incomingRollCountOf(line) ? `来料 ${incomingRollCountOf(line)} 卷` : "卷数待核对"
+      : `${formatNumber(line.qty)}个`;
     return {
       id: task.productionTaskId,
       sourceTask: task,
@@ -197,7 +201,7 @@ function buildProductionRows(tasks = [], orderLines = [], customerNames = new Ma
     customerName(line, customerNames),
     line.product,
     `${line.size} · ${getLineColorSpecLabel(line) || line.color}`,
-    `${formatNumber(line.qty)}个`,
+    quantityLabel,
     // P2-02: a silk-screen printer's own claim shows who took it.
     `${productionMachineLabel(line, machineLabels)}${taskFacts.claimedByName ? ` · ${taskFacts.claimedByName}领` : ""}`,
     line.status,
@@ -211,7 +215,7 @@ function buildProductionRows(tasks = [], orderLines = [], customerNames = new Ma
     ["货品", line.product],
     ["规格", line.size],
     ["颜色", getLineColorSpecLabel(line) || line.color],
-    ["计划数量", `${formatNumber(line.qty)}个`],
+    ["计划数量", quantityLabel],
     ["执行机台", productionMachineLabel(line, machineLabels)],
     ...(taskFacts.claimedByName ? [["领取人", `${taskFacts.claimedByName}（丝印工自己领）`]] : []),
     ["内部工序", line.status],

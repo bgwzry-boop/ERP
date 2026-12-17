@@ -42,7 +42,7 @@ try {
   for (const migration of migrations) await pool.query(migration.sql);
   await pool.query(postgresLiveBusinessSeedSql);
   await pool.query("INSERT INTO machines(id,biz_no,name,machine_type,workshop,status,enabled,created_by) VALUES ('PRINT-SAFE','PRINT-SAFE','Integrity silk machine','silk_screen','丝印车间','active',true,'U-OFFICE-A')");
-  await pool.query("INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by) VALUES ('PT-SILK','PT-SILK','OL-LIVE-PROD-001','丝印','PRINT-SAFE',80,'丝印中','U-WORKSHOP-A')");
+  await pool.query("INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by,published_schedule_id) VALUES ('PT-SILK','PT-SILK','OL-LIVE-PROD-001','丝印','PRINT-SAFE',80,'丝印中','U-WORKSHOP-A','SCH-SILK')");
   const client = createPostgresPoolClient({
     pool
   });
@@ -55,6 +55,7 @@ try {
       orderLineId: 'OL-LIVE-PROD-001',
       taskType: '丝印',
       machineId: 'PRINT-SAFE',
+      publishedScheduleId: 'SCH-SILK',
       plannedQty: 80,
       taskStatus: '已完成',
       revision: 1,
@@ -310,10 +311,10 @@ try {
   console.log('PostgreSQL terminal packing guard passed: historical batch retained, task/package/log rollback');
 
   // A new request cannot overwrite an accepted daily segment; every side effect rolls back.
-  await pool.query("INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by) VALUES ('PT-APPEND','PT-APPEND','OL-LIVE-PROD-001','制袋','PRINT-SAFE',100,'制袋中','U-WORKSHOP-A')");
+  await pool.query("INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by,published_schedule_id) VALUES ('PT-APPEND','PT-APPEND','OL-LIVE-PROD-001','制袋','BAG-03',100,'制袋中','U-WORKSHOP-A','SCH-APPEND')");
   const dailyInput = {
-    productionTask: { productionTaskId: 'PT-APPEND', orderLineId: 'OL-LIVE-PROD-001', taskType: '制袋', machineId: 'PRINT-SAFE', plannedQty: 100, taskStatus: '跨日继续', revision: 1 },
-    workshopReport: { reportId: 'DAY-APPEND', productionTaskId: 'PT-APPEND', orderLineId: 'OL-LIVE-PROD-001', processType: '制袋', machineId: 'PRINT-SAFE', qualifiedQty: 60, exceptionQty: 0, operatorId: 'U-WORKSHOP-A', evidence: { reportKind: 'daily_progress' } },
+    productionTask: { productionTaskId: 'PT-APPEND', orderLineId: 'OL-LIVE-PROD-001', taskType: '制袋', machineId: 'BAG-03', publishedScheduleId: 'SCH-APPEND', plannedQty: 100, taskStatus: '跨日继续', revision: 1 },
+    workshopReport: { reportId: 'DAY-APPEND', productionTaskId: 'PT-APPEND', orderLineId: 'OL-LIVE-PROD-001', processType: '制袋', machineId: 'BAG-03', qualifiedQty: 60, exceptionQty: 0, operatorId: 'U-WORKSHOP-A', evidence: { reportKind: 'daily_progress' } },
     operationLog: { id: 'LOG-DAY-APPEND', targetType: 'production_task', targetId: 'PT-APPEND', action: 'record_production_daily_progress', operatorId: 'U-WORKSHOP-A' },
     idempotencyKey: 'day-append-one', idempotencyPayload: { reportId: 'DAY-APPEND', qualifiedQty: 60 },
   };

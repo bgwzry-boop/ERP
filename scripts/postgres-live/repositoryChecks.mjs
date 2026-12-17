@@ -1473,8 +1473,8 @@ ON CONFLICT (id) DO UPDATE SET
      ON CONFLICT (id) DO NOTHING;`,
   );
   // A report completes a real scheduled task; it must not create its own production authority.
-  runPsql(`INSERT INTO production_tasks (id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by)
-    VALUES ('PT-LIVE-PROD-001','PT-LIVE-PROD-001','OL-LIVE-PROD-001','制袋','BAG-LIVE-01',80,'制袋中','U-OFFICE-A');`);
+  runPsql(`INSERT INTO production_tasks (id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by,published_schedule_id)
+    VALUES ('PT-LIVE-PROD-001','PT-LIVE-PROD-001','OL-LIVE-PROD-001','制袋','BAG-LIVE-01',80,'制袋中','U-OFFICE-A','SCH-LIVE-PROD-001');`);
   const productionWorkspace = {
     productionTasks: [],
     workshopReports: [],
@@ -1501,7 +1501,7 @@ ON CONFLICT (id) DO UPDATE SET
   );
   const productionReport = await productionPackingRepository.recordProductionReport({
     workspace: productionWorkspace,
-    productionTask: buildProductionTaskRecord({ taskStatus: "已完成" }),
+    productionTask: buildProductionTaskRecord({ taskStatus: "已完成", publishedScheduleId: "SCH-LIVE-PROD-001" }),
     workshopReport: buildWorkshopReportRecord({ remark: "Postgres live O'Brien production report" }),
     orderLine: buildProductionOrderLineRecord({
       lineStatus: "待打包",

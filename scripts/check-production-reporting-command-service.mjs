@@ -11,6 +11,7 @@ const workspace = {
       orderLineId: "OL-1",
       taskType: "制袋",
       machineId: "BAG-01",
+      publishedScheduleId: "SCH-1",
       plannedQty: 100,
       taskStatus: "制袋中",
       revision: 2,
@@ -146,6 +147,16 @@ const service = createProductionReportingCommandService({
   },
 });
 
+for (const change of [{ machineId: "" }, { publishedScheduleId: "" }, { taskStatus: "待排产" }, { taskStatus: "已取消" }]) {
+  const input = {
+    workspace: { ...workspace, productionTasks: [{ ...workspace.productionTasks[0], ...change }] },
+    productionTaskId: "PT-1", operatorId: "U-WORKSHOP",
+    body: { machineId: "BAG-01", publishedScheduleId: "SCH-1", dailyQualifiedQty: 10, qualifiedQty: 10 },
+  };
+  for (const action of ["recordDailyProgress", "completeProductionReport"]) {
+    assert.equal((await service[action](input)).code, "PRODUCTION_MACHINE_ASSIGNMENT_REQUIRED");
+  }
+}
 const daily = await service.recordDailyProgress({
   workspace,
   productionTaskId: "PT-1",
@@ -354,7 +365,7 @@ assert.equal(externalReport.code, "PRODUCTION_EXTERNAL_PRINT_PROCESS_INVALID", "
 // step — the good pieces go to packing and delivery; no bag-making task, no finished-goods stock.
 workspace.orderLines[0].qty = 5000;
 workspace.productionTasks.push({ id: "PT-EXT", productionTaskId: "PT-EXT", orderLineId: "OL-1", taskType: "丝印", machineId: "SILK-01",
-  plannedQty: 5000, taskStatus: "丝印中", revision: 1, createdBy: "车间A", createdAt: "2026-07-11T09:00:00.000Z" });
+  plannedQty: 5000, taskStatus: "丝印中", publishedScheduleId: "SCH-EXT", revision: 1, createdBy: "车间A", createdAt: "2026-07-11T09:00:00.000Z" });
 const externalStock = await service.completeProductionReport({ workspace, productionTaskId: "PT-EXT", operatorId: "U-WORKSHOP",
   body: { qualifiedQty: 4960, machineCount: 5000, inventoryItemId: "INV-1" } });
 assert.equal(externalStock.code, "PRODUCTION_REPORT_EXTERNAL_PROCESSING_NOT_INVENTORY");

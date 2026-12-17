@@ -3,6 +3,8 @@
 // 自己领的、还没开始做的可以释放（比如临时有事）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LockOutlined } from "@ant-design/icons";
+import { incomingRollsLabel, isIncomingRollsLine } from "../../../shared/externalPrintQuantity.js";
+import { isProductionPlanQuantityValid } from "../../../shared/productionTaskPolicy.js";
 import { claimSilkScreenTask, listSilkScreenClaimPool, releaseSilkScreenTask } from "../../services/silkScreenClaimApiClient.js";
 
 export function useSilkScreenClaimPool({ authState, enabled }) {
@@ -71,6 +73,8 @@ export function SilkScreenClaimPool({ authState, pool, onChanged }) {
             {group.items.map((item) => {
               const line = item.orderLine ?? {};
               const task = item.productionTask ?? {};
+              const validQuantity = isProductionPlanQuantityValid(line, Number(task.plannedQty));
+              const quantity = isIncomingRollsLine(line) ? incomingRollsLabel(line) : `${task.plannedQty} 个`;
               const claimer = String(task.claimedByUserId ?? "").trim();
               const started = claimer && task.taskStatus !== "丝印已排产";
               return (
@@ -78,11 +82,11 @@ export function SilkScreenClaimPool({ authState, pool, onChanged }) {
                   <div className="silk-claim-info">
                     <strong>{shortNo(item)} · 印{line.printColor || "色待确认"}{line.printSide ? ` · ${line.printSide}` : ""}</strong>
                     <span>{[line.productName, line.size, line.bagColor].filter(Boolean).join(" · ")}</span>
-                    <small>{Number(task.plannedQty ?? 0) ? `${task.plannedQty} 个` : "按来料卷数"}{line.latestNeededAt ? ` · 最晚 ${formatDay(line.latestNeededAt)}` : ""}</small>
+                    <small>{validQuantity ? quantity : "数量待办公室核对"}{line.latestNeededAt ? ` · 最晚 ${formatDay(line.latestNeededAt)}` : ""}</small>
                   </div>
                   <div className="silk-claim-actions">
                     {!claimer ? (
-                      <button type="button" className="primary-action" disabled={Boolean(busyId)} onClick={() => void act("claim", item)}>
+                      <button type="button" className="primary-action" disabled={Boolean(busyId) || !validQuantity} onClick={() => void act("claim", item)}>
                         {busyId === item.productionTaskId ? "领取中…" : "领取"}
                       </button>
                     ) : item.claimedByMe ? (

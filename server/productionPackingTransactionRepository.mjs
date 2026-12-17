@@ -612,6 +612,7 @@ export function buildRecordProductionReportTransactionQuery(input) {
     orderLine,
     inventoryAdjustments,
     previousQualifiedQty: workshopReport.evidence.previousQualifiedQty,
+    requireAssignment: true,
     newInventoryItem: input.newInventoryItem,
     disallowedStatuses: ["已完成", "异常暂停", "数量差异待处理", "已作废"],
   }, parameters);
@@ -802,6 +803,7 @@ export function buildRecordProductionDailyProgressTransactionQuery(input) {
     orderLine,
     inventoryAdjustments: [],
     previousQualifiedQty: workshopReport.evidence.previousQualifiedQty,
+    requireAssignment: true,
     disallowedStatuses: ["已完成", "待完工确认", "异常暂停", "数量差异待处理", "已作废"],
   }, parameters);
   return {
@@ -968,7 +970,7 @@ COMMIT;
   };
 }
 
-function buildProductionWriteGuardCtes({ productionTask, orderLine, inventoryAdjustments, newInventoryItem, previousQualifiedQty, disallowedStatuses, allowCreate = false, validateMachine = false }, parameters) {
+function buildProductionWriteGuardCtes({ productionTask, orderLine, inventoryAdjustments, newInventoryItem, previousQualifiedQty, disallowedStatuses, allowCreate = false, validateMachine = false, requireAssignment = false }, parameters) {
   const inventoryIds = inventoryAdjustments.map((item) => item.inventoryItemId);
   const taskStatusGuard = disallowedStatuses.length
     ? `AND task_status <> ALL(${parameters.textArray(disallowedStatuses)})`
@@ -992,7 +994,7 @@ function buildProductionWriteGuardCtes({ productionTask, orderLine, inventoryAdj
     )
     .join("\n    AND ");
   return `locked_production_task AS MATERIALIZED (
-  SELECT id, revision, task_status, order_line_id, task_type FROM production_tasks
+  SELECT id, revision, task_status, order_line_id, task_type, machine_id, published_schedule_id, planned_qty FROM production_tasks
   WHERE id = ${parameters.text(productionTask.productionTaskId)}
   FOR UPDATE
 ),
@@ -1015,6 +1017,20 @@ write_guard AS MATERIALIZED (
         WHERE revision = ${parameters.integer(productionTask.revision ?? 1)}
         AND order_line_id = ${parameters.text(productionTask.orderLineId)}
         AND task_type = ${parameters.text(productionTask.taskType)}
+        ${requireAssignment ? `AND NULLIF(btrim(machine_id), '') = ${parameters.text(productionTask.machineId)}
+        AND COALESCE(btrim(published_schedule_id), '') = ${parameters.text(productionTask.publishedScheduleId)}
+        AND (NULLIF(btrim(published_schedule_id), '') IS NOT NULL OR (
+          task_status IN ('跨日继续', '待完工确认', '丝印中', '制袋中') AND EXISTS (
+            SELECT 1 FROM workshop_reports prior
+            WHERE prior.production_task_id = locked_production_task.id
+              AND prior.order_line_id = locked_production_task.order_line_id
+              AND prior.machine_id = locked_production_task.machine_id
+              AND prior.process_type = locked_production_task.task_type
+              AND prior.evidence_json->>'reportKind' = ${parameters.text("daily_progress")} AND prior.qualified_qty > 0
+          )
+        ))
+        AND planned_qty = ${parameters.integer(productionTask.plannedQty)}
+        AND task_status !~ '待排产|待排定|未排定|已取消|已作废'` : ""}
         ${taskStatusGuard}
       )
     ),
@@ -1024,7 +1040,7 @@ write_guard AS MATERIALIZED (
   ${previousQualifiedQty === undefined ? "" : `AND erp_require(
     (SELECT COALESCE(sum(report.qualified_qty), 0) FROM workshop_reports report
       WHERE report.production_task_id = ${parameters.text(productionTask.productionTaskId)}
-      AND report.evidence_json->>'reportKind' = 'daily_progress') = ${parameters.integer(previousQualifiedQty)},
+      AND report.evidence_json->>'reportKind' = ${parameters.text("daily_progress")}) = ${parameters.integer(previousQualifiedQty)},
     'ERP_PRODUCTION_TASK_CONCURRENCY_CONFLICT')`}
   ${newInventoryItem ? `AND erp_require(
     EXISTS (SELECT 1 FROM locked_order_line WHERE size = ${parameters.text(newInventoryItem.size)}

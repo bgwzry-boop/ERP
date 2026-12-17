@@ -9,6 +9,7 @@ import { createPostgresPoolClient } from "../server/postgresPoolClient.mjs";
 import { createPostgresCoreWorkspaceReadRepository } from "../server/coreWorkspaceReadRepository.mjs";
 import { createLocalProductionPackingTransactionRepository, createPostgresProductionPackingTransactionRepository } from "../server/productionPackingTransactionRepository.mjs";
 import { createApiSharedServiceRegistry } from "../server/apiSharedServiceRegistry.mjs";
+import { checkProductionAssignmentPostgres } from "./helpers/checkProductionAssignmentPostgres.mjs";
 
 const container = `erp-first-stock-${process.pid}-${Date.now()}`;
 const docker = args => {
@@ -40,14 +41,15 @@ try {
   const service = createApiSharedServiceRegistry().productionReportingCommandService;
   const prepare = async () => ({ ...await readRepository.loadState(), productionPackingTransactionRepository: repository });
   await pool.query("INSERT INTO machines(id,biz_no,name,machine_type,workshop,status,enabled) VALUES('PRINT-FIRST','PRINT-FIRST','隔离丝印机','screen_printing','隔离车间','active',true)");
+  await checkProductionAssignmentPostgres({ pool, client, prepare });
   const addTask = async (id, { size = "30*37*10", qty = 500, orderType = "stock", method = "送货", taskType = "制袋", color = "红色", style = "空白袋", handle = "普通提" } = {}) => {
     const lineId = `OL-FIRST-${id}`;
     const taskId = `PT-FIRST-${id}`;
     await pool.query(`INSERT INTO order_lines(id,biz_no,order_id,customer_id,product_name,order_type,size,bag_color,handle_type,style,original_qty,fulfillment_method,line_status,created_by)
       VALUES($1,$1,'ORD-0629-001','C001','隔离测试通货',$2,$3,$4,$9,$5,$6,$7,$8,'U-OFFICE-A')`,
     [lineId, orderType, size, color, style, qty, method, taskType === "丝印" ? "丝印中" : "制袋中", handle]);
-    await pool.query(`INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by)
-      VALUES($1,$1,$2,$3,$6,$4,$5,'U-WORKSHOP-A')`, [taskId, lineId, taskType, qty, taskType === "丝印" ? "丝印中" : "制袋中", taskType === "丝印" ? "PRINT-FIRST" : "BAG-03"]);
+    await pool.query(`INSERT INTO production_tasks(id,biz_no,order_line_id,task_type,machine_id,planned_qty,task_status,created_by,published_schedule_id)
+      VALUES($1,$1,$2,$3,$6,$4,$5,'U-WORKSHOP-A','SCH-' || $1)`, [taskId, lineId, taskType, qty, taskType === "丝印" ? "丝印中" : "制袋中", taskType === "丝印" ? "PRINT-FIRST" : "BAG-03"]);
     return { taskId, lineId, qty, size };
   };
   const complete = async (task, key, extra = {}, workspace) => service.completeProductionReport({

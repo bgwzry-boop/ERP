@@ -36,7 +36,8 @@ function getProductionGoodsSummary(orderLine = {}, payload = {}) {
 export function productionQuantityDraft(line, inputs = {}) {
   const previousQualifiedQty = Number(line?.dailyProgress?.cumulativeQualifiedQty || 0);
   const hasProgress = previousQualifiedQty > 0;
-  const additionalInput = hasProgress ? inputs.additionalQualifiedQty ?? 0 : inputs.qualifiedQty ?? line?.qty ?? 0;
+  const additionalInput = hasProgress ? inputs.additionalQualifiedQty ?? 0
+    : inputs.qualifiedQty ?? (line && isIncomingRollsLine(line) ? "" : line?.qty ?? 0);
   const additionalQualifiedQty = Number(additionalInput);
   const total = previousQualifiedQty + additionalQualifiedQty;
   const finalInput = hasProgress ? inputs.finalQty ?? total : additionalInput;
@@ -90,7 +91,7 @@ export function buildProductionReportSummary({ kind = "complete", productionTask
     ],
     effects: isDailyProgress
       ? [
-          "将写入当日生产报工，并更新跨日累计和剩余数量。",
+          byRolls ? "只记录今天印好的数量，印完后再确认总数和计价。" : "将写入当日生产报工，并更新跨日累计和剩余数量。",
           "不入库、不占用、不生成打包任务、不进入对账。",
           "机器计数只作为生产凭证；将记录操作日志。",
         ]
