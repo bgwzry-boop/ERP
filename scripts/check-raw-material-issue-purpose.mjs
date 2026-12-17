@@ -53,7 +53,9 @@ assert.deepEqual(checkRollAgainstPickTask(task, { widthCm: 76, factoryColor: "�
 const widthHeader = { widthCm: 76 };
 assert.equal(checkRollAgainstPickTask(task, { ocrLineId: "L2", spec: "78*80" }, widthHeader).ok, false);
 assert.equal(checkRollAgainstPickTask(task, { ocrLineId: "L2", spec: "78*80*1500" }, widthHeader).ok, false);
-assert.equal(checkRollAgainstPickTask(task, { ocrLineId: "L2", spec: "78克*76cm" }, { widthCm: 80 }).ok, true);
+assert.equal(checkRollAgainstPickTask(task, { ocrLineId: "L2", spec: "78克*76cm", supplierColor: "红" }, { widthCm: 80 }).ok, true);
+assert.equal(checkRollAgainstPickTask(task, { ocrLineId: "L2", spec: "78克*76cm" }, { factoryColor: "红" }).ok, false);
+assert.equal(checkRollAgainstPickTask(task, { ocrLineId: "L2", widthCm: 76, factoryColor: "", supplierColor: "宝蓝" }, { factoryColor: "红" }).ok, false);
 const wrong = checkRollAgainstPickTask(task, { widthCm: 90, factoryColor: "绿" });
 assert.equal(wrong.ok, false);
 assert.equal(wrong.problems.length, 2);

@@ -393,7 +393,7 @@ function DesktopRawMaterialIssueForm({ authState, allInbounds, inbound, selectio
   const [submitting, setSubmitting] = useState(false);
   useEffect(() => {
     let active = true;
-    listOfficeProductionMachineQueue({ authState, query: { pageSize: 200 } }, { serverRequired: true })
+    listOfficeProductionMachineQueue({ authState, query: { pageSize: 200, includeMaterialPicks: 1 } }, { serverRequired: true })
       .then(result => {
         if (active) setQueue({ loading: false, items: result?.source === "api" ? result.items : [],
           error: result?.source === "api" ? "" : result?.error?.message || "生产任务读取失败。" });

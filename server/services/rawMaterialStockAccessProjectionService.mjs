@@ -11,6 +11,8 @@ export function projectRawMaterialStockInbound(inbound = {}, rolls = inbound.rol
   return {
     ...pick(inbound, inboundFields),
     projectionScope: "stock_only",
+    // Preserve the per-line lookup rule without sending OCR text or images.
+    hasIndividualRollSpecs: Boolean(inbound.ocrLines?.length || inbound.rolls?.some(roll => roll.ocrLineId)),
     rolls: rolls.map((roll) => pick(roll, rollFields)),
     rawMaterialIssueRecords: (inbound.rawMaterialIssueRecords ?? [])
       .filter((record) => rollIds.has(record.rollId))

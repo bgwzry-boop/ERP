@@ -3,6 +3,7 @@ import { buildRawMaterialRollListResponse } from "./services/rawMaterialRollRead
 import { buildSupplierReturnStockResponse, readSupplierReturnRollCode } from "./services/rawMaterialSupplierReturnReadService.mjs";
 import { supplierReturnStaged } from "../shared/rawMaterialSupplierReturnStock.js";
 import { mergeRawMaterialCurrentInbound } from "../shared/rawMaterialCurrentInbound.js";
+import { summarizeRawMaterialTaskPicks } from "../shared/rawMaterialProductionTask.js";
 import { createPostgresPoolClient } from "./postgresPoolClient.mjs";
 import { createPostgresTransactionExecutor } from "./postgresTransactionExecutor.mjs";
 import {
@@ -89,6 +90,12 @@ export function createLocalRawMaterialInboundRepository(options = {}) {
     listRawMaterialRolls({ workspace, query } = {}) {
       return buildRawMaterialRollListResponse(workspace?.rawMaterialInbounds, query);
     },
+    readTaskPickTotals({ workspace, taskIds }) {
+      const visible = new Set(taskIds);
+      const records = (workspace.rawMaterialInbounds ?? []).filter(item => item.status !== "已作废")
+        .flatMap(item => item.rawMaterialIssueRecords ?? []).filter(record => visible.has(record.productionTaskId));
+      return summarizeRawMaterialTaskPicks(records);
+    },
     listSupplierReturnStock({ workspace, query, access } = {}) {
       return buildSupplierReturnStockResponse(workspace?.rawMaterialInbounds, query, access);
     },
@@ -169,6 +176,21 @@ export function createPostgresRawMaterialInboundRepository(options = {}) {
     async listRawMaterialRolls({ query } = {}) {
       const builtQuery = buildListRawMaterialInboundPayloadsQuery({});
       return buildRawMaterialRollListResponse(await queryJson(builtQuery.text, builtQuery.values), query);
+    },
+    async readTaskPickTotals({ taskIds }) {
+      if (!taskIds.length) return new Map();
+      const records = await queryJson(`
+        SELECT COALESCE(json_agg(json_build_object(
+          'productionTaskId', issue->>'productionTaskId', 'rollId', issue->>'rollId',
+          'issuedWeightKg', issue->>'issuedWeightKg', 'reassignedWeightKg', issue->>'reassignedWeightKg'
+        )), '[]'::json) AS result
+        FROM raw_material_inbounds CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(payload_json->'rawMaterialIssueRecords') = 'array'
+            THEN payload_json->'rawMaterialIssueRecords' ELSE '[]'::jsonb END
+        ) AS issue
+        WHERE status <> '已作废' AND issue->>'productionTaskId' = ANY($1::text[])
+      `, [taskIds]);
+      return summarizeRawMaterialTaskPicks(records);
     },
     async listSupplierReturnStock({ query, access = {} } = {}) {
       const rollCode = readSupplierReturnRollCode(query);

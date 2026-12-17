@@ -73,9 +73,9 @@ export function resolveRawMaterialProductionTaskMatch(input = {}) {
 
   const materialType = cleanText(inbound.materialType);
   const productName = cleanText(inbound.productName);
-  const factoryColor = cleanText(inbound.factoryColor ?? inbound.supplierColor);
+  const rollColor = cleanText(inbound.rollColor ?? (cleanText(inbound.factoryColor) || inbound.supplierColor));
   const taskBagColor = cleanText(orderLine.bagColor ?? orderLine.bag_color ?? orderLine.color);
-  const materialColorKey = normalizeRawMaterialColorKey(factoryColor);
+  const materialColorKey = normalizeRawMaterialColorKey(rollColor);
   const taskBagColorKey = normalizeRawMaterialColorKey(taskBagColor);
   const goodsSpec = buildRawMaterialProductionTaskGoodsSpec(productionTask, orderLine);
   const materialWidthCm = Number(inbound.widthCm) || 0;
@@ -108,14 +108,14 @@ export function resolveRawMaterialProductionTaskMatch(input = {}) {
     );
   }
 
-  if (
-    isBagBodyMaterial &&
-    materialColorKey &&
-    taskBagColorKey &&
-    materialColorKey !== taskBagColorKey
-  ) {
+  if (isBagBodyMaterial && taskBagColorKey && !materialColorKey) {
+    throw Object.assign(new Error("本卷颜色待核对，不能按任务领料。"), {
+      statusCode: 422, code: "RAW_MATERIAL_PRODUCTION_TASK_COLOR_REQUIRED",
+    });
+  }
+  if (isBagBodyMaterial && taskBagColorKey && materialColorKey !== taskBagColorKey) {
     throw Object.assign(
-      new Error(`Raw-material color ${factoryColor} does not match production task bag color ${taskBagColor}`),
+      new Error(`颜色不对：任务要「${taskBagColor}」，这卷是「${rollColor}」。`),
       { statusCode: 422, code: "RAW_MATERIAL_PRODUCTION_TASK_COLOR_MISMATCH" },
     );
   }

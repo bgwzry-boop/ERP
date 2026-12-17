@@ -6,7 +6,9 @@ import {
   SearchOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { rawMaterialLabelColor } from "../../../shared/rawMaterialLabelVerification.js";
+import { rawMaterialRollSpecHeader, rawMaterialRollWidthCm } from "../../../shared/rawMaterialSpec.js";
 import {
   buildRawMaterialIssuePurpose,
   resolveRawMaterialRollScan,
@@ -32,6 +34,16 @@ const MOBILE_VIEWS = [
   ["all", "全部功能", AppstoreOutlined],
 ];
 const WORKSHOP_STORAGE_KEY = "erp.rawMaterialScanner.workshop";
+const EMPTY_INBOUNDS = Object.freeze([]);
+
+function scanFacts(roll, inbound) {
+  const header = rawMaterialRollSpecHeader(roll, inbound);
+  return {
+    color: rawMaterialLabelColor(roll, header),
+    spec: roll.spec || roll.specDisplay || header.spec,
+    widthCm: rawMaterialRollWidthCm(roll, inbound),
+  };
+}
 
 function readStoredWorkshop() {
   try {
@@ -50,7 +62,7 @@ function storeWorkshop(value) {
   }
 }
 
-export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onStockChanged, helpers = {} }) {
+export function RawMaterialScannerPage({ authState, inbounds = EMPTY_INBOUNDS, onAction, onStockChanged, helpers = {} }) {
   const { getUiActionState = () => ({ disabled: false, title: "" }) } = helpers;
   const issueState = getUiActionState("rawMaterial", "扫码出库");
   const scanInputRef = useRef(null);
@@ -82,28 +94,31 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
   const [mobileView, setMobileView] = useState("current");
   const cameraSupported = useMemo(() => getDriverPackageCameraScannerSupport().supported, []);
 
-  const loadQueue = useCallback(async () => {
+  useEffect(() => {
     if (!authState) return;
+    let current = true;
     setQueue((current) => ({ ...current, loading: true, error: "" }));
-    const result = await listOfficeProductionMachineQueue({ authState, query: { pageSize: 200 } }, { serverRequired: true });
-    setQueue({
-      loading: false,
-      items: result?.source === "api" ? result.items || [] : [],
-      error: result?.source === "api" ? "" : result?.error?.message || "生产任务读取失败。",
-    });
-  }, [authState]);
-
-  useEffect(() => { loadQueue(); }, [loadQueue]);
+    listOfficeProductionMachineQueue({ authState, query: { pageSize: 200, includeMaterialPicks: 1 } }, { serverRequired: true })
+      .then(result => {
+        if (current) setQueue({
+          loading: false,
+          items: result?.source === "api" ? result.items || [] : [],
+          error: result?.source === "api" ? "" : result?.error?.message || "生产任务读取失败。",
+        });
+      });
+    return () => { current = false; };
+  }, [authState, inbounds]);
   useEffect(() => () => cameraSessionRef.current?.stop?.(), []);
 
   const pickList = useMemo(() => buildRawMaterialPickList({ queueItems: queue.items, inbounds, workshop }), [inbounds, queue.items, workshop]);
   const selectedTask = pickList.find((task) => task.productionTaskId === selectedTaskId) || null;
   const scanResolution = useMemo(() => resolveRawMaterialRollScan(inbounds, matchedCode), [inbounds, matchedCode]);
   const match = scanResolution.match;
+  const matchedFacts = match && scanFacts(match.roll, match.inbound);
   const blocker = matchedCode ? getRawMaterialScanOutboundBlocker(match) : "";
   const taskCheck = selectedTask && match && !blocker ? checkRollAgainstPickTask(selectedTask, match.roll, match.inbound) : { ok: true, problems: [] };
   const availableRolls = useMemo(() => inbounds.flatMap((inbound) => (
-    (inbound.rolls ?? []).map((roll) => ({ inbound, roll, scanCode: roll.id }))
+    (inbound.rolls ?? []).map((roll) => ({ inbound, roll, scanCode: roll.id, facts: scanFacts(roll, inbound) }))
   )).filter((item) => !getRawMaterialScanOutboundBlocker(item)), [inbounds]);
   const scanning = Boolean(selectedTask || freeMode);
 
@@ -175,7 +190,7 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
   const purpose = selectedTask
     ? (selectedTask.workshop === PRINT_WORKSHOP ? "印刷（先印后制袋）" : "制袋")
     : buildRawMaterialIssuePurpose(purposeKey, "");
-  const canConfirm = Boolean((selectedTask || freeMode && untaskedIssueAllowed && !selectedTaskId) && match && !blocker && taskCheck.ok && target && purpose && !submitting && !issueState.disabled);
+  const canConfirm = Boolean(((selectedTask && !queue.loading) || freeMode && untaskedIssueAllowed && !selectedTaskId) && match && !blocker && taskCheck.ok && target && purpose && !submitting && !issueState.disabled);
 
   async function handleConfirmOutbound() {
     if (!canConfirm) return;
@@ -199,9 +214,7 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
       });
       setMatchedCode("");
       setNote("");
-      // Stay on the task so the 杂工 can scan the next roll; the list drops the
-      // task by itself once enough material has been picked.
-      if (productionTaskId) loadQueue();
+      // The saved stock revision refreshes the queue, including consumed rolls.
     } finally {
       setSubmitting(false);
     }
@@ -241,11 +254,11 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
           {!workshop ? <p className="raw-material-scan-feedback">先选你负责的车间，系统会记住。</p> : null}
           {queue.loading ? <p role="status">正在读取生产任务…</p> : null}
           {queue.error ? <p className="raw-material-scan-feedback danger">{queue.error}</p> : null}
-          {workshop && !queue.loading ? (pickList.length ? pickList.map((task) => (
+          {workshop && !queue.loading && !queue.error ? (pickList.length ? pickList.map((task) => (
             <button className="raw-material-pick-task" key={task.productionTaskId} onClick={() => { setFreeMode(false); setSelectedTaskId(task.productionTaskId); resetScan(); }} type="button">
               <span>{task.target} · {task.taskType}</span>
               <strong>需要：{task.requiredWidthCm ? `${task.requiredWidthCm}cm 宽` : "宽幅待确认"} · {task.requiredColor || "颜色待确认"}{task.requiredWeightKg ? ` · 约 ${task.requiredWeightKg}kg` : ""}</strong>
-              <small>{task.pickedRollCount ? `已领 ${task.pickedRollCount} 卷${task.remainingWeightKg ? `，还差约 ${task.remainingWeightKg}kg` : ""} · ` : ""}{task.customerName || "客户待确认"} · {task.size || "尺寸待确认"} · {task.plannedQty ? `${task.plannedQty} 个` : "数量待确认"} · {task.productionTaskId}</small>
+              <small>{task.pickedRollCount ? `已领 ${task.pickedRollCount} 卷 · ${task.pickedWeightKg}kg${task.remainingWeightKg ? `，还差约 ${task.remainingWeightKg}kg` : ""} · ` : ""}{task.customerName || "客户待确认"} · {task.size || "尺寸待确认"} · {task.plannedQty ? `${task.plannedQty} 个` : "数量待确认"} · {task.productionTaskId}</small>
             </button>
           )) : <p className="raw-material-scan-feedback">{workshop} 暂时没有要领料的任务。</p>) : null}
           {untaskedIssueAllowed ? <>
@@ -303,9 +316,9 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
                 <em className={blocker || !taskCheck.ok ? "danger" : "success"}>{blocker || !taskCheck.ok ? "不可出库" : "可出库"}</em>
               </div>
               <dl>
-                <div><dt>颜色</dt><dd>{match.roll.factoryColor || match.inbound.factoryColor || match.inbound.supplierColor || "待补"}</dd></div>
-                <div><dt>规格</dt><dd>{match.roll.spec || match.inbound.spec || "待补"}</dd></div>
-                <div><dt>宽幅</dt><dd>{match.roll.widthCm || match.inbound.widthCm ? `${match.roll.widthCm || match.inbound.widthCm}cm` : "待补"}</dd></div>
+                <div><dt>颜色</dt><dd>{matchedFacts.color || "待补"}</dd></div>
+                <div><dt>规格</dt><dd>{matchedFacts.spec || "待补"}</dd></div>
+                <div><dt>宽幅</dt><dd>{matchedFacts.widthCm ? `${matchedFacts.widthCm}cm` : "待补"}</dd></div>
                 <div><dt>重量</dt><dd>{match.roll.weightKg ? `${match.roll.weightKg}kg` : match.inbound.unit || "待补"}</dd></div>
                 <div><dt>供应商</dt><dd>{match.inbound.supplierName || "待补"}</dd></div>
                 <div><dt>入库单</dt><dd>{match.inbound.deliveryNoteNo || match.inbound.id}</dd></div>
@@ -356,7 +369,7 @@ export function RawMaterialScannerPage({ authState, inbounds = [], onAction, onS
           {availableRolls.length ? availableRolls.map((item) => (
             <button key={item.roll.id} onClick={() => openRoll(item.scanCode)} type="button">
               <span>{item.roll.id}</span>
-              <strong>{item.roll.factoryColor || item.inbound.factoryColor || item.inbound.supplierColor || "颜色待补"} · {item.roll.spec || item.inbound.spec || "规格待补"}</strong>
+              <strong>{item.facts.color || "颜色待补"} · {item.facts.spec || "规格待补"}</strong>
               <small>{item.roll.weightKg ? `${item.roll.weightKg}kg` : item.inbound.unit || "数量待补"} · {item.inbound.supplierName || "供应商待补"}</small>
             </button>
           )) : <p>当前没有可领用卷料。</p>}

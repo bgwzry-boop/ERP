@@ -38,12 +38,14 @@ import { getUiActionState } from "../../../../src/auth/seedPermissions.js";
 import { RawMaterialReceiveDialog } from "../../../../src/features/raw-materials/RawMaterialReceiveDialog.jsx";
 import { RawMaterialSupplierColorMappingDialog } from "../../../../src/features/raw-materials/RawMaterialSupplierColorMappingDialog.jsx";
 import { formatRawMaterialColorDisplay } from "../../../../src/features/raw-materials/rawMaterialColorDisplay.js";
+import { rawMaterialRollSpecHeader } from "../../../../shared/rawMaterialSpec.js";
 import { ColorChip, RAW_MATERIAL_COLOR_NAMES } from "./FactoryColor.jsx";
 import {
   buildInventoryWidthOptions,
   compactRollCode,
   compactSupplierName,
   resolveInventoryRollStatus,
+  resolveInventoryRollWeight,
   resolveRollSpecification,
   sortInventoryRollsByWidth,
 } from "./roll-inventory-presentation.js";
@@ -64,8 +66,9 @@ function buildInventoryRolls(inbounds = []) {
     const resolvedSpec = resolveRollSpecification(inbound, roll);
     // 负责人 2026-11-08：库存按我厂颜色归类；还没对应到我厂颜色的，写成「（送货颜色）」，
     // 不能把送货颜色当成我厂颜色。显示时两个都有就写「我厂颜色（送货颜色）」。
-    const supplierColor = String(roll.supplierColor || inbound.supplierColor || "").trim();
-    const factoryColor = String(roll.factoryColor || (roll.supplierColor ? "" : inbound.factoryColor) || "").trim();
+    const header = rawMaterialRollSpecHeader(roll, inbound);
+    const supplierColor = String(roll.supplierColor || header.supplierColor || "").trim();
+    const factoryColor = String(roll.factoryColor || (roll.supplierColor ? "" : header.factoryColor) || "").trim();
     return {
       id: roll.id,
       color: factoryColor || (supplierColor ? `（${supplierColor}）` : "颜色待确认"),
@@ -75,7 +78,7 @@ function buildInventoryRolls(inbounds = []) {
       width: resolvedSpec.widthLabel,
       widthCm: resolvedSpec.widthCm,
       gramWeight: resolvedSpec.gramWeightLabel,
-      weight: Number(roll.remainingMachineSideWeightKg || roll.leftoverReviewedWeightKg || roll.weightKg || 0),
+      weight: resolveInventoryRollWeight(roll),
       materialCategory: resolvedSpec.materialCategory,
       materialUsage: resolvedSpec.materialUsage || "用途待确认",
       unitLabel: inbound.unit === "件" ? "件" : "卷",

@@ -122,7 +122,7 @@ assert.equal(evaluateRawMaterialOneClickInbound({
 // command service, label, ledger and stock lookup (no live data or printer).
 const sourceLines = ["78*80*1500", "78*90"].map((spec, index) => ({
   lineId: "L" + index,
-  values: { materialType: "无纺布", supplierColor: "大红", spec, rollCount: 1,
+  values: { materialType: "无纺布", supplierColor: index ? "宝蓝" : "大红", spec, rollCount: 1,
     unit: "kg", totalWeightKg: 100, rollWeightsKg: [100], unitPrice: 5, amount: 500 },
 }));
 const mixedReceipt = {
@@ -151,6 +151,22 @@ const secondLabel = buildRawMaterialRollLabelModel(printedMixed, printedMixed.ro
 assert.equal(secondLabel.widthText, "90");
 assert.equal(secondLabel.lengthText, "");
 const posted = receiptAction(printedMixed, "one_click_inbound");
+const issueSecond = bagColor => applyRawMaterialInboundAction({
+  workspace: {
+    rawMaterialUntaskedIssueAllowed: false,
+    productionTasks: [{ id: "PT", orderLineId: "OL", machineId: "BAG-01", publishedScheduleId: "SCH", taskStatus: "制袋中", plannedQty: 1000 }],
+    orderLines: [{ id: "OL", size: "30*37*10", bagColor, lineStatus: "制袋中" }],
+  },
+  inbounds: [posted], inboundId: posted.id, action: "issue_to_machine", operatorId: "U-WORKSHOP",
+  body: { expectedRevision: posted.revision, rollId: posted.rolls[1].id, machineId: "BAG-01", productionTaskId: "PT" },
+}).inbound;
+assert.equal(posted.rolls[1].factoryColorMappingStatus, "supplier_provisional");
+assert.throws(() => issueSecond("大红"), { code: "RAW_MATERIAL_PRODUCTION_TASK_COLOR_MISMATCH" });
+assert.equal(posted.rolls[1].inventoryStatus, "可用");
+const blueIssue = issueSecond("宝蓝");
+assert.equal(blueIssue.rolls[1].inventoryStatus, "机边领用");
+assert.equal(blueIssue.rolls[1].factoryColor, "", "票面色用于核实，不能自动写为厂色");
+assert.equal(blueIssue.rolls[1].supplierColor, "宝蓝");
 assert.deepEqual(buildRawMaterialRollLedger([posted]).map(item => item.widthCm), [80, 90]);
 for (const widthCm of [80, 90]) assert.equal(buildRawMaterialStockLookup([posted], { widthCm }).availableRollCount, 1);
 assert.equal(resolveRollWidth(unknownWidth, unknownWidth.rolls[1]).widthCm, 0);

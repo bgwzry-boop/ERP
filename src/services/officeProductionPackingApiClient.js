@@ -130,6 +130,11 @@ export async function listOfficeProductionMachineQueue(input = {}, options = {})
       };
     }
 
+    if (String(query.includeMaterialPicks) === "1" && (!Array.isArray(json?.items) || json.items.some(({ materialPick }) =>
+      !Number.isSafeInteger(materialPick?.rollCount) || materialPick.rollCount < 0
+      || !Number.isFinite(materialPick.weightKg) || materialPick.weightKg < 0))) {
+      throw new Error("领料汇总不完整，请刷新后再扫码。");
+    }
     return {
       source: "api",
       ...mapProductionMachineQueueResponse(json),
@@ -1440,6 +1445,7 @@ function mapProductionMachineQueueResponse(json) {
 function normalizeProductionMachineQueueItem(item) {
   const dailyProgress = normalizeProductionDailyProgressDetail(item?.dailyProgress ?? item?.daily_progress);
   return {
+    ...(item?.materialPick ? { materialPick: { rollCount: item.materialPick.rollCount, weightKg: item.materialPick.weightKg } } : {}),
     scheduleRecordId: cleanText(item?.scheduleRecordId),
     revision: Math.max(1, Math.trunc(Number(item?.revision ?? 1))),
     queueSeq: Math.max(0, Math.trunc(Number(item?.queueSeq ?? 0))),

@@ -16,6 +16,7 @@ globalThis.fetch = async input => {
   const path = String(input);
   if (path.includes("/production-schedules/machine-queue")) return Response.json({ items: [{
     productionTaskId: "PT-PICK", orderLineId: "OL-PICK", publishedScheduleId: "SCH-PICK",
+    materialPick: { rollCount: 0, weightKg: 0 },
     machineId: "PRINT-02", assignedMachineId: "PRINT-02", taskType: "丝印", status: "丝印已排产", bagColor: "红色",
   }], total: 1 });
   if (path.endsWith("/health")) return Response.json({ rawMaterialUntaskedIssue: { allowed: false } });
