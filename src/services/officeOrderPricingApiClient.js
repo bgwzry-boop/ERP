@@ -5,7 +5,8 @@ import {
   toOfficeApiTransportError,
 } from "./officeApiClientCore.js";
 import { mapDraftRowsToApiLines } from "./officeOrderApiClient.js";
-import { normalizeOrderType } from "../../shared/orderRouting.js";
+import { isReplenishmentRow, isStockOrderType, normalizeOrderType, REPLENISHMENT_CUSTOMER_ID } from "../../shared/orderRouting.js";
+import { incomingRollCountOf, isIncomingRollsLine, isValidIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
 
 export async function quoteOfficeOrderDraft(input, options = {}) {
   try {
@@ -97,6 +98,17 @@ export function isCompleteOfficePriceQuoteReceipt(json, input) {
     return false;
   for (const line of quote.lines) {
     const row = rows.find((row) => row.id === line.draftLineId);
+    const deferred = isIncomingRollsLine(row);
+    const replenishment = isReplenishmentRow(row);
+    if (deferred !== (line.pricedOnActualPrints === true) || replenishment !== (line.internalReplenishment === true)) return false;
+    if (deferred && (!isValidIncomingRollsLine(row) || incomingRollCountOf(row) !== line.incomingRollCount
+      || line.chargeableQty !== 0)) return false;
+    if (replenishment && (row.customerId !== REPLENISHMENT_CUSTOMER_ID || !isStockOrderType(row.orderType)
+      || line.chargeableQty !== Number(row.qty))) return false;
+    if ((deferred || replenishment) && (line.override || line.amount !== 0 || line.adjustmentAmount !== 0
+      || line.bagPrice !== 0 || line.printPrice !== 0 || line.otherFee !== 0)) return false;
+    if (normalizeOrderType(row.orderType) === "external_print" && !deferred && !line.override
+      && (line.chargeableQty !== Number(row.qty) || !(line.printPrice > 0) || line.bagPrice !== 0)) return false;
     if (
       ![line.bagPrice, line.printPrice, line.otherFee, line.amount].every(
         nonnegative,
@@ -168,11 +180,9 @@ export function isCompleteOfficePriceQuoteReceipt(json, input) {
     .filter(
       (row) =>
         active.includes(row.id) &&
-        normalizeOrderType(row.orderType) !== "stock_printed" &&
-        (row.print === "是" ||
-          ["custom_print", "external_print"].includes(
-            normalizeOrderType(row.orderType),
-          )),
+        // 外加工逐行计价，印刷通货按成品价；两者均不进客户印刷合组。
+        !["stock_printed", "external_print"].includes(normalizeOrderType(row.orderType)) &&
+        (row.print === "是" || row.printFlag === true || normalizeOrderType(row.orderType) === "custom_print"),
     )
     .map((row) => row.id);
   return (

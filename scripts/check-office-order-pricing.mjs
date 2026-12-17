@@ -10,6 +10,7 @@ import {
   specialBagPricingRules,
 } from "../shared/pricing/specialBagPricing.js";
 import { mapDraftRowsToApiLines } from "../src/services/officeOrderApiClient.js";
+import { isCompleteOfficePriceQuoteReceipt } from "../src/services/officeOrderPricingApiClient.js";
 import { createLockedSpecialPriceDraftFixture } from "./helpers/lockedSpecialPriceFixture.mjs";
 import { resolvedOrderPricingMaterialSnapshot } from "../server/orderPricingMaterialSource.mjs";
 
@@ -133,6 +134,21 @@ export async function checkOfficePricing() {
   const byRoll = await makeQuote(rolls);
   assert.ok(byRoll.response, JSON.stringify(byRoll));
   assert.equal(byRoll.response.quote.lines[0].pricedOnActualPrints, true);
+  const rollInput = { draftId: "D-PRICE", clientRevision: 1, rows: rolls.orderDrafts[0].lines };
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byRoll.response, rollInput), true);
+  for (const changed of [{ pricedOnActualPrints: false }, { incomingRollCount: 9 }, { printPrice: 0.1 }]) {
+    const damaged = structuredClone(byRoll.response);
+    Object.assign(damaged.quote.lines[0], changed);
+    assert.equal(isCompleteOfficePriceQuoteReceipt(damaged, rollInput), false);
+  }
+  const pieces = officePricingWorkspace({ print: true, qty: 800 });
+  Object.assign(pieces.orderDrafts[0].lines[0], { orderType: "external_print", printMethod: "machine" });
+  const byPiece = await makeQuote(pieces);
+  assert.ok(byPiece.response, JSON.stringify(byPiece));
+  const piecesInput = { ...rollInput, rows: pieces.orderDrafts[0].lines };
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byPiece.response, piecesInput), true);
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byRoll.response, piecesInput), false);
+  assert.equal(isCompleteOfficePriceQuoteReceipt(byPiece.response, rollInput), false);
   for (const [key, changed] of [["printMethod", "manual"], ["incomingRollCount", 11], ["printColorCount", 1]]) {
     const changedLine = { ...rolls.orderDrafts[0].lines[0], [key]: changed };
     const invalid = await confirmQuote(rolls, byRoll.response.quote, { lines: [changedLine] }, "stale-" + key);

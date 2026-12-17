@@ -1121,12 +1121,12 @@ function buildPackingWriteGuardCtes({ packingTask, orderLine, fulfillment, creat
     ? `EXISTS (SELECT 1 FROM locked_fulfillment WHERE revision = ${parameters.integer(fulfillment.revision ?? 1)} AND order_line_id = ${parameters.text(packingTask.orderLineId)} AND status NOT IN ('已交付','已取消','已作废','已出库','已拉走','配送中') AND physical_outbound_at IS NULL AND final_delivery_at IS NULL AND delivered_at IS NULL AND loaded_at IS NULL)`
     : "TRUE";
   return `locked_packing_task AS MATERIALIZED (
-  SELECT id, revision, status, order_line_id FROM packing_tasks
+  SELECT id, revision, status, order_line_id, planned_qty FROM packing_tasks
   WHERE id = ${parameters.text(packingTask.packingTaskId)}
   FOR UPDATE
 ),
 locked_order_line AS MATERIALIZED (
-  SELECT id, revision, order_type, line_status FROM order_lines
+  SELECT id, revision, order_type, line_status, qty_basis FROM order_lines
   WHERE id = ${parameters.text(orderLine?.orderLineId ?? packingTask.orderLineId)}
   FOR UPDATE
 ),
@@ -1141,6 +1141,8 @@ write_guard AS MATERIALIZED (
       SELECT 1 FROM locked_packing_task
       WHERE revision = ${parameters.integer(packingTask.revision ?? 1)}
         AND order_line_id = ${parameters.text(packingTask.orderLineId)}
+        AND (NOT EXISTS (SELECT 1 FROM locked_order_line WHERE qty_basis='incoming_rolls')
+          OR planned_qty >= ${parameters.integer(packingTask.actualPackedQty)})
         AND status <> '已完成'
     ) OR (${parameters.boolean(createForStock === true)} AND NOT EXISTS (SELECT 1 FROM locked_packing_task)
       AND ${parameters.text(packingTask.packingTaskId)} = 'PKT-F-' || ${parameters.text(fulfillment?.fulfillmentId ?? "")}

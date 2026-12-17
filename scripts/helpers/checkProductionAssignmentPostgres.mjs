@@ -114,5 +114,19 @@ export async function checkProductionAssignmentPostgres({ pool, client, prepare 
     [{ task_type: "丝印", planned_qty: 0, task_status: "已完成" }]);
   assert.equal((await sql("SELECT id FROM inventory_reservations WHERE order_line_id='OL-INCOMING'")).length, 0);
   assert.equal((await sql("SELECT id FROM workshop_reports WHERE production_task_id='PT-INCOMING'")).length, 3);
+  const pack = createApiSharedServiceRegistry().packingCommandService;
+  const [{ id: packingTaskId }] = await sql("SELECT id FROM packing_tasks WHERE order_line_id='OL-INCOMING'");
+  const submit = async (qty, workspace) => pack.completePackingTask({
+    workspace, packingTaskId, operatorId: "U-OFFICE-A",
+    body: { actualPackedQty: qty, packages: [{ packedQty: qty, confirmed: true }], remark: "已逐包清点", idempotencyKey: "pack-roll-" + qty },
+  });
+  assert.equal((await submit(4961, await prepare())).code, "PACKING_EXCEEDS_PRINTED_QUANTITY");
+  const stalePacking = await prepare();
+  await pool.query("UPDATE packing_tasks SET planned_qty=4959 WHERE id=$1", [packingTaskId]);
+  await assert.rejects(submit(4960, stalePacking), { statusCode: 409 });
+  assert.equal((await sql("SELECT id FROM packages WHERE order_line_id='OL-INCOMING'")).length, 0);
+  await pool.query("UPDATE packing_tasks SET planned_qty=4960 WHERE id=$1", [packingTaskId]);
+  const packed = await submit(4960, await prepare());
+  assert.ok(packed.response, JSON.stringify(packed));
   console.log("PASS PostgreSQL production assignment: unpublished blocked, wrong machine/authority rejected, stale writes blocked, 10 rolls → 4960 good prints → 892.80, replay safe.");
 }

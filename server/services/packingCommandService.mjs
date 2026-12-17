@@ -1,5 +1,6 @@
 import { requiresPackingQuantityReview } from "../../shared/quantityTolerance.js";
 import { isStockOrderType } from "../../shared/orderRouting.js";
+import { isIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
 import { isDirectStockShipment } from "../../shared/fulfillmentNoteReadiness.js";
 import { createInventoryReservationPolicyService } from "./inventoryReservationPolicyService.mjs";
 
@@ -48,6 +49,13 @@ export function createPackingCommandService({
       const actualPackedQty = body.actualPackedQty;
       if (!Number.isSafeInteger(actualPackedQty) || actualPackedQty <= 0) {
         return businessError(422, "VALIDATION_ERROR", "请填写实际打包数量，必须为正整数，不能用计划数量代替。");
+      }
+      // 按卷下单时没有计划件数，打包任务由已确认的实印合格数生成。
+      if (isIncomingRollsLine(beforeOrderLine)) {
+        const printed = Number(beforeTask.plannedQty);
+        if (!Number.isSafeInteger(printed) || printed < 1 || actualPackedQty > printed) {
+          return businessError(409, "PACKING_EXCEEDS_PRINTED_QUANTITY", "实包数量不能超过已报工的印好数量，请核对实物和完工报数。");
+        }
       }
       const packageError = validatePackageInput(body, actualPackedQty, orderLineId, fulfillment?.id ?? fulfillment?.fulfillmentId ?? "");
       if (packageError) return packageError;
