@@ -5,6 +5,34 @@ import { editableColors } from "../src/domain/officeRules.js";
 import { recognizeOrderConversation } from "../src/lib/orderConversationRecognition.js";
 
 const shorthandOptions = { customers: [...customers, { id: "TEST-HUANG", name: "黄松" }], inventories: initialInventories };
+const incoming = "黄松 外加工印刷 3037 红 来料10卷 单面印刷";
+for (const [suffix, expectedInk] of [
+  ["印袋袋赢 印色：红/蓝", "红色/蓝色"],
+  ["印袋袋赢 印色：红色/黑色", "红色/黑色"],
+  ["印色：红色、黑色", "红色/黑色"],
+  ["印刷颜色：蓝色＋红色／蓝", "蓝色/红色"],
+  ["印色：黑色", "黑色"],
+  ["印色：红/未定", "待确认"],
+]) {
+  const text = incoming + " " + suffix;
+  const rows = recognizeOrderConversation(text, shorthandOptions).orderRows;
+  assert.deepEqual(rows.map(r => [r.customerId, r.orderType, r.color, r.printColor, r.qtyBasis, r.incomingRollCount, r.qty]),
+    [["TEST-HUANG", "external_print", "红色", expectedInk, "incoming_rolls", 10, 0]], text);
+  assert.equal(rows[0].source, text);
+}
+for (const suffix of ["印袋袋赢 黑色", "另加5卷", "500个 印色：黑色"]) {
+  const rows = recognizeOrderConversation(incoming + " " + suffix, shorthandOptions).orderRows;
+  assert.ok(rows.length > 0 && rows.every(r => !r.incomingRollCount), suffix);
+}
+for (const [text, expected] of [
+  ["3037 500 个 黄松 印色：红/蓝", [["待确认", 500]]],
+  ["3037 红500 黑300 黄松 印色：红/蓝", [["红色", 500], ["黑色", 300]]],
+  ["3037 红500 印色：红/蓝、黑色300个 黄松", [["红色", 500], ["黑色", 300]]],
+]) {
+  const rows = recognizeOrderConversation(text, shorthandOptions).orderRows;
+  assert.deepEqual(rows.map(r => [r.color, r.qty]), expected);
+  assert.ok(rows.every(r => r.printColor === "红色/蓝色"));
+}
 for (const text of ["3037 红 500 个", "3037 红 500 个 黄松"]) {
   const result = recognizeOrderConversation(text, shorthandOptions);
   assert.equal(result.sourceMessages[0].intentType, "explicit_order", text);

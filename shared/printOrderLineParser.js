@@ -62,6 +62,24 @@ export function normalizePrintOrderColor(word) {
   return /色$/u.test(text) || text.length >= 2 ? text : `${text}色`;
 }
 
+// 普通客户消息里，明确标注的印色列表不能再作为袋色拆行。等长留白保留原文坐标。
+const inkWord = `(?:${COLOR_RE})色?`;
+const markedInks = new RegExp(
+  `印(?:刷)?(?:颜色|色)\\s*[:：]?\\s*(${inkWord}(?:\\s*(?:[/／+＋]\\s*${inkWord}|[、，,]\\s*${inkWord}(?!色|\\s*\\d)))*)(?!色|袋|提)`, "gu",
+);
+export function readMarkedInks(text) {
+  const inks = [];
+  let incomplete = false;
+  const bagText = text.replace(markedInks, (match, list, offset) => {
+    const tail = text.slice(offset + match.length);
+    // 清单有未识别的后半段时，禁止悄悄按第一种颜色报价。
+    if (/^\s*[/／+＋]/u.test(tail)) incomplete = true;
+    inks.push(...list.split(/[/／、，,+＋]/u).map(normalizePrintOrderColor));
+    return " ".repeat(match.length);
+  });
+  return { bagText, printColor: incomplete ? "待确认" : [...new Set(inks)].join("/") };
+}
+
 /** A line that looks like a custom print order (the workshop list format). */
 export function looksLikePrintOrderLine(text) {
   const line = clean(text);
