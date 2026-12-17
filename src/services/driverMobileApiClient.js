@@ -1,4 +1,5 @@
 import { packageContents } from "../../shared/packageContents.js";
+import { deliveryEvidenceSnapshot, needsDeliveryRetake } from "../../shared/deliveryEvidenceSnapshot.js";
 import { findDriverDeliveryExceptionReason } from "../../shared/driverDeliveryExceptionReasons.js";
 import {
   getLineColorSpecLabel,
@@ -239,7 +240,7 @@ export async function completeDriverDeliveryTask(input = {}, options = {}) {
         fulfillmentId: safeFulfillmentId,
         actualQty: Number(actualQty ?? 0),
         operatorId,
-        completedAt: new Date().toISOString(),
+        ...(needsDeliveryRetake(task) ? { expectedEvidence: deliveryEvidenceSnapshot(task) } : {}),
         watermarkedPhotoAttached: hasWatermarkedEvidence,
         watermarkedPhotoAttachmentId: safeWatermarkedPhotoAttachmentId,
         watermarkedPhotoUrl: safeWatermarkedPhotoUrl,
@@ -306,7 +307,7 @@ export async function completeDriverDeliveryTask(input = {}, options = {}) {
             deliveryEvidenceIssueReason: "",
           }
         : null,
-      statementCandidate: true,
+      statementCandidate: !evidenceResubmission,
       evidenceResubmission,
       error: {
         code: "DRIVER_DELIVERY_COMPLETE_API_UNAVAILABLE",
@@ -414,6 +415,7 @@ export function mapApiDriverDeliveryTask(value = {}) {
     packingGroupAnchorId: String(value.packingGroupAnchorId??""),
     groupLoadingComplete: value.groupLoadingComplete===true,
     driverTaskId: cleanText(value.driverTaskId ?? value.taskId ?? fulfillmentId) || fulfillmentId,
+    revision: Number(value.revision ?? 1),
     driverId: cleanText(value.driverId),
     orderLineId: cleanText(value.orderLineId),
     orderTail: cleanText(value.orderTail),
@@ -490,6 +492,7 @@ export function mapFulfillmentToDriverDeliveryTask({ fulfillment, line = {}, cus
   return {
     fulfillmentId: cleanText(fulfillment.id ?? fulfillment.fulfillmentId),
     driverTaskId: cleanText(fulfillment.id ?? fulfillment.fulfillmentId),
+    revision: Number(fulfillment.revision ?? 1),
     driverId: cleanText(fulfillment.driverId ?? driverId),
     orderLineId,
     orderTail: getDriverOrderTail(line, orderLineId),

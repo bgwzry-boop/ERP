@@ -5,7 +5,7 @@ import {
   netDeductedFulfillmentQuantitySql, operationalPaperNetDeduction,
 } from "./fulfillmentNoteCorrectionTransaction.mjs";
 import { directProductionOrderTypeAliases, isDirectProductionOrderType } from "../shared/orderRouting.js";
-import { availableFinishedGoodsQty, isEligibleFinishedGoods } from "../shared/finishedGoodsAvailability.js";
+import { availableFinishedGoodsQty, isEligibleFinishedGoods, finishedHandleKey } from "../shared/finishedGoodsAvailability.js";
 import { eligibleFinishedGoodsSql } from "./finishedGoodsAvailabilitySql.mjs";
 import { AUTO_QUANTITY_TOLERANCE_RATE } from "../shared/quantityTolerance.js";
 // P2-05: produced orders whose outbound may differ from the plan by up to 1% without an office decision.
@@ -532,6 +532,42 @@ export function buildRecordFulfillmentActionTransactionQuery(input) {
   };
 }
 
+// The phone and the office both read attachments before the transaction.
+// Recheck the actual linked uploads under row locks, including after a wait
+// for a concurrent void. A rejected upload must still be returnable for retake.
+function deliveryPhotoGuardSql(fulfillment, log, p) {
+  const review = log.action === "review_delivery_evidence";
+  const retake = log.action === "driver_resubmit_delivery_evidence";
+  if (!review && !retake && log.action !== "driver_complete_delivery") return "TRUE";
+  const signed = fulfillment.signatureStatus === "signed";
+  if (signed ? (!fulfillment.signaturePhotoAttachmentId || fulfillment.unsignedReason)
+    : (fulfillment.signatureStatus !== "unsigned" || !fulfillment.unsignedReason || fulfillment.signaturePhotoAttachmentId)) return "FALSE";
+  const uploader = review ? fulfillment.watermarkOperatorId || fulfillment.loadedBy || fulfillment.driverId : log.operatorId;
+  function activePhoto(id, purpose, oldId) {
+    return `EXISTS (
+      SELECT 1 FROM attachments a JOIN attachment_links link ON link.attachment_id = a.id
+      WHERE a.id = ${p.text(id)} AND a.status = 'uploaded' AND a.has_content
+        AND a.file_type = 'image' AND a.mime_type LIKE 'image/%' AND a.uploaded_by IS NOT NULL
+        AND a.purpose = ${p.text(purpose)} AND link.purpose = a.purpose
+        ${purpose === "delivery_watermark_photo" ? "AND (a.metadata_json->>'watermarkImageStatus') IS DISTINCT FROM 'metadata_only'" : ""}
+        AND link.owner_type = 'fulfillment' AND link.owner_id = f.id
+        ${uploader ? `AND a.uploaded_by = ${p.text(uploader)}` : ""}
+        ${retake ? `AND (a.id = f.${oldId} OR f.delivery_evidence_reviewed_at IS NULL OR a.uploaded_at >= f.delivery_evidence_reviewed_at)` : ""}
+      FOR SHARE OF a, link)`;
+  }
+  const watermark = fulfillment.watermarkedPhotoAttachmentId;
+  const signature = fulfillment.signaturePhotoAttachmentId;
+  const phase = retake
+    ? `f.status IN ('已交付','已完成') AND f.delivery_evidence_review_status = '需重拍'
+       AND (f.watermarked_photo_attachment_id IS DISTINCT FROM ${p.text(watermark)}
+         ${signed ? `OR f.signature_photo_attachment_id IS DISTINCT FROM ${p.text(signature)}` : ""})`
+    : review ? "f.status IN ('已交付','已完成') AND f.delivery_evidence_review_status <> '需重拍'"
+      : "f.status = '配送中'";
+  return `EXISTS (SELECT 1 FROM locked_fulfillment f WHERE ${phase}
+    AND ${activePhoto(watermark, "delivery_watermark_photo", "watermarked_photo_attachment_id")}
+    ${signed ? `AND ${activePhoto(signature, "signature_photo", "signature_photo_attachment_id")}` : ""})`;
+}
+
 function buildRecordFulfillmentActionTransactionText(input, parameters) {
   const fulfillment = normalizeFulfillmentRecord(input.fulfillment);
   const printRecord = normalizePrintRecord(input.printRecord, input.operationLog?.operatorId);
@@ -559,13 +595,14 @@ function buildRecordFulfillmentActionTransactionText(input, parameters) {
   return `
 BEGIN;
 WITH locked_fulfillment AS MATERIALIZED (
-  SELECT id, revision, order_line_id, method, status, actual_qty, expected_qty, packing_group_anchor_id, packing_group_revision, physical_outbound_at, loaded_at, final_delivery_at, delivered_at, watermarked_photo_attachment_id, signature_photo_attachment_id, stock_deducted_at
+  SELECT id, revision, order_line_id, method, status, actual_qty, expected_qty, packing_group_anchor_id, packing_group_revision, physical_outbound_at, loaded_at, final_delivery_at, delivered_at, watermarked_photo_attachment_id, signature_photo_attachment_id, stock_deducted_at,
+    delivery_evidence_review_status, delivery_evidence_reviewed_at
   FROM fulfillment_records
   WHERE id = ${parameters.text(fulfillment.fulfillmentId)}
   FOR UPDATE
 ),
 locked_inventory_order_line AS MATERIALIZED (
-  SELECT line.id, line.order_type FROM order_lines AS line
+  SELECT line.id, line.order_type, line.bag_color, line.handle_color FROM order_lines AS line
   WHERE line.id = (SELECT order_line_id FROM locked_fulfillment)
     AND ${checksOutboundInventory(input) ? "TRUE" : "FALSE"}
   FOR UPDATE OF line
@@ -626,7 +663,7 @@ locked_inventory_items AS MATERIALIZED (
     item.waiting_pickup_locked_qty,
     item.pending_handling_qty,
     item.inventory_state,
-    item.trust_level,
+    item.trust_level, item.handle_color, item.handle_color_review_required,
     delta.on_hand_qty_change,
     delta.reserved_qty_change
   FROM inventory_items AS item
@@ -639,6 +676,7 @@ fulfillment_write_guard AS MATERIALIZED (
     (SELECT COUNT(*) FROM locked_fulfillment WHERE revision = ${parameters.integer(fulfillment.revision)}) = 1
       AND (SELECT order_line_id FROM locked_fulfillment) = ${parameters.text(fulfillment.orderLineId)}
       AND (${input.deliveryEvidenceSnapshot ? `EXISTS (SELECT 1 FROM locked_fulfillment WHERE revision = ${parameters.integer(input.deliveryEvidenceSnapshot.revision)} AND COALESCE(watermarked_photo_attachment_id,'') = ${parameters.text(input.deliveryEvidenceSnapshot.watermarkedPhotoAttachmentId)} AND COALESCE(signature_photo_attachment_id,'') = ${parameters.text(input.deliveryEvidenceSnapshot.signaturePhotoAttachmentId)})` : 'TRUE'})
+      AND (${deliveryPhotoGuardSql(fulfillment, operationLog, parameters)})
       AND (${fulfillmentOperationalBoundsSql(operationLog.action,fulfillment,parameters)})
       AND (${["print_fulfillment", "confirm_fulfillment_print_from_driver"].includes(operationLog.action) ? fulfillmentNoteReadinessSql(printRecord, fulfillment, parameters, operationLog.action, input.confirmingNoteJob ?? input.printJob) : "TRUE"})
       AND (${operationLog.action === "resolve_driver_delivery_exception" ? `${buildDriverExceptionTodoGuardSql(input,parameters)} AND EXISTS (SELECT 1 FROM locked_driver_exceptions WHERE id=${parameters.text(fulfillmentException?.exceptionId)} AND status=${parameters.text(input.driverExceptionBefore?.status)} AND status NOT IN ('已解决','已作废')) AND ${parameters.text(fulfillment.status)} = (SELECT CASE WHEN (SELECT count(*) FROM locked_driver_exceptions WHERE status NOT IN ('已解决','已作废'))>1 THEN '送货异常' WHEN loaded_at IS NOT NULL THEN '配送中' ELSE '待送货' END FROM locked_fulfillment) AND NOT EXISTS (SELECT 1 FROM operation_logs WHERE id=${parameters.text(operationLog.id)})` : 'TRUE'})
@@ -3025,10 +3063,11 @@ function assertLocalOutboundInventoryConservation(input) {
     aggregate.after = Math.min(aggregate.after, after);
     ledgerByItem.set(itemId, aggregate);
   }
+  const handleKey = finishedHandleKey((workspace.orderLines ?? []).find(row => (row.orderLineId ?? row.id) === lineId));
   let totalDeducted = 0;
   for (const [itemId, delta] of deltas) {
     const item = (workspace.inventories ?? []).find(row => (row.inventoryItemId ?? row.id) === itemId);
-    if (!item) fail();
+    if (!item || item.handleColorReviewRequired || handleKey === null || finishedHandleKey(item) !== handleKey) fail();
     const onHand = integer(item.inStock ?? item.onHandQty ?? item.onHand ?? item.on_hand_qty);
     const reserved = integer(item.reserved ?? item.reservedQty ?? item.reserved_qty);
     const ledger = ledgerByItem.get(itemId);
@@ -3086,7 +3125,9 @@ function buildOutboundInventoryConservationSql(input, fulfillment, parameters) {
             SELECT 1 FROM inventory_deltas AS delta
             LEFT JOIN inventory_ledger_deltas AS ledger ON ledger.inventory_item_id=delta.inventory_item_id
             JOIN locked_inventory_items AS item ON item.id=delta.inventory_item_id
-            WHERE delta.on_hand_qty_change <> COALESCE(ledger.qty_change,0)
+            WHERE item.handle_color_review_required
+               OR item.handle_color IS DISTINCT FROM (SELECT erp_goods_handle_key(bag_color, handle_color) FROM locked_inventory_order_line)
+               OR delta.on_hand_qty_change <> COALESCE(ledger.qty_change,0)
                OR (delta.on_hand_qty_change < 0 AND (ledger.valid_rows IS NOT TRUE OR ledger.qty_before <> item.on_hand_qty OR ledger.qty_after <> item.on_hand_qty + delta.on_hand_qty_change))
                OR (EXISTS (SELECT 1 FROM reservation_updates) AND delta.reserved_qty_change <> -(SELECT COALESCE(SUM(reserved_qty),0) FROM locked_inventory_reservations WHERE inventory_item_id=delta.inventory_item_id))
                OR (EXISTS (SELECT 1 FROM reservation_updates) AND -delta.on_hand_qty_change > (SELECT COALESCE(SUM(reserved_qty),0) FROM locked_inventory_reservations WHERE inventory_item_id=delta.inventory_item_id))

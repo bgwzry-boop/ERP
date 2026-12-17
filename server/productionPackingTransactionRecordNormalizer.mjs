@@ -364,6 +364,7 @@ export function normalizeInventoryItem(record) {
       inventoryKey: String(record.inventoryKey ?? ""), size: String(record.size),
       standardColorId: String(record.standardColorId ?? ""), color: String(record.color ?? ""),
       handle: String(record.handle ?? record.handleType ?? ""), handleType: String(record.handle ?? record.handleType ?? ""),
+      handleColor: String(record.handleColor ?? record.handle_color ?? ""),
       style: String(record.style ?? ""), zone: String(record.zone ?? ""),
       state: String(record.state ?? record.inventoryState ?? ""), inventoryState: String(record.state ?? record.inventoryState ?? ""),
       trustLevel: String(record.trustLevel ?? ""),

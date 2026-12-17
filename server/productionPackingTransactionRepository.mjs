@@ -1,3 +1,4 @@
+import { finishedHandleKey } from "../shared/finishedGoodsAvailability.js";
 import { normalizeOrderType, isStockOrderType, isReplenishmentRow } from "../shared/orderRouting.js";
 import { createPackageGroupRepository } from "./packageGroupRepository.mjs";
 import { createLocalSilkScreenClaimRepository, createPostgresSilkScreenClaimRepository } from "./silkScreenTaskClaimRepository.mjs";
@@ -999,12 +1000,12 @@ function buildProductionWriteGuardCtes({ productionTask, orderLine, inventoryAdj
   FOR UPDATE
 ),
 locked_order_line AS MATERIALIZED (
-  SELECT id, revision, size, bag_color, handle_type, style, order_type FROM order_lines
+  SELECT id, revision, size, bag_color, handle_type, handle_color, style, order_type FROM order_lines
   WHERE id = ${parameters.text(orderLine?.orderLineId ?? productionTask.orderLineId)}
   FOR UPDATE
 ),
 locked_inventory_items AS MATERIALIZED (
-  SELECT id, revision, on_hand_qty, reserved_qty FROM inventory_items
+  SELECT id, revision, on_hand_qty, reserved_qty, handle_color, handle_color_review_required FROM inventory_items
   WHERE id = ANY(${parameters.textArray(inventoryIds)})
   FOR UPDATE
 ),
@@ -1037,6 +1038,9 @@ write_guard AS MATERIALIZED (
     'ERP_PRODUCTION_TASK_CONCURRENCY_CONFLICT'
   )
   AND erp_require(${orderLineCondition}, 'ERP_ORDER_LINE_CONCURRENCY_CONFLICT')
+  AND erp_require(NOT EXISTS (SELECT 1 FROM locked_inventory_items item CROSS JOIN locked_order_line line
+      WHERE item.handle_color_review_required OR item.handle_color IS DISTINCT FROM erp_goods_handle_key(line.bag_color, line.handle_color)),
+    'ERP_INVENTORY_CONCURRENCY_CONFLICT')
   ${previousQualifiedQty === undefined ? "" : `AND erp_require(
     (SELECT COALESCE(sum(report.qualified_qty), 0) FROM workshop_reports report
       WHERE report.production_task_id = ${parameters.text(productionTask.productionTaskId)}
@@ -1044,14 +1048,16 @@ write_guard AS MATERIALIZED (
     'ERP_PRODUCTION_TASK_CONCURRENCY_CONFLICT')`}
   ${newInventoryItem ? `AND erp_require(
     EXISTS (SELECT 1 FROM locked_order_line WHERE size = ${parameters.text(newInventoryItem.size)}
-      AND bag_color = ${parameters.text(newInventoryItem.color)} AND handle_type = ${parameters.text(newInventoryItem.handle)}
+      AND erp_goods_color_name(bag_color) = ${parameters.text(newInventoryItem.color)} AND handle_type = ${parameters.text(newInventoryItem.handle)}
+      AND erp_goods_handle_key(bag_color, handle_color) = ${parameters.text(newInventoryItem.handleColor ?? "")}
       AND style = ${parameters.text(newInventoryItem.style)}
       AND order_type = ANY(${parameters.textArray(["stock", "stock_plain", "stock_printed", "laminated_plain", "laminated_printed", "replenishment", "现货", "现货有货", "现货缺货", "现货通货", "标准通货", "印刷通货"])}))
-    AND EXISTS (SELECT 1 FROM standard_colors WHERE id = ${parameters.text(newInventoryItem.standardColorId)} AND name = ${parameters.text(newInventoryItem.color)} AND enabled = true)
+    AND EXISTS (SELECT 1 FROM standard_colors WHERE id = ${parameters.text(newInventoryItem.standardColorId)} AND erp_goods_color_name(name) = ${parameters.text(newInventoryItem.color)} AND enabled = true)
     AND NOT EXISTS (SELECT 1 FROM inventory_items item LEFT JOIN standard_colors color ON color.id = item.standard_color_id
       WHERE item.id = ${parameters.text(newInventoryItem.id)} OR item.inventory_key = ${parameters.text(newInventoryItem.inventoryKey)}
-      OR (item.size = ${parameters.text(newInventoryItem.size)} AND color.name = ${parameters.text(newInventoryItem.color)}
+      OR (item.size = ${parameters.text(newInventoryItem.size)} AND erp_goods_color_name(color.name) = ${parameters.text(newInventoryItem.color)}
         AND item.handle_type = ${parameters.text(newInventoryItem.handle)} AND item.style = ${parameters.text(newInventoryItem.style)}
+        AND item.handle_color = ${parameters.text(newInventoryItem.handleColor ?? "")}
         AND item.inventory_state NOT LIKE '%待处理%' AND item.inventory_state NOT LIKE '%报废%')),
     'ERP_INVENTORY_CONCURRENCY_CONFLICT')` : ""}
   ${validateMachine ? `AND erp_require(EXISTS (SELECT 1 FROM machines WHERE id = ${parameters.text(productionTask.machineId)} AND enabled = true AND status = 'active' AND machine_type = ${parameters.text(productionTask.taskType === "制袋" ? "bag_making" : productionTask.taskType === "丝印" ? "screen_printing" : "unsupported")} FOR SHARE), 'ERP_PRODUCTION_MACHINE_NOT_AVAILABLE_CONFLICT')` : ""}
@@ -1226,6 +1232,13 @@ function assertProductionStage(input) {
   const externalPrint = normalizeOrderType(input.orderLine?.orderType) === "external_print";
   const noStockEffects = !input.newInventoryItem && !(input.inventoryAdjustments ?? []).length && !(input.inventoryReservations ?? []).length && !(input.inventoryLedgerEntries ?? []).length;
   const createdItem = input.newInventoryItem;
+  const original = input.workspace?.orderLines?.find(row => (row.orderLineId ?? row.id) === lineId) ?? input.orderLine;
+  const handleKey = finishedHandleKey(original);
+  const adjusted = (input.inventoryAdjustments ?? []).map(change => (input.workspace?.inventories ?? [])
+    .find(item => (item.inventoryItemId ?? item.id) === change.inventoryItemId));
+  if ([createdItem, ...adjusted].some(item => item && (handleKey === null || item.handleColorReviewRequired || finishedHandleKey(item) !== handleKey))) {
+    throw contractError("ERP_INVENTORY_CONCURRENCY_CONFLICT");
+  }
   if (createdItem && (task.taskType !== "制袋" || !isStockOrderType(input.orderLine?.orderType)
     || createdItem.onHandQty !== input.workshopReport?.qualifiedQty
     || createdItem.reservedQty !== (isReplenishmentRow(input.orderLine) ? 0 : input.workshopReport?.qualifiedQty)

@@ -36,6 +36,7 @@ export function buildDriverDeliveryTask(workspace = {}, fulfillment, options = {
     packingGroupAnchorId: packageAnchorId(fulfillment),
     groupLoadingComplete: Boolean(packageAnchorId(fulfillment) && fulfillment.loadedAt),
     driverTaskId: fulfillmentId,
+    revision: Number(fulfillment.revision ?? 1),
     fulfillmentId,
     driverId: firstText(dispatch.driverId, fulfillment.driverId, options.driverId),
     orderLineId,

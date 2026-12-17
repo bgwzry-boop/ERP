@@ -1,5 +1,5 @@
 import { normalizeInventoryHoldTimestamp } from "../../shared/inventoryHoldTime.js";
-import { isEligibleFinishedGoods } from "../../shared/finishedGoodsAvailability.js";
+import { isEligibleFinishedGoods, matchesFinishedColors, finishedHandleKey } from "../../shared/finishedGoodsAvailability.js";
 import { createHash } from "node:crypto";
 import { loadMiniappDraftLockedPricing, applyMiniappDraftLockedPricing } from "../miniapp/miniappDraftLockedPricing.mjs";
 import { buildInventoryIntentsFromRecognition } from "../inventoryIntentDomain.mjs";
@@ -7,7 +7,7 @@ import { assertOrderDraftSplitPlan, buildOrderDraftSplitPlan } from "../orderDra
 import { buildOrderDraftQueuePlan } from "../orderDraftQueueDomain.mjs";
 import { buildIdempotencyRequestHash } from "../idempotency.mjs";
 import { getPendingDraftFieldReviews, mergePersistedDraftFieldReviews } from "../../shared/orderDraftFieldReview.mjs";
-import { normalizeOrderType, requiresProductionOrderType } from "../../shared/orderRouting.js";
+import { normalizeOrderType, requiresProductionOrderType, isStockOrderType } from "../../shared/orderRouting.js";
 import { INCOMING_ROLLS_QTY_BASIS, incomingRollCountOf, isValidIncomingRollsLine } from "../../shared/externalPrintQuantity.js";
 import { customerWithAddresses, resolveDeliveryAddress } from "../../shared/deliveryAddress.js";
 import { detectMessageCustomer } from "../../shared/orderMessageCustomer.js";
@@ -457,6 +457,8 @@ export function createOrderDraftCommandService(dependencies = {}) {
     const artworkError = await verifyOfficeArtwork(workspace, draftId, cancellation.activeLines);
     if (artworkError) return artworkError;
     try {
+      const unknownHandle = cancellation.activeLines.find(line => isStockOrderType(line.orderType) && finishedHandleKey(line) === null);
+      if (unknownHandle) return businessError(422, "ORDER_HANDLE_COLOR_REVIEW_REQUIRED", "请先核实提手颜色，在「更多」中填写厂内标准色。");
       const quote = await buildOfficeDraftPricingQuote({ workspace, draft: previous, rows: cancellation.activeLines, body, operatorId, actionPermissions, now: nowIso(now) });
       quote.excludedDraftLineIds = cancellation.cancelledDraftLineIds;
       const holds = resolveTemporaryHoldConversions(workspace, cancellation.activeLines);
@@ -1715,8 +1717,10 @@ export function createOrderDraftCommandService(dependencies = {}) {
         return { error: businessError(409, "TEMPORARY_HOLD_INTENT_MISMATCH", "The temporary hold source intent does not match the order line.") };
       }
       const inventoryItem = findInventoryItem(workspace, reservation.inventoryItemId);
-      if (!inventoryItem || !doesInventoryItemMatchLine(inventoryItem, line)) {
-        return { error: businessError(409, "TEMPORARY_HOLD_SPEC_MISMATCH", "The order specification does not match the held inventory item.") };
+      const heldSpec = reservation.metadata?.candidate;
+      if (!inventoryItem || !doesInventoryItemMatchLine(inventoryItem, line)
+        || (heldSpec?.handleColor && !matchesFinishedColors(inventoryItem, heldSpec))) {
+        return { error: businessError(409, "TEMPORARY_HOLD_SPEC_MISMATCH", "订单和留货库存的规格、袋色或提手颜色不一致，请核实。") };
       }
       if (!isEligibleFinishedGoods(inventoryItem)) {
         return { error: businessError(409, "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED", "留货所在库位的库存需要复核，请先核对后再转订单。") };
@@ -1729,7 +1733,7 @@ export function createOrderDraftCommandService(dependencies = {}) {
   function doesInventoryItemMatchLine(inventoryItem, line) {
     const normalize = (value) => String(value ?? "").trim();
     return normalize(inventoryItem.size) === normalize(line.size)
-      && normalize(inventoryItem.color) === normalize(line.color)
+      && matchesFinishedColors(inventoryItem, line)
       && (!normalize(line.handle) || normalize(inventoryItem.handle ?? inventoryItem.handleType) === normalize(line.handle))
       && (!normalize(line.style) || normalize(inventoryItem.style) === normalize(line.style));
   }

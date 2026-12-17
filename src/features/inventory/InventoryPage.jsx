@@ -1,3 +1,4 @@
+import { finishedColorLabel, matchesFinishedColors } from "../../../shared/finishedGoodsAvailability.js";
 import { inventoryCorrectionReasonOptions } from "../../domain/inventoryCorrectionReasons.js";
 import { resolveTemporaryHoldCandidate, toShanghaiExpiryIso, formatInventoryLedgerTime } from "../../domain/inventoryHoldPresentation.js";
 import { useState } from "react";
@@ -304,7 +305,7 @@ export function InventoryPage({
               tone: getStockTone(row),
               onClick: () => setSelectedStockId(row.id),
               cells: [
-                  <InventoryCell primary={`${row.size} / ${row.color}`} secondary={row.handle} />,
+                  <InventoryCell primary={`${row.size} / ${finishedColorLabel(row)}`} secondary={row.handle} />,
                   <InventoryCell primary={row.style} secondary={row.zone} />,
                   <StatusPill tone={getStockStateTone(getStockStateGroup(row))}>{getStockStateGroup(row)}</StatusPill>,
                   <InventoryQuantity value={row.inStock} />,
@@ -319,7 +320,7 @@ export function InventoryPage({
           <DataState title="没有匹配的库存键" detail="调整筛选条件或重置筛选后重试。" />
         )}
       </OperationalPanel>
-      <DetailPane className="inventory-detail-pane" title="库存明细" subtitle={hasVisibleInventory ? `${selected.size} ${selected.color} ${selected.handle} ${selected.style}` : "当前筛选无结果"}>
+      <DetailPane className="inventory-detail-pane" title="库存明细" subtitle={hasVisibleInventory ? `${selected.size} ${finishedColorLabel(selected)} ${selected.handle} ${selected.style}` : "当前筛选无结果"}>
         {hasVisibleInventory ? (
           <div className="inventory-detail-scroll">
         <div className="inventory-detail-overview">
@@ -330,7 +331,7 @@ export function InventoryPage({
           <div className="inventory-detail-product">
             <div>
               <span>库存规格</span>
-              <strong>{selected.size} / {selected.color}</strong>
+              <strong>{selected.size} / {finishedColorLabel(selected)}</strong>
               <small>{selected.handle} / {selected.style} / {selected.zone}</small>
             </div>
             <dl>
@@ -714,7 +715,7 @@ export function InventoryPage({
           {similarStocks.length ? (
             <ul className="reference-list">
               {similarStocks.map((item) => (
-                <li key={item.id}>{item.color} / {item.zone} / 可用 {availableQty(item)} 个 / {getStockTrustLabel(item)}</li>
+                <li key={item.id}>{finishedColorLabel(item)} / {item.zone} / 可用 {availableQty(item)} 个 / {getStockTrustLabel(item)}</li>
               ))}
             </ul>
           ) : (
@@ -1027,7 +1028,7 @@ function inventoryMatchesHoldCandidate(item, candidate) {
   const same = (left, right) => String(left ?? "").trim() === String(right ?? "").trim();
   const optional = (left, right) => !String(right ?? "").trim() || same(left, right);
   return same(item.size, candidate.size)
-    && same(item.color, candidate.color ?? candidate.bagColor)
+    && matchesFinishedColors(item, candidate)
     && optional(item.handle ?? item.handleType, candidate.handle ?? candidate.handleType)
     && optional(item.style, candidate.style);
 }
@@ -1036,7 +1037,7 @@ function formatHoldCandidate(candidate) {
   return [
     candidate.product || candidate.productName,
     candidate.size,
-    candidate.color || candidate.bagColor,
+    finishedColorLabel(candidate),
     candidate.handle || candidate.handleType,
     candidate.style,
     candidate.qty ? `${candidate.qty} 个` : "数量待确认",
@@ -1045,7 +1046,7 @@ function formatHoldCandidate(candidate) {
 
 function formatHoldInventoryItem(item) {
   if (!item) return "库存项待确认";
-  return [item.size, item.color, item.handle || item.handleType, item.style, item.zone].filter(Boolean).join(" / ");
+  return [item.size, finishedColorLabel(item), item.handle || item.handleType, item.style, item.zone].filter(Boolean).join(" / ");
 }
 
 function formatInventoryCorrectionTime(value) {

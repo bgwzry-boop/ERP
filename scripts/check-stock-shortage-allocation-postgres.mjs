@@ -9,6 +9,7 @@ import { mapApiOrderLineToLocal } from "../src/services/officeOrderPoolApiClient
 import { mapApiFulfillmentToLocal } from "../src/services/officeFulfillmentSelectors.js";
 import { buildStockPickingSlip, selectConfirmedStockLines } from "../src/domain/stockPickingSlip.js";
 import { checkFinishedGoodsTrust } from "./helpers/checkFinishedGoodsTrust.mjs";
+import { checkFinishedGoodsHandleColor } from "./helpers/checkFinishedGoodsHandleColor.mjs";
 
 const runtime = await startLivePostgres();
 let pool;
@@ -207,6 +208,7 @@ try {
   assert.deepEqual(ledger.map(row => [row.qty_before,row.qty_after]), [[0,120],[120,180]]);
 
   await checkFinishedGoodsTrust({ pool, query, api, insertStock, quoteOrder, confirmBody, confirm });
+  await checkFinishedGoodsHandleColor({ pool, query, api, confirmBody, confirm });
 
   console.log("Formal signed API and isolated PostgreSQL: partial shortage 600/400, both picking-slip paths and ordinary pickup, independent packing, original price conservation, multi-bin reserves, ship-available cancellation, split-group competition, and concurrent rollback passed.");
 } finally {

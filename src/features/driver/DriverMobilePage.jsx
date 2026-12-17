@@ -1,4 +1,5 @@
 import { findDriverDeliveryExceptionReason } from "../../../shared/driverDeliveryExceptionReasons.js";
+import { needsDeliveryRetake } from "../../../shared/deliveryEvidenceSnapshot.js";
 import { useEffect, useRef, useState } from "react";
 import {
   AppstoreOutlined,
@@ -71,7 +72,7 @@ const MOBILE_VIEWS = [
 
 export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId, meta = {}, onAction, helpers }) {
   const { currentUser, getUiActionState, statusTone } = helpers;
-  const [view, setView] = useState("待送货");
+  const [chosenView, setView] = useState(null);
   const [mobileView, setMobileView] = useState("current");
   const [detailView, setDetailView] = useState("装车");
   const [taskInputs, setTaskInputs] = useState({});
@@ -84,14 +85,19 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
   const deliveryCompletionConfirmationRef = useRef(null);
   const deliveryCompletionTriggerRef = useRef(null);
   const restoreDeliveryCompletionTriggerFocusRef = useRef(false);
-  const visibleTasks = tasks.filter((task) => view === "全部" || task.status === view);
+  const retakes = tasks.filter(needsDeliveryRetake);
+  // Tasks may arrive after the first render. Respect an explicit filter.
+  const view = chosenView ?? (retakes.length ? "需重拍" : "待送货");
+  const visibleTasks = tasks.filter(task => view === "全部" || (needsDeliveryRetake(task) ? view === "需重拍" : task.status === view));
   const selectedTask =
     visibleTasks.find((item) => item.fulfillmentId === selectedTaskId) ??
     visibleTasks[0] ??
     null;
   const currentInput = taskInputs[selectedTask?.fulfillmentId] ?? {};
-  const watermarkedPhotoFile = currentInput.watermarkedPhotoFile ?? null;
-  const signaturePhotoFile = currentInput.signaturePhotoFile ?? null;
+  const retake = needsDeliveryRetake(selectedTask);
+  const evidenceVersion = retake ? selectedTask.revision : null;
+  const watermarkedPhotoFile = currentInput.watermarkedPhotoFileRevision === evidenceVersion ? currentInput.watermarkedPhotoFile : null;
+  const signaturePhotoFile = currentInput.signaturePhotoFileRevision === evidenceVersion ? currentInput.signaturePhotoFile : null;
   const watermarkedPhotoAttachmentId = currentInput.watermarkedPhotoAttachmentId ?? selectedTask?.watermarkedPhotoAttachmentId ?? "";
   const signaturePhotoAttachmentId = currentInput.signaturePhotoAttachmentId ?? selectedTask?.signaturePhotoAttachmentId ?? "";
   const watermarkedPhotoAttached =
@@ -159,7 +165,8 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
   const stats = [
     ["待送货", tasks.filter((item) => item.status === "待送货").length, "warning"],
     ["配送中", tasks.filter((item) => item.status === "配送中").length, "blue"],
-    ["已完成", tasks.filter((item) => item.status === "已完成").length, "success"],
+    ["已完成", tasks.filter((item) => item.status === "已完成" && !needsDeliveryRetake(item)).length, "success"],
+    ...(retakes.length ? [["需重拍", retakes.length, "danger"]] : []),
     ["异常", tasks.filter((item) => item.status === "送货异常").length, "danger"],
   ];
   const deviceReadiness = getDriverDeviceReadiness();
@@ -204,9 +211,9 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
   }, [selectedTask?.fulfillmentId]);
 
   useEffect(() => {
-    setDetailView(getDriverDefaultDetailView(selectedTask?.status));
+    setDetailView(retake ? "送达" : getDriverDefaultDetailView(selectedTask?.status));
     setDeliveryCompletionConfirmation(null);
-  }, [selectedTask?.fulfillmentId, selectedTask?.status]);
+  }, [selectedTask?.fulfillmentId, selectedTask?.status, retake, evidenceVersion]);
 
   useEffect(() => {
     if (deliveryCompletionConfirmation) {
@@ -231,6 +238,7 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
       [selectedTask.fulfillmentId]: {
         ...(current[selectedTask.fulfillmentId] ?? {}),
         [field]: value,
+        ...(["watermarkedPhotoFile", "signaturePhotoFile"].includes(field) ? { [field + "Revision"]: evidenceVersion } : {}),
       },
     }));
   }
@@ -796,8 +804,8 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
         [taskId]: {
           ...(current[taskId] ?? {}),
           watermarkedPhotoFile: photo.file,
+          watermarkedPhotoFileRevision: evidenceVersion,
           watermarkedPhotoAttached: true,
-          watermarkedPhotoAttachmentId: "",
           deliveryPhotoCameraStatus: `已拍照：${photo.fileName}`,
           deliveryPhotoCameraStatusTone: "success",
         },
@@ -937,7 +945,7 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
     returnToDeliveryCompletionEdit();
   }
 
-  const pendingCount = tasks.filter((task) => !["已完成", "已交付"].includes(task.status)).length;
+  const pendingCount = tasks.filter(task => needsDeliveryRetake(task) || !["已完成", "已交付"].includes(task.status)).length;
 
   function openDriverFunction(nextDetailView) {
     setDetailView(nextDetailView);
@@ -957,7 +965,7 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
         <PanelHeader
           title="送货任务"
           summary={`${meta.total ?? tasks.length} 条`}
-          actions={<Segmented ariaLabel="司机任务状态" value={view} onChange={setView} items={["待送货", "配送中", "已完成", "送货异常", "全部"]} />}
+          actions={<Segmented ariaLabel="司机任务状态" value={view} onChange={setView} items={["待送货", "配送中", ...(retakes.length || view === "需重拍" ? ["需重拍"] : []), "已完成", "送货异常", "全部"]} />}
         />
         <DriverTaskList
           stats={stats}
@@ -1104,7 +1112,7 @@ export function DriverMobilePage({ tasks = [], selectedTaskId, setSelectedTaskId
           <div>
             <button disabled={!selectedTask} onClick={() => openDriverFunction("路线")} type="button"><EnvironmentOutlined /><strong>今日路线</strong><span>{tasks.length} 单</span></button>
             <button disabled={!selectedTask} onClick={() => openDriverFunction("装车")} type="button"><CarOutlined /><strong>装车核对</strong><span>{tasks.filter((task) => task.status === "待送货").length} 单</span></button>
-            <button disabled={!selectedTask} onClick={() => openDriverFunction("送达")} type="button"><CheckCircleOutlined /><strong>送达回单</strong><span>{tasks.filter((task) => task.status === "配送中").length} 单</span></button>
+            <button disabled={!selectedTask} onClick={() => openDriverFunction("送达")} type="button"><CheckCircleOutlined /><strong>送达回单</strong><span>{tasks.filter(task => task.status === "配送中" || needsDeliveryRetake(task)).length} 单</span></button>
             <button disabled={!selectedTask} onClick={() => openDriverFunction("设备")} type="button"><SafetyCertificateOutlined /><strong>设备检查</strong><span>定位/相机</span></button>
             <button disabled={!selectedTask} onClick={() => openDriverFunction("记录")} type="button"><UnorderedListOutlined /><strong>任务记录</strong><span>查看</span></button>
           </div>

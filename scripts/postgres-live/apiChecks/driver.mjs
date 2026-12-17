@@ -114,7 +114,8 @@ export async function checkDriverApi(runtime, { baseUrl, headers, driverHeaders,
   });
   postgresAssertions.assertColdStartAfterDriverLoad({ coldStartAfterDriverLoad, driverLoadAt, driverLoadRemark });
 
-  const driverCompletedAt = "2026-07-02T10:20:00.000Z";
+  const phoneTime = "2030-07-02T10:20:00.000Z";
+  const submittedAfter = Date.now();
   const driverCompleteRemark = "postgres live driver complete check";
   const driverWatermarkAttachment = await postJson(
     baseUrl,
@@ -180,7 +181,7 @@ export async function checkDriverApi(runtime, { baseUrl, headers, driverHeaders,
       signaturePhotoAttachmentId: driverSignatureAttachment.attachmentId,
       receiverName: "客户仓管",
       paperNoteStatus: "已交回",
-      completedAt: driverCompletedAt,
+      completedAt: phoneTime,
       remark: driverCompleteRemark,
     },
     { headers: driverHeaders },
@@ -197,6 +198,9 @@ export async function checkDriverApi(runtime, { baseUrl, headers, driverHeaders,
   postgresAssertions.assertColdStartAfterDriverComplete({ coldStartAfterDriverComplete, driverLoadAt, driverCompleteRemark, driverWatermarkAttachment });
 
   const evidenceBeforeRetake=await getJson(baseUrl,"/api/fulfillments/F008",{headers});
+  const driverCompletedAt = new Date(queryJson("SELECT json_build_object('at', delivered_at) AS result FROM fulfillment_records WHERE id='F008'").at).toISOString();
+  assert.ok(Date.parse(driverCompletedAt) >= submittedAfter && Date.parse(driverCompletedAt) <= Date.now(),
+    "Delivery is posted at server confirmation, never a future phone time");
   const apiDeliveryEvidenceRetake = await postJson(
     baseUrl,
     "/api/fulfillments/F008/delivery-evidence-review",
@@ -250,6 +254,7 @@ export async function checkDriverApi(runtime, { baseUrl, headers, driverHeaders,
       signaturePhotoAttachmentId:driverSignatureAttachment.attachmentId,
       paperNoteStatus:"已交回",
       watermarkedPhotoAttachmentId: driverRetakeAttachment.attachmentId,
+      expectedEvidence: deliveryEvidenceSnapshot(apiDeliveryEvidenceRetake.task),
       watermarkId: "WM-LIVE-DRIVER-F008-RETAKE",
       watermarkText: "李四电商 / 厚街客户仓 / 补拍水印 WM-LIVE-DRIVER-F008-RETAKE",
       watermarkCapturedAt: driverRetakeSubmittedAt,

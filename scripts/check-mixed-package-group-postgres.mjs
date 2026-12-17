@@ -1,4 +1,5 @@
 import { confirmFixtureStockPreparation } from "./helpers/confirmFixtureStockPreparation.mjs";
+import { checkLoadedDeliveryEvidence } from "./helpers/checkLoadedDeliveryEvidence.mjs";
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import pg from 'pg';
@@ -123,6 +124,7 @@ try {
  const persisted=(await pool.query("SELECT status,loaded_at::text AS at,loaded_by FROM fulfillment_records WHERE packing_group_anchor_id='F002'")).rows;assert.equal(new Set(persisted.map(f=>f.at)).size,1);assert.ok(persisted.every(f=>f.status==='配送中'&&f.loaded_by==='U-DRIVER-A'));
  assert.deepEqual(await load(corrected.packageIds),loaded);assert.equal((await pool.query("SELECT count(*)::int AS n FROM operation_logs WHERE action='driver_load_package_group'")).rows[0].n,1);
  tasks=await driverRead.listDriverDeliveryTasks({operatorId:'U-DRIVER-A'});assert.equal(tasks.items.find(t=>t.fulfillmentId==='F-MIX-B').packageCount,0);assert.match(tasks.items.find(t=>t.fulfillmentId==='F-MIX-B').packageSummary,/同组已装车/);
+ await checkLoadedDeliveryEvidence({pool,client,preparePrint,driverRead,service:services.fulfillmentActionCommandService});
  // A legacy ordinary paper still says 1200 after a durable 1000 decision.
  // Requesting 1200 must fail at BOTH service and transaction boundaries.
  await pool.query(`INSERT INTO order_lines SELECT (jsonb_populate_record(NULL::order_lines,to_jsonb(l)||'{"id":"LINE-OLD-PAPER","biz_no":"LINE-OLD-PAPER","original_qty":1200,"line_status":"待出库"}'::jsonb)).* FROM order_lines l WHERE id='ORD-0629-002-01';

@@ -1,7 +1,7 @@
 import { assertLocalOfficePricingQuote, buildOfficePricingConfirmationCtes } from "./orderPricingConfirmation.mjs";
 import { normalizeInventoryHoldTimestamp } from "../shared/inventoryHoldTime.js";
 import { eligibleFinishedGoodsSql } from "./finishedGoodsAvailabilitySql.mjs";
-import { availableFinishedGoodsQty, isEligibleFinishedGoods } from "../shared/finishedGoodsAvailability.js";
+import { availableFinishedGoodsQty, isEligibleFinishedGoods, finishedHandleKey } from "../shared/finishedGoodsAvailability.js";
 import { isDeepStrictEqual } from "node:util";
 import { buildMiniappConfirmationSourceGuard, validateMiniappConfirmationSource } from "./miniapp/miniappConfirmationSource.mjs";
 import { resolveStoreMode } from "./storeMode.mjs";
@@ -69,7 +69,7 @@ export function createLocalOrderConfirmationTransactionRepository() {
       const inventoryReservations = normalizeInventoryReservations(input.inventoryReservations);
       const shortageCancellationIntents = normalizeInventoryIntents(input.shortageCancellationIntents);
       validateLocalTemporaryHoldConversions(input.workspace, inventoryReservations);
-      validateLocalInventoryAllocations(input.workspace, inventoryReservations);
+      validateLocalInventoryAllocations(input.workspace, inventoryReservations, input.orderLines);
       const orders = normalizeOriginalOrders(input.orders ?? [input.order]);
       const transaction = normalizeOrderConfirmationTransactionResult({
         orderDraft,
@@ -362,7 +362,7 @@ inserted_order_draft_lines AS (
   ${buildInsertOrderDraftLinesSql(orderDraft, parameters)}
 ),
 inventory_deltas AS MATERIALIZED (
-  ${buildInventoryReservationDeltasSql(inventoryReservations, parameters)}
+  ${buildInventoryReservationDeltasSql(inventoryReservations, parameters, orderLines)}
 ),
 temporary_hold_inputs AS MATERIALIZED (
   ${buildTemporaryHoldConversionsSql(inventoryIntentConversions, parameters)}
@@ -376,7 +376,7 @@ locked_temporary_holds AS MATERIALIZED (
 ),
 locked_inventory_items AS MATERIALIZED (
   SELECT item.id, item.on_hand_qty, item.reserved_qty, item.revision,
-    ${eligibleFinishedGoodsSql("item")} AS eligible,
+    (${eligibleFinishedGoodsSql("item")} AND item.handle_color = ALL(delta.handle_keys)) AS eligible,
     COALESCE(item.waiting_pickup_locked_qty, 0) AS waiting_pickup_locked_qty,
     COALESCE(item.pending_handling_qty, 0) AS pending_handling_qty,
     delta.reserved_qty AS requested_qty, delta.expected_revision
@@ -987,7 +987,13 @@ function applyWorkspaceInventoryReservations(workspace, inventoryReservations) {
   });
 }
 
-function validateLocalInventoryAllocations(workspace, reservations) {
+function reservedHandleKey(record, orderLines) {
+  const line = orderLines.find(row => (row.orderLineId ?? row.id) === record.orderLineId);
+  if (!line || finishedHandleKey(line) === null) throw Object.assign(new Error("请先核实订单提手颜色。"), { statusCode: 409, code: "ERP_INVENTORY_CONCURRENCY_CONFLICT" });
+  return finishedHandleKey(line);
+}
+
+function validateLocalInventoryAllocations(workspace, reservations, orderLines = []) {
   const itemIds = new Set(reservations.map(row => row.inventoryItemId));
   for (const id of itemIds) {
     const item = (workspace.inventories ?? []).find(row => (row.id ?? row.inventoryItemId) === id);
@@ -995,6 +1001,7 @@ function validateLocalInventoryAllocations(workspace, reservations) {
     const needed = selected.reduce((sum, row) => sum + row.inventoryDeltaQty, 0);
     const available = item && availableFinishedGoodsQty(item);
     if (!item || !isEligibleFinishedGoods(item) || !Number.isSafeInteger(available) || needed > available
+      || selected.some(row => finishedHandleKey(item) !== reservedHandleKey(row, orderLines))
       || selected.some(row => row.expectedInventoryRevision !== undefined && row.expectedInventoryRevision !== item.revision)) {
       throw Object.assign(new Error("库存已变化，请刷新库存后再确认。"), { statusCode: 409, code: "ERP_INVENTORY_CONCURRENCY_CONFLICT" });
     }
@@ -1576,18 +1583,19 @@ RETURNING json_build_object(
 ) AS result`;
 }
 
-function buildInventoryReservationDeltasSql(records, parameters) {
+function buildInventoryReservationDeltasSql(records, parameters, orderLines) {
   if (records.length === 0) {
-    return "SELECT NULL::text AS inventory_item_id, 0::integer AS reserved_qty, NULL::integer AS expected_revision WHERE false";
+    return "SELECT NULL::text AS inventory_item_id, 0::integer AS reserved_qty, NULL::integer AS expected_revision, NULL::text[] AS handle_keys WHERE false";
   }
   const values = records
-    .map((record) => `(${parameters.text(record.inventoryItemId)}, ${parameters.integer(record.inventoryDeltaQty)}, ${parameters.nullableInteger(record.expectedInventoryRevision)})`)
+    .map((record) => `(${parameters.text(record.inventoryItemId)}, ${parameters.integer(record.inventoryDeltaQty)}, ${parameters.nullableInteger(record.expectedInventoryRevision)}, ${parameters.text(reservedHandleKey(record, orderLines))})`)
     .join(",\n");
   // 临时留货转订单不增加占用，但仍须锁定并复核原库位。零增量仅排除在 UPDATE 之外。
-  return `SELECT inventory_item_id, SUM(reserved_qty)::integer AS reserved_qty, MAX(expected_revision) AS expected_revision
+  return `SELECT inventory_item_id, SUM(reserved_qty)::integer AS reserved_qty, MAX(expected_revision) AS expected_revision,
+       array_agg(handle_key) AS handle_keys
 FROM (VALUES
 ${values}
-) AS raw(inventory_item_id, reserved_qty, expected_revision)
+) AS raw(inventory_item_id, reserved_qty, expected_revision, handle_key)
 GROUP BY inventory_item_id`;
 }
 

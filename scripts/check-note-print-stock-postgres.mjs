@@ -101,9 +101,17 @@ try {
 
   // 1) 有占用：确认打出来按占用扣 300，重复确认不再扣
   await prepareStock("F-NP-1", "np-prep-1");
+  await pool.query("UPDATE inventory_items SET handle_color='黑色' WHERE id='INV-NP-1'");
+  assert.equal((await print("F-NP-1", "np-mismatched-handle")).code, "FULFILLMENT_NOTE_NOT_READY",
+    "原占用指向错误提手颜色时，备货登记不能代替实物核验");
+  await pool.query("UPDATE inventory_items SET handle_color='' WHERE id='INV-NP-1'");
   const first = await print("F-NP-1", "np-print-1");
   assert.ok(first.printJob, JSON.stringify(first));
   assert.deepEqual(await stock(), { on_hand_qty: 1000, reserved_qty: 500 }, "只是排队打印还不扣");
+  await pool.query("UPDATE inventory_items SET handle_color_review_required=true WHERE id='INV-NP-1'");
+  assert.equal((await confirm(first.printJob.printJobId, "np-review-handle")).code, "FULFILLMENT_NOTE_NOT_READY");
+  assert.deepEqual(await stock(), { on_hand_qty: 1000, reserved_qty: 500 }, "打印后发现旧库混色风险，保持原库存及占用");
+  await pool.query("UPDATE inventory_items SET handle_color_review_required=false WHERE id='INV-NP-1'");
   const confirmed = await confirm(first.printJob.printJobId, "np-confirm-1");
   assert.ok(confirmed.printJob, JSON.stringify(confirmed));
   assert.deepEqual(await stock(), { on_hand_qty: 700, reserved_qty: 200 }, "确认打出来扣在库 300、释放占用 300");

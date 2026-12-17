@@ -1,4 +1,5 @@
 import { StatusPill } from "../../shared/ui/operational.jsx";
+import { hasNewDeliveryPhoto, needsDeliveryRetake } from "../../../shared/deliveryEvidenceSnapshot.js";
 
 export function DriverDeliveryStage({
   task,
@@ -36,18 +37,24 @@ export function DriverDeliveryStage({
   onCaptureDeliveryPhoto,
 }) {
   const signatureReady = signatureStatus === "signed" ? signaturePhotoAttached : signatureStatus === "unsigned" && Boolean(unsignedReason.trim());
+  const retake = needsDeliveryRetake(task);
+  const missingRetake = retake && !hasNewDeliveryPhoto(task, { watermarkedPhotoFile, signaturePhotoFile, signatureStatus });
   return (
     <section className="detail-section mobile-role-stage driver-delivery-stage">
       <h3>送达凭证</h3>
+      {retake ? <div role="status">
+        <strong>需重拍 · {task.deliveryEvidenceIssueReason || "请核对退回要求"}</strong>
+        <p>只补拍有问题的照片，其余有效照片保留。</p>
+      </div> : null}
       <div className="action-row mobile-role-stage-actions driver-stage-action-bar">
         <button
           className="primary-action"
-          disabled={completeState.disabled || task.status !== "配送中" || !watermarkedPhotoAttached || !signatureReady || !paperNoteStatus || Boolean(deliveryCompletionConfirmation)}
+          disabled={completeState.disabled || (!retake && task.status !== "配送中") || missingRetake || !watermarkedPhotoAttached || !signatureReady || !paperNoteStatus || Boolean(deliveryCompletionConfirmation)}
           ref={deliveryCompletionTriggerRef}
-          title={completeState.title || (task.status !== "配送中" ? "配送中任务才能提交送达" : !watermarkedPhotoAttached ? "完成送货必须有水印照片" : "")}
+          title={completeState.title || (missingRetake ? "请先补拍照片" : !retake && task.status !== "配送中" ? "配送中任务才能提交送达" : !watermarkedPhotoAttached ? "完成送货必须有水印照片" : "")}
           onClick={() => onSubmit("提交送达")}
         >
-          提交送达
+          {retake ? "提交补拍" : "提交送达"}
         </button>
       </div>
       {deliveryCompletionConfirmation ? (
@@ -64,7 +71,7 @@ export function DriverDeliveryStage({
           <div className="driver-delivery-confirmation-head">
             <div>
               <strong id="driver-delivery-confirmation-title">{deliveryCompletionConfirmation.summary.title}</strong>
-              <span id="driver-delivery-confirmation-summary">确认后才会上传凭证并完成送货；按 Esc 可返回修改。</span>
+              <span id="driver-delivery-confirmation-summary">{retake ? "确认后仅更新凭证，保留原送达时间、数量及账款。" : "确认后才会上传凭证并完成送货。"}</span>
             </div>
             <StatusPill tone="warning">高风险写入</StatusPill>
           </div>
@@ -76,7 +83,7 @@ export function DriverDeliveryStage({
           </ul>
           <div className="driver-delivery-confirmation-actions">
             <button type="button" onClick={onReturnToEdit}>返回修改</button>
-            <button className="primary-action" type="button" onClick={onConfirm}>确认提交送达</button>
+            <button className="primary-action" type="button" onClick={onConfirm}>{retake ? "确认提交补拍" : "确认提交送达"}</button>
           </div>
         </section>
       ) : null}
@@ -84,7 +91,7 @@ export function DriverDeliveryStage({
         <div className="detail-form driver-proof-form">
           <label>
             <span>实际数量</span>
-            <input type="number" min="0" value={actualQty} onChange={(event) => onUpdateInput("actualQty", event.target.value)} />
+            <input type="number" min="0" readOnly={retake} value={actualQty} onChange={(event) => onUpdateInput("actualQty", event.target.value)} />
           </label>
           <label>
             <span>收货人</span>

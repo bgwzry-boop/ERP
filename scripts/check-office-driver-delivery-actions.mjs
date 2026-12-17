@@ -215,10 +215,26 @@ function createHarness({ allowLocalFallback = false, api = {}, guard = true, ini
 }
 
 {
+  let uploads = 0;
+  const harness = createHarness({ api: {
+    createWatermarkedDeliveryImageDataUrl: async value => value,
+    createOfficeAttachment: async () => { uploads++; },
+    completeDriverDeliveryTask: async () => { throw new Error("Must not complete with unwatermarked photo"); },
+  } });
+  const result = await harness.actions.handleDriverDeliveryAction("提交送达", {
+    fulfillmentId:"F-DRIVER-1", actualQty:1000, deliveryCompletionConfirmed:true,
+    watermarkedPhotoFile:{name:"invalid.png",type:"image/png",size:12},
+  });
+  assert.equal(result.error.code,"DELIVERY_WATERMARK_RENDER_FAILED");
+  assert.equal(uploads,0);
+}
+
+{
   const attachmentCalls = [];
   let completeInput;
   const harness = createHarness({
     api: {
+      createWatermarkedDeliveryImageDataUrl: async () => "data:image/jpeg;base64,QUJD",
       createOfficeAttachment: async (input, options) => {
         attachmentCalls.push({ input, options });
         const isWatermark = input.purpose === "delivery_watermark_photo";

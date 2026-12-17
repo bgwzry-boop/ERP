@@ -1,5 +1,5 @@
 import { getFulfillmentMethodLabel } from "../shared/labels.js";
-import { isUnverifiedStock, usableFinishedGoodsQty } from "../../shared/finishedGoodsAvailability.js";
+import { isUnverifiedStock, usableFinishedGoodsQty, matchesFinishedGoods, finishedColorLabel } from "../../shared/finishedGoodsAvailability.js";
 import { optionalFinancialAmount } from "../../shared/financialAmount.js";
 import { isVoidedStatement } from "../../shared/statementPaymentPolicy.js";
 import { getPendingDraftFieldReviews } from "../../shared/orderDraftFieldReview.mjs";
@@ -51,6 +51,7 @@ export function getStockStateGroup(stock) {
 }
 
 export function getStockTrustLabel(stock) {
+  if (stock.handleColorReviewRequired) return "提手颜色待复核";
   if (isUnverifiedStock(stock)) return "估算/待复核";
   if (stock.state.includes("车间")) return "车间报数";
   if (stock.state.includes("打包")) return "打包清点";
@@ -74,7 +75,7 @@ export function getStockStateTone(group) {
 }
 
 export function formatStockKey(stock) {
-  return `${stock.size} / ${stock.color} / ${stock.handle} / ${stock.style}`;
+  return `${stock.size} / ${finishedColorLabel(stock)} / ${stock.handle} / ${stock.style}`;
 }
 
 export function uniqueStockOptions(records, field) {
@@ -113,10 +114,7 @@ export function nextId(prefix, rowsOrLength, offset = 0) {
 export function findStockForDraft(row, inventoryRecords) {
   return inventoryRecords.find(
     (item) =>
-      item.size === row.size &&
-      item.color === row.color &&
-      item.handle === row.handle &&
-      item.style === row.style &&
+      matchesFinishedGoods(item, row) &&
       !item.state.includes("待处理"),
   );
 }

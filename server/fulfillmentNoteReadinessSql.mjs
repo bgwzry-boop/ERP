@@ -87,6 +87,12 @@ export function fulfillmentNoteReadinessSql(printRecord, fulfillment, parameters
       AND l.line_status <> ALL(${parameters.textArray(voidNoteStatuses)})
       AND f.status <> ALL(${parameters.textArray(voidNoteStatuses)})
       AND (${isHistorical} OR (${netDeductionMatches} AND l.order_type = ANY(${parameters.textArray(allTypes)})
+        AND (l.order_type <> ALL(${parameters.textArray(stockTypes)}) OR (
+          erp_goods_handle_key(l.bag_color,l.handle_color) IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM inventory_reservations held JOIN inventory_items item ON item.id=held.inventory_item_id
+            WHERE held.order_line_id=l.id AND held.status IN ('生效','active','reserved','部分释放','partially_released')
+              AND (item.handle_color_review_required OR item.handle_color IS DISTINCT FROM erp_goods_handle_key(l.bag_color,l.handle_color))
+          )))
         AND f.status <> '数量差异待处理'
         AND NOT EXISTS (SELECT 1 FROM fulfillment_exceptions e WHERE e.fulfillment_id=f.id
           AND e.exception_type='quantity_mismatch' AND e.status NOT IN ('已解决','已作废'))

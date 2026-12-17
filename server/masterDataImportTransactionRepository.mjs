@@ -1,3 +1,4 @@
+import { finishedHandleKey } from "../shared/finishedGoodsAvailability.js";
 import { previousPayrollPositions } from "./services/employeePayrollPosition.mjs";
 import { createPostgresSalesPriceTableMethods, listLocalSalesPriceTables, saveLocalSalesPriceVersion } from "./salesPriceTableRepository.mjs";
 import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
@@ -840,8 +841,11 @@ function normalizeRecord(recordType, record = {}) {
     };
   }
   if (recordType === "inventoryItems") {
+    const handleColor = finishedHandleKey({ ...record, color: cleanText(record.inventoryKey).split("|")[1] || record.color });
+    if (handleColor === null) throw new Error("成品提手颜色待核实，请先核对后再导入。");
     return {
       ...base,
+      handleColor,
       inventoryKey: cleanText(record.inventoryKey),
       size: cleanText(record.size),
       standardColorId: cleanText(record.standardColorId),
@@ -1059,12 +1063,13 @@ function buildInsertRecordsSql(recordType, records, operatorId, parameters) {
     ]);
   }
   if (recordType === "inventoryItems") {
-    return buildInsertSql("inventory_items", ["id", "inventory_key", "size", "standard_color_id", "handle_type", "style", "zone", "inventory_state", "on_hand_qty", "reserved_qty", "waiting_pickup_locked_qty", "pending_handling_qty", "trust_level"], records, (record) => [
+    return buildInsertSql("inventory_items", ["id", "inventory_key", "size", "standard_color_id", "handle_type", "handle_color", "style", "zone", "inventory_state", "on_hand_qty", "reserved_qty", "waiting_pickup_locked_qty", "pending_handling_qty", "trust_level"], records, (record) => [
       sqlLiteral(record.id),
       sqlLiteral(record.inventoryKey),
       sqlLiteral(record.size),
       sqlNullableLiteral(record.standardColorId),
       sqlLiteral(record.handleType),
+      sqlLiteral(record.handleColor ?? ""),
       sqlLiteral(record.style),
       sqlLiteral(record.zone),
       sqlLiteral(record.inventoryState),
@@ -1289,6 +1294,7 @@ function toInventoryUiRecord(record) {
     size: record.size,
     color: parts[1] || record.standardColorId,
     handle: record.handleType,
+    handleColor: record.handleColor,
     style: record.style,
     zone: record.zone,
     state: record.inventoryState,

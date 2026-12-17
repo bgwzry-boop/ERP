@@ -44,8 +44,8 @@ export async function checkFinishedGoodsTrust({ pool, query, api, insertStock, q
   const hold = { clientRevision: 1, candidateIndex: 0, qty: 20, inventoryItemId: bin, reason: "测试留货", expiresAt: "2099-07-12T12:00:00Z", idempotencyKey: "hold-trust" };
   assert.equal((await api(holdPath, hold, 409)).code, "TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED");
 
-  // 不改 revision，仅在另一事务等待时改可信度，确保失败来自锁内重新判断。
-  async function changeWhileWaiting(start) {
+  // 不改 revision，仅在另一事务等待时改可信度或提手色，确保失败来自锁内重新判断。
+  async function changeWhileWaiting(start, changeHandle = false) {
     await mark("仓库已清点");
     const history = () => query("SELECT id,status,reserved_qty FROM inventory_reservations WHERE inventory_item_id=$1 ORDER BY id", [bin]);
     const ledger = () => query("SELECT id FROM inventory_ledger_entries WHERE inventory_item_id=$1 ORDER BY id", [bin]);
@@ -54,7 +54,9 @@ export async function checkFinishedGoodsTrust({ pool, query, api, insertStock, q
     let outcome;
     try {
       await worker.query("BEGIN");
-      await worker.query("UPDATE inventory_items SET trust_level='估算' WHERE id=$1", [bin]);
+      await worker.query(changeHandle
+        ? "UPDATE inventory_items SET handle_color='黑色' WHERE id=$1"
+        : "UPDATE inventory_items SET trust_level='估算' WHERE id=$1", [bin]);
       const [{ pid }] = (await worker.query("SELECT pg_backend_pid() AS pid")).rows;
       outcome = start().then(result => ({ result }), error => ({ error }));
       let waiting = false;
@@ -77,9 +79,11 @@ export async function checkFinishedGoodsTrust({ pool, query, api, insertStock, q
       await worker.query("ROLLBACK");
       worker.release();
       if (outcome) await outcome;
+      if (changeHandle) await query("UPDATE inventory_items SET handle_color='' WHERE id=$1", [bin]);
     }
   }
   await changeWhileWaiting(() => api(holdPath, hold, 409));
+  await changeWhileWaiting(() => api(holdPath, hold, 409), true);
   await mark("已清点");
   const created = await api(holdPath, hold);
   const holdId = created.hold.reservationId;
@@ -101,6 +105,7 @@ export async function checkFinishedGoodsTrust({ pool, query, api, insertStock, q
   const verified = await quoteOrder("trust-reviewed", 500);
   const body = confirmBody(verified, "trust-reviewed", "split_produce");
   await changeWhileWaiting(() => confirm(verified, body, 409));
+  await changeWhileWaiting(() => confirm(verified, body, 409), true);
   await mark("仓库已清点");
   assert.equal(availableQty(mapApiInventoryItemToLocal(await lookup())), 500);
   const made = await confirm(verified, body);

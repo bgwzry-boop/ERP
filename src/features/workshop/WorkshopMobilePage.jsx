@@ -499,6 +499,9 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
               size="standard"
               stateLabel={selectedTaskStatus}
             />
+            {detailView === "操作" && selectedLine.handleColor ? (
+              <strong className="workshop-current-task-tags">{selectedLine.size} · {getLineColorSpecLabel(selectedLine)} · {selectedLine.handle}</strong>
+            ) : null}
             {mode === "生产报工" && selectedProductionLine?.productionTask?.earlyShipRequestedAt ? (
               <p className="workshop-early-ship-notice" role="note">
                 <strong>客户要今天先发一部分</strong>：照常生产、照常「报当日数量」；打包工按整包装好就先发，剩下的明天接着做。
@@ -714,7 +717,7 @@ export function WorkshopMobilePage({ authState, signedPreviewMode = false, onPac
               authState?.session?.accessToken ? <>
                 <label className="detail-section">选择打包或更正的订单明细
                   <select aria-label="打包与更正明细" disabled={packageWritePending} value={selectedPackingTask?.packingTaskId || ""} onChange={event => selectPackingTask(event.target.value)}>
-                    {availablePackingTasks.map(task => <option key={task.packingTaskId} value={task.packingTaskId}>{getOrderLineShortNo(task.orderLine)} · {task.orderLine.size} · {task.orderLine.color || task.orderLine.bagColor} · {task.status}</option>)}
+                    {availablePackingTasks.map(task => <option key={task.packingTaskId} value={task.packingTaskId}>{getOrderLineShortNo(task.orderLine)} · {task.orderLine.size} · {getLineColorSpecLabel(task.orderLine) || task.orderLine.bagColor} · {task.status}</option>)}
                   </select>
                 </label>
                 {isStockOrderType(selectedPackingTask?.orderLine?.orderType) || selectedPackingTask?.status === "已完成"

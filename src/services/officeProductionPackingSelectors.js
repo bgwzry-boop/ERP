@@ -1,3 +1,5 @@
+import { matchesFinishedGoods } from "../../shared/finishedGoodsAvailability.js";
+
 function cleanText(value) {
   return String(value ?? "").trim();
 }
@@ -30,10 +32,7 @@ export function getProductionMachineId(orderLine) {
 
 export function findProductionInventoryItem(orderLine, inventoryRecords = []) {
   const matches = inventoryRecords.filter((item) =>
-    cleanText(item.size) === cleanText(orderLine?.size) &&
-    cleanText(item.color) === cleanText(orderLine?.color) &&
-    cleanText(item.handle) === cleanText(orderLine?.handle) &&
-    cleanText(item.style) === cleanText(orderLine?.style),
+    orderLine && matchesFinishedGoods(item, orderLine) && !item.handleColorReviewRequired,
   );
   if (!matches.length) return null;
   if (cleanText(orderLine?.fulfillment) === "快递快运") {

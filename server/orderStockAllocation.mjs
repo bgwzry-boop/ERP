@@ -1,7 +1,7 @@
 import { enrichDraftRow } from "../src/lib/orderDraftProjection.js";
 import { isReplenishmentRow, isStockOrderType } from "../shared/orderRouting.js";
 import { getDraftOrderType, getDraftStatus, getFulfillmentGoodsDisplay } from "../src/domain/officeRules.js";
-import { availableFinishedGoodsQty, hasUnverifiedFinishedGoods, isEligibleFinishedGoods, matchesFinishedGoods } from "../shared/finishedGoodsAvailability.js";
+import { availableFinishedGoodsQty, hasUnverifiedFinishedGoods, isEligibleFinishedGoods, matchesFinishedGoods, finishedHandleKey } from "../shared/finishedGoodsAvailability.js";
 
 const clean = value => String(value ?? "").trim();
 const itemId = item => item.id ?? item.inventoryItemId;
@@ -16,6 +16,10 @@ export function planDraftStockAllocations(lines, inventory = [], holdsById = new
     if (!isStockOrderType(row.orderType) || isReplenishmentRow(row) || !row.customerId
       || !row.size || row.size === "待确认" || !row.color || row.color === "待确认"
       || !Number.isSafeInteger(row.qty) || row.qty <= 0) continue;
+    if (finishedHandleKey(row) === null) {
+      plans.set(row.id, { inventory: "需复核", stockQty: 0, shortageQty: row.qty, allocations: [] });
+      continue;
+    }
     const hold = holdsById.get(row.sourceHoldId);
     if (hold) {
       if (!remaining.has(hold.inventoryItemId)) {

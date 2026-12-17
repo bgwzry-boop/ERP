@@ -1,5 +1,7 @@
 import { MAX_PRINT_COLORS, printUnitPriceFor, resolvePrintMethod } from "../../shared/largeMachinePrintPricing.js";
 import { createPostgresPoolClient } from "../postgresPoolClient.mjs";
+import { eligibleFinishedGoodsSql } from "../finishedGoodsAvailabilitySql.mjs";
+import { finishedBagColor } from "../../shared/finishedGoodsAvailability.js";
 import { createPostgresParameterBinder } from "../postgresSqlParameters.mjs";
 import { MiniappApiError } from "./miniappApiError.mjs";
 import { createMiniappCatalogPolicy } from "./miniappCatalogPolicy.mjs";
@@ -465,7 +467,7 @@ LIMIT 1;
 export function buildMiniappInventoryMatchQuery(line) {
   const parameters = createPostgresParameterBinder();
   const normalizedSize = normalizeMiniappSize(line.size);
-  const colors = [lower(line.colorId), lower(line.color), lower(line.bagColor)].filter(Boolean);
+  const colors = [lower(line.colorId), lower(line.color), lower(line.bagColor), lower(finishedBagColor(line))].filter(Boolean);
   const handles = handleCandidates(line.handleId, line.handle).map(lower);
   const styles = styleCandidates(line);
   return {
@@ -485,13 +487,15 @@ WHERE (
     ELSE regexp_replace(replace(item.size, '×', '*'), '\\s', '', 'g')
   END
 ) = ${parameters.text(normalizedSize)}
+  AND ${eligibleFinishedGoodsSql("item")}
+  AND item.handle_color = erp_goods_handle_key(color.name, ${parameters.text(clean(line.handleColor))})
   AND lower(COALESCE(item.handle_type, '')) = ANY(${parameters.textArray(handles)})
   AND lower(COALESCE(item.style, '')) = ANY(${parameters.textArray(styles)})
   AND (
     ${parameters.textArray(colors)} = ARRAY[]::text[]
     OR lower(COALESCE(color.id, '')) = ANY(${parameters.textArray(colors)})
     OR lower(COALESCE(color.color_key, '')) = ANY(${parameters.textArray(colors)})
-    OR lower(COALESCE(color.name, '')) = ANY(${parameters.textArray(colors)})
+    OR lower(erp_goods_color_name(color.name)) = ANY(${parameters.textArray(colors)})
   );
 `.trim(),
     values: parameters.values,

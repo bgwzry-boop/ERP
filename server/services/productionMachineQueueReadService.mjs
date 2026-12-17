@@ -144,6 +144,7 @@ function buildQueueItem(workspace, item) {
     size: cleanText(orderLine.size),
     bagColor: cleanText(orderLine.bagColor ?? orderLine.color),
     handleType: cleanText(orderLine.handleType ?? orderLine.handle),
+    handleColor: cleanText(orderLine.handleColor),
     style: cleanText(orderLine.style),
     orderType: cleanText(orderLine.orderType),
     qtyBasis: orderLine.qtyBasis ?? "pieces",
@@ -203,7 +204,7 @@ function matchesFilters(item, filters) {
     item.productName,
     item.size,
     item.bagColor,
-    item.handleType,
+    item.handleType, item.handleColor,
     item.style,
     item.status,
   ].some((value) => cleanText(value).toLowerCase().includes(keyword));

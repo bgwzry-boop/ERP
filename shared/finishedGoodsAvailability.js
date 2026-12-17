@@ -1,7 +1,32 @@
+import { normalizeFactoryStandardColor } from "./factoryStandardColors.js";
+
 const clean = value => String(value ?? "").trim();
+const bagColor = row => clean(row?.color || row?.bagColor || row?.bag_color || row?.colorName);
+export const finishedBagColor = row => normalizeFactoryStandardColor(bagColor(row)) || bagColor(row);
+
+// 空串沿用原单色库位，异色提使用厂内标准名。无法核实的显式色不能退化成同色。
+export function finishedHandleKey(row) {
+  const raw = clean(row?.handleColor ?? row?.handle_color);
+  if (!raw || ["同色", "同色提", "袋身同色", "同袋色"].includes(raw)) return "";
+  const color = normalizeFactoryStandardColor(raw);
+  if (!color) return null;
+  return color === finishedBagColor(row) ? "" : color;
+}
+
+export function matchesFinishedColors(item, line) {
+  const key = finishedHandleKey(line);
+  return key !== null && finishedHandleKey(item) === key && finishedBagColor(item) === finishedBagColor(line);
+}
+
+export function finishedColorLabel(row) {
+  const color = bagColor(row);
+  if (row?.handleColorReviewRequired || row?.handle_color_review_required) return `${color}（提手待核实）`;
+  const key = finishedHandleKey(row);
+  return key === "" ? color : `${color}袋${key || clean(row?.handleColor ?? row?.handle_color)}提`;
+}
 
 export function matchesFinishedGoods(item, line) {
-  return clean(item.size) === clean(line.size) && clean(item.color) === clean(line.color)
+  return clean(item.size) === clean(line.size) && matchesFinishedColors(item, line)
     && clean(item.handle ?? item.handleType) === clean(line.handle ?? line.handleType)
     && clean(item.style) === clean(line.style);
 }
@@ -18,7 +43,8 @@ export const unverifiedStockPattern = "估算|待复核|estimated|pending_review
 const unverifiedStock = new RegExp(unverifiedStockPattern, "i");
 
 export function isUnverifiedStock(item) {
-  return item.estimated === true || unverifiedStock.test(clean(item.state || item.inventoryState))
+  return item.handleColorReviewRequired === true || item.handle_color_review_required === true
+    || finishedHandleKey(item) === null || item.estimated === true || unverifiedStock.test(clean(item.state || item.inventoryState))
     || unverifiedStock.test(clean(item.trustLevel ?? item.trust_level ?? item.trust));
 }
 

@@ -1,5 +1,5 @@
 import { normalizeInventoryHoldTimestamp } from "../../shared/inventoryHoldTime.js";
-import { isUnverifiedStock } from "../../shared/finishedGoodsAvailability.js";
+import { isUnverifiedStock, finishedColorLabel } from "../../shared/finishedGoodsAvailability.js";
 import { isOfficeApiServerRequired } from "./officeAuthService.js";
 import {
   buildOfficeServerRequiredWriteError as buildServerRequiredWriteError,
@@ -672,6 +672,7 @@ export function mapApiInventoryLedgerEntryToLocal(entry) {
     color: cleanText(entry.color ?? entry.colorName ?? entry.color_name),
     colorName: cleanText(entry.colorName ?? entry.color_name ?? entry.color),
     handleType: cleanText(entry.handleType ?? entry.handle_type),
+    handleColor: cleanText(entry.handleColor ?? entry.handle_color),
     handle: cleanText(entry.handle ?? entry.handleType ?? entry.handle_type),
     style: cleanText(entry.style),
     zone: cleanText(entry.zone),
@@ -711,6 +712,8 @@ export function mapApiInventoryItemToLocal(item) {
     size: cleanText(item.size),
     color: cleanText(item.color ?? item.colorName ?? item.color_name),
     handle: cleanText(item.handle ?? item.handleType ?? item.handle_type),
+    handleColor: cleanText(item.handleColor ?? item.handle_color),
+    handleColorReviewRequired: Boolean(item.handleColorReviewRequired ?? item.handle_color_review_required),
     handleType: cleanText(item.handleType ?? item.handle_type ?? item.handle),
     style: cleanText(item.style),
     zone: cleanText(item.zone),
@@ -744,6 +747,7 @@ export function mapApiInventoryCorrectionDetailToLocal(detail) {
       size: inventoryItem.size ?? detail.size,
       color: inventoryItem.color ?? detail.color ?? detail.colorName,
       handle: inventoryItem.handle ?? inventoryItem.handleType ?? detail.handle ?? detail.handleType,
+      handleColor: inventoryItem.handleColor ?? detail.handleColor,
       style: inventoryItem.style ?? detail.style,
     }),
     zone: cleanText(inventoryItem.zone ?? detail.zone),
@@ -953,7 +957,7 @@ function filterLocalInventoryLedgerEntries(items, filters = {}) {
         entry.color,
         entry.colorName,
         entry.handle,
-        entry.handleType,
+        entry.handleType, entry.handleColor,
         entry.style,
         entry.zone,
         entry.inventoryState,
@@ -1030,7 +1034,7 @@ function filterLocalInventoryItems(items, filters = {}) {
         item.size,
         item.color,
         item.handle,
-        item.handleType,
+        item.handleType, item.handleColor,
         item.style,
         item.zone,
         item.state,
@@ -1067,7 +1071,7 @@ function mapInventoryItemState(value, sourceSummary = "") {
 
 function formatStockKey(stock) {
   if (!stock) return "";
-  return `${stock.size} / ${stock.color} / ${stock.handle} / ${stock.style}`;
+  return `${stock.size} / ${finishedColorLabel(stock)} / ${stock.handle} / ${stock.style}`;
 }
 
 function cleanText(value) {

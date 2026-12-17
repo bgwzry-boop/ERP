@@ -1,5 +1,6 @@
 import { DataState, MetricStrip, StatusPill } from "../../shared/ui/operational.jsx";
 import { getDriverRouteLabel, getDriverRouteStopLabel } from "../../services/driverMobileApiClient.js";
+import { needsDeliveryRetake } from "../../../shared/deliveryEvidenceSnapshot.js";
 
 export function DriverTaskList({ stats, visibleTasks, selectedTask, onSelect, statusTone }) {
   return (
@@ -17,8 +18,8 @@ export function DriverTaskList({ stats, visibleTasks, selectedTask, onSelect, st
               <span>{task.addressArea} · {getDriverRouteStopLabel(task)} · {task.packageSummary} · {task.qty} 个</span>
               <small>{getDriverRouteLabel(task)} · {task.latest} · {task.goodsSummary}</small>
             </div>
-            <StatusPill tone={task.status === "配送中" ? "blue" : task.status === "送货异常" ? "danger" : statusTone(task.status)}>
-              {task.status}
+            <StatusPill tone={needsDeliveryRetake(task) ? "danger" : task.status === "配送中" ? "blue" : task.status === "送货异常" ? "danger" : statusTone(task.status)}>
+              {needsDeliveryRetake(task) ? "需重拍" : task.status}
             </StatusPill>
           </button>
         )) : <DataState title="当前视图没有司机送货任务" detail="切换任务状态或刷新后重试。" compact />}

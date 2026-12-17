@@ -1,6 +1,6 @@
 import { resolveStoreMode } from "./storeMode.mjs";
 import { eligibleFinishedGoodsSql } from "./finishedGoodsAvailabilitySql.mjs";
-import { availableFinishedGoodsQty, isEligibleFinishedGoods } from "../shared/finishedGoodsAvailability.js";
+import { availableFinishedGoodsQty, isEligibleFinishedGoods, finishedHandleKey } from "../shared/finishedGoodsAvailability.js";
 import { createPostgresParameterBinder } from "./postgresSqlParameters.mjs";
 import { createPostgresTransactionExecutor } from "./postgresTransactionExecutor.mjs";
 import { readPostgresIdempotencyReplay, buildIdempotencyRequestHash, buildPostgresIdempotencyRequest, resolveRepositoryIdempotencyKey } from "./idempotency.mjs";
@@ -220,6 +220,7 @@ write_guard AS MATERIALIZED (
       SELECT 1 FROM locked_inventory
       WHERE on_hand_qty - reserved_qty - waiting_pickup_locked_qty - pending_handling_qty >= ${parameters.integer(reservation.reservedQty)}
         AND ${eligibleFinishedGoodsSql("locked_inventory")}
+        AND handle_color = ${parameters.text(finishedHandleKey(input.reservation?.metadata?.candidate ?? input.inventoryItem) ?? "待核实")}
     )
     AND NOT EXISTS (
       SELECT 1 FROM inventory_reservations
@@ -476,6 +477,7 @@ function assertCreateHoldState(intent, item, input) {
   }
   if (findActiveIntentReservation(input.workspace, intent.id)) throw conflict("TEMPORARY_HOLD_ALREADY_ACTIVE");
   if (!isEligibleFinishedGoods(item)) throw conflict("TEMPORARY_HOLD_INVENTORY_NOT_VERIFIED");
+  if (finishedHandleKey(item) !== finishedHandleKey(input.reservation?.metadata?.candidate ?? input.inventoryItem)) throw conflict("TEMPORARY_HOLD_SPEC_MISMATCH");
   const available = availableFinishedGoodsQty(item);
   if (!Number.isSafeInteger(available) || available < number(input.reservation?.reservedQty)) throw conflict("TEMPORARY_HOLD_INVENTORY_SHORTAGE");
 }

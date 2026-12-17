@@ -1,3 +1,4 @@
+import { finishedColorLabel } from "../../shared/finishedGoodsAvailability.js";
 import { getAuthWorkspaceIdentity } from "./useSignedPreviewSessionRenewal.js";
 import { useCallback, useEffect, useRef } from "react";
 import { createSetterBackedDraftActions } from "../state/orderEntryDraftState.js";
@@ -241,7 +242,7 @@ export function createOfficeOrderWriteActions({
       "我要",
       candidate.product || candidate.productName || "空白袋",
       candidate.size,
-      candidate.color || candidate.bagColor,
+      finishedColorLabel(candidate),
       candidate.handle || candidate.handleType,
       `${hold.reservedQty ?? candidate.qty ?? 0}个`,
     ].filter(Boolean).join(" ");
