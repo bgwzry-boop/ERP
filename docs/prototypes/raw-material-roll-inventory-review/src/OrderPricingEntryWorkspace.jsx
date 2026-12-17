@@ -1399,7 +1399,7 @@ function OrderPricingEditor({
           </fieldset>
         ) : null}
         {complete && walkIn ? (
-          <WalkInPickupPanel key={walkIn.fulfillmentIds.join(",")} walkIn={walkIn} formal={formal} />
+          <WalkInPickupPanel key={`${formal.operatorId}:${walkIn.fulfillmentIds.join(",")}`} walkIn={walkIn} formal={formal} />
         ) : null}
         <footer className="pricing-actions">
           <p role="status" aria-live="polite">

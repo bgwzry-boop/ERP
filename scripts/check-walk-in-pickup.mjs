@@ -104,6 +104,9 @@ try {
   assert.equal(interrupted.done, false);
   assert.ok(interrupted.attempt, "uncertain handoff keeps the attempt");
   assert.equal(attempts.length, 1);
+  const wrongOperator = await completeWalkInPickup({ ...command, operatorId: "U-OTHER", attempt: interrupted.attempt });
+  assert.ok(wrongOperator.refreshRequired, "a different operator must recheck the pickup before resuming");
+  assert.equal(attempts.length, 1, "switching operators cannot submit an outbound request");
   const wrongEmployee = await completeWalkInPickup({ ...command, executorEmployeeId: "E-OTHER", attempt: interrupted.attempt });
   assert.ok(wrongEmployee.refreshRequired, "a different employee must not resume an interrupted handoff");
   assert.equal(attempts.length, 1);
