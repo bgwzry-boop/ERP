@@ -9,7 +9,7 @@ const RawMaterialMobileOcrReview = lazy(() => import("./RawMaterialMobileOcrRevi
   default: module.RawMaterialMobileOcrReview,
 })));
 
-export function InboundDetail({ state, headerFacts = null, focusedReceipt = false }) {
+export function InboundDetail({ state, headerFacts = null, focusedReceipt = false, reviewGuard }) {
   const [actionDock, setActionDock] = useState(null);
   const {
     authState,
@@ -110,6 +110,7 @@ export function InboundDetail({ state, headerFacts = null, focusedReceipt = fals
             {headerFacts}
             <div className="raw-material-detail-scroll">
               <RawMaterialInboundReceivingSections
+                reviewGuard={reviewGuard}
                 actionDock={focusedReceipt ? actionDock : null}
                 authState={authState}
                 operatorId={currentUser?.userId}

@@ -110,10 +110,6 @@
     padding-block: 2px;
   }
 
-  .raw-material-mobile-review-progress.is-return {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .raw-material-mobile-review-progress > div:first-child {
     display: flex;
     align-items: baseline;
@@ -773,15 +769,11 @@
 
   .raw-material-mobile-steps {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
     margin: 0;
     padding: 0;
     list-style: none;
-  }
-
-  .raw-material-mobile-steps.is-return {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .raw-material-mobile-steps li {
@@ -853,8 +845,7 @@
     line-height: 20px;
   }
 
-  .raw-material-mobile-camera,
-  .raw-material-mobile-next {
+  .raw-material-mobile-camera {
     display: flex;
     min-height: 52px;
     align-items: center;
@@ -886,8 +877,7 @@
     opacity: 0.55;
   }
 
-  .raw-material-mobile-success,
-  .raw-material-mobile-error {
+  .raw-material-mobile-success {
     margin: 0;
     border-radius: 8px;
     padding: 8px 10px;
@@ -898,11 +888,6 @@
   .raw-material-mobile-success {
     background: var(--erp-success-bg);
     color: var(--erp-success);
-  }
-
-  .raw-material-mobile-error {
-    background: var(--erp-danger-bg);
-    color: var(--erp-danger);
   }
 
   .raw-material-mobile-current-heading {
@@ -953,60 +938,6 @@
     color: var(--erp-text-muted);
     font-size: 14px;
     line-height: 21px;
-  }
-
-  .raw-material-mobile-next:disabled {
-    background: var(--erp-control-border);
-  }
-
-  .raw-material-mobile-verification {
-    display: grid;
-    gap: 9px;
-    border-top: 1px solid var(--erp-border-subtle);
-    padding-top: 10px;
-  }
-
-  .raw-material-mobile-verification > strong {
-    color: var(--erp-text);
-    font-size: 14px;
-  }
-
-  .raw-material-mobile-verification > span {
-    color: var(--erp-text-muted);
-    font-size: 13px;
-    line-height: 20px;
-  }
-
-  .raw-material-mobile-verification label {
-    display: grid;
-    color: var(--erp-text-muted);
-    font-size: 13px;
-    font-weight: 700;
-    gap: 4px;
-  }
-
-  .raw-material-mobile-verification select,
-  .raw-material-mobile-verification input,
-  .raw-material-mobile-verification textarea {
-    width: 100%;
-    min-height: var(--erp-touch-target);
-    border: 1px solid var(--erp-control-border);
-    border-radius: 7px;
-    background: var(--erp-surface);
-    color: var(--erp-text-muted);
-    padding: 7px 8px;
-    font-size: var(--erp-text-md);
-  }
-
-  .raw-material-mobile-verification textarea {
-    min-height: 56px;
-    resize: vertical;
-  }
-
-  .raw-material-mobile-verification-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
   }
 
   .raw-material-mobile-complete {
@@ -1398,8 +1329,7 @@
     color: var(--erp-mobile-field-ink);
   }
 
-  .raw-material-mobile-camera,
-  .raw-material-mobile-next {
+  .raw-material-mobile-camera {
     border-radius: var(--erp-radius-lg);
     background: var(--erp-mobile-field-accent-strong);
     color: var(--erp-mobile-field-accent-ink);
@@ -1415,291 +1345,15 @@
   }
 
   .raw-material-mobile-camera.is-disabled,
-  .raw-material-mobile-gallery.is-disabled,
-  .raw-material-mobile-next:disabled {
+  .raw-material-mobile-gallery.is-disabled {
     cursor: not-allowed;
     opacity: 0.55;
   }
 
   .raw-material-mobile-success,
-  .raw-material-mobile-error,
   .raw-material-mobile-complete {
     border-radius: var(--erp-radius-lg);
     font-size: var(--erp-text-md);
-  }
-
-  .raw-material-mobile-print-action,
-  .raw-material-mobile-verification {
-    display: grid;
-    border-top: 1px solid var(--erp-mobile-field-border);
-    padding-top: var(--erp-space-3);
-    gap: var(--erp-space-3);
-  }
-
-  .raw-material-mobile-print-action > div {
-    display: grid;
-    gap: 2px;
-  }
-
-  .raw-material-mobile-print-action > div span,
-  .raw-material-mobile-print-action > div small,
-  .raw-material-mobile-print-action > p {
-    color: var(--erp-mobile-field-muted);
-    font-size: var(--erp-text-sm);
-    line-height: 20px;
-  }
-
-  .raw-material-mobile-print-action > div strong {
-    color: var(--erp-mobile-field-ink);
-    font-size: 20px;
-    line-height: 28px;
-  }
-
-  .raw-material-mobile-print-action > p {
-    margin: 0;
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-accent-soft);
-    color: var(--erp-mobile-field-accent-strong);
-    padding: var(--erp-space-2) var(--erp-space-3);
-  }
-
-  .raw-material-mobile-print-action dl {
-    display: grid;
-    margin: 0;
-  }
-
-  .raw-material-mobile-print-action dl > div {
-    display: grid;
-    min-height: var(--erp-touch-target);
-    grid-template-columns: 64px minmax(0, 1fr);
-    align-items: center;
-    border-bottom: 1px solid var(--erp-mobile-field-border);
-    gap: var(--erp-space-2);
-  }
-
-  .raw-material-mobile-print-action dt,
-  .raw-material-mobile-print-action dd {
-    margin: 0;
-    font-size: var(--erp-text-md);
-  }
-
-  .raw-material-mobile-print-action dt {
-    color: var(--erp-mobile-field-muted);
-  }
-
-  .raw-material-mobile-print-action dd {
-    overflow: hidden;
-    color: var(--erp-mobile-field-ink);
-    font-weight: var(--erp-weight-semibold);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-verification > header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--erp-space-3);
-  }
-
-  .raw-material-mobile-verification > header > div {
-    display: grid;
-    gap: 2px;
-  }
-
-  .raw-material-mobile-verification > header strong {
-    color: var(--erp-mobile-field-ink);
-    font-size: var(--erp-text-lg);
-  }
-
-  .raw-material-mobile-verification > header span {
-    color: var(--erp-mobile-field-muted);
-    font-size: var(--erp-text-md);
-    line-height: 21px;
-  }
-
-  .raw-material-mobile-verification > header em {
-    flex: 0 0 auto;
-    color: var(--erp-mobile-field-accent-strong);
-    font-size: var(--erp-text-sm);
-    font-style: normal;
-    font-weight: var(--erp-weight-semibold);
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-location {
-    display: grid;
-    color: var(--erp-mobile-field-muted);
-    font-size: var(--erp-text-sm);
-    font-weight: var(--erp-weight-semibold);
-    gap: var(--erp-space-1);
-  }
-
-  .raw-material-mobile-location select {
-    width: 100%;
-    min-height: var(--erp-touch-target);
-    border: 1px solid var(--erp-mobile-field-border-strong);
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-surface);
-    color: var(--erp-mobile-field-ink);
-    padding-inline: var(--erp-space-2);
-    font-size: var(--erp-text-md);
-  }
-
-  .raw-material-mobile-roll-list {
-    display: grid;
-    gap: var(--erp-space-2);
-  }
-
-  .raw-material-mobile-roll-list > article {
-    display: grid;
-    border: 1px solid var(--erp-mobile-field-border);
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-surface);
-    padding: var(--erp-space-3);
-    gap: var(--erp-space-2);
-  }
-
-  .raw-material-mobile-roll-list > article.is-complete {
-    background: var(--erp-mobile-field-accent-soft);
-  }
-
-  .raw-material-mobile-roll-list > article.is-blocked {
-    border-color: var(--erp-mobile-field-warning-border);
-    background: var(--erp-mobile-field-warning-soft);
-  }
-
-  .raw-material-mobile-roll-list > article > header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--erp-space-2);
-  }
-
-  .raw-material-mobile-roll-list > article > header > div {
-    display: grid;
-    min-width: 0;
-    gap: 2px;
-  }
-
-  .raw-material-mobile-roll-list > article > header strong {
-    overflow: hidden;
-    color: var(--erp-mobile-field-ink);
-    font-size: var(--erp-text-md);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-roll-list > article > header span {
-    color: var(--erp-mobile-field-muted);
-    font-size: var(--erp-text-sm);
-  }
-
-  .raw-material-mobile-roll-list > article > header em {
-    flex: 0 0 auto;
-    color: var(--erp-mobile-field-accent-strong);
-    font-size: var(--erp-text-sm);
-    font-style: normal;
-    font-weight: var(--erp-weight-semibold);
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-roll-list > article.is-blocked > header em {
-    color: var(--erp-mobile-field-warning);
-  }
-
-  .raw-material-mobile-roll-list > article > p {
-    margin: 0;
-    color: var(--erp-mobile-field-ink);
-    font-size: var(--erp-text-md);
-    line-height: 21px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .raw-material-mobile-roll-actions {
-    display: grid;
-    grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
-    gap: var(--erp-space-2);
-  }
-
-  .raw-material-mobile-roll-actions button,
-  .raw-material-mobile-roll-list form footer button {
-    min-height: var(--erp-touch-target);
-    border: 1px solid var(--erp-mobile-field-accent-border);
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-surface);
-    color: var(--erp-mobile-field-accent-strong);
-    padding-inline: var(--erp-space-2);
-    font-size: var(--erp-text-sm);
-    font-weight: var(--erp-weight-semibold);
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-roll-actions button:first-child,
-  .raw-material-mobile-roll-list form footer button:last-child {
-    border-color: var(--erp-mobile-field-accent-strong);
-    background: var(--erp-mobile-field-accent-strong);
-    color: var(--erp-mobile-field-accent-ink);
-  }
-
-  .raw-material-mobile-roll-actions button:disabled,
-  .raw-material-mobile-roll-list form footer button:disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-  }
-
-  .raw-material-mobile-roll-list form {
-    display: grid;
-    border-top: 1px solid var(--erp-mobile-field-warning-border);
-    padding-top: var(--erp-space-3);
-    gap: var(--erp-space-2);
-  }
-
-  .raw-material-mobile-roll-list form > p {
-    margin: 0;
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-warning-soft);
-    color: var(--erp-mobile-field-warning);
-    padding: var(--erp-space-2);
-    font-size: var(--erp-text-sm);
-    line-height: 20px;
-  }
-
-  .raw-material-mobile-roll-list form > div {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--erp-space-2);
-  }
-
-  .raw-material-mobile-roll-list form label {
-    display: grid;
-    color: var(--erp-mobile-field-muted);
-    font-size: var(--erp-text-sm);
-    font-weight: var(--erp-weight-semibold);
-    gap: var(--erp-space-1);
-  }
-
-  .raw-material-mobile-roll-list form input,
-  .raw-material-mobile-roll-list form textarea {
-    width: 100%;
-    min-height: var(--erp-touch-target);
-    border: 1px solid var(--erp-mobile-field-border-strong);
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-surface);
-    color: var(--erp-mobile-field-ink);
-    padding: var(--erp-space-2);
-    font-size: var(--erp-text-md);
-  }
-
-  .raw-material-mobile-roll-list form textarea {
-    min-height: 96px;
-    resize: vertical;
-  }
-
-  .raw-material-mobile-roll-list form footer {
-    display: grid;
-    grid-template-columns: minmax(84px, 0.75fr) minmax(0, 1.25fr);
-    gap: var(--erp-space-2);
   }
 
   .raw-material-mobile-recent {
@@ -1819,9 +1473,7 @@
 
 @media (max-width: 767px) and (hover: hover) and (pointer: fine) {
   .raw-material-mobile-resume button:hover,
-  .raw-material-mobile-recent button:hover,
-  .raw-material-mobile-roll-actions button:hover,
-  .raw-material-mobile-roll-list form footer button:hover {
+  .raw-material-mobile-recent button:hover {
     background: var(--erp-mobile-field-accent-soft);
   }
 }
@@ -1887,7 +1539,7 @@
   .raw-material-mobile-review-progress {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     margin: 0;
     border-bottom: 1px solid var(--erp-mobile-field-border);
     background: var(--erp-mobile-field-canvas);
@@ -1898,8 +1550,8 @@
   .raw-material-mobile-review-progress::before {
     position: absolute;
     top: 12px;
-    right: 48px;
-    left: 48px;
+    right: 17%;
+    left: 17%;
     height: 1px;
     background: var(--erp-mobile-field-border-strong);
     content: "";
@@ -1990,37 +1642,6 @@
     font-weight: 600;
   }
 
-  .raw-material-mobile-source-pages {
-    display: flex;
-    min-height: 40px;
-    align-items: center;
-    border-top: 1px solid var(--erp-mobile-field-border);
-    border-bottom: 1px solid var(--erp-mobile-field-border);
-    padding: 4px 12px;
-    gap: 6px;
-  }
-
-  .raw-material-mobile-source-pages button {
-    min-width: 74px;
-    min-height: 32px;
-    border: 1px solid var(--erp-mobile-field-border);
-    border-radius: 8px;
-    background: var(--erp-mobile-field-surface);
-    color: var(--erp-mobile-field-muted);
-    padding: 4px 10px;
-    font-size: 14px;
-  }
-
-  .raw-material-mobile-source-pages button.is-active {
-    border-color: var(--erp-mobile-field-accent-strong);
-    background: var(--erp-mobile-field-accent-soft);
-    color: var(--erp-mobile-field-accent-strong);
-    font-weight: var(--erp-weight-semibold);
-  }
-
-  .raw-material-mobile-source-pages.is-modal {
-    background: var(--erp-mobile-field-surface);
-  }
 
   .raw-material-mobile-source-preview {
     display: block;
@@ -2115,6 +1736,7 @@
     white-space: nowrap;
   }
 
+
   .raw-material-mobile-review-list {
     display: grid;
     min-width: 0;
@@ -2125,6 +1747,7 @@
 
   .raw-material-mobile-review-list article,
   .raw-material-mobile-review-list article:first-of-type {
+    scroll-margin-block: 60px calc(80px + env(safe-area-inset-bottom, 0px));
     min-width: 0;
     overflow: hidden;
     border: 1px solid var(--erp-mobile-field-border);
@@ -2146,8 +1769,19 @@
   }
 
   .raw-material-mobile-review-list article.is-reviewed {
-    background: var(--erp-mobile-field-surface);
+    background: var(--raw-review-green-soft);
   }
+
+  .raw-material-mobile-review-list article:focus {
+    outline: 2px solid var(--raw-review-green);
+    outline-offset: -2px;
+  }
+
+  .raw-material-mobile-review-list article button:focus-visible {
+    outline: 2px solid var(--raw-review-green);
+    outline-offset: 2px;
+  }
+
 
   .raw-material-mobile-review-evidence-row {
     position: relative;
@@ -2155,8 +1789,8 @@
     min-width: 0;
     grid-template-columns: 25px minmax(0, 1fr);
     align-items: center;
-    padding: 4px 8px 0 4px;
-    gap: 4px;
+    padding: 4px 8px 0;
+    gap: 8px;
   }
 
   .raw-material-mobile-review-line-number {
@@ -2166,15 +1800,21 @@
     width: 24px;
     height: 24px;
     place-items: center;
-    border-radius: 50%;
-    background: var(--raw-review-green);
-    color: var(--erp-mobile-field-accent-ink);
+    border-radius: 6px;
+    background: var(--erp-mobile-field-surface-muted);
+    color: var(--erp-mobile-field-ink);
     font-size: 14px;
     font-weight: 700;
   }
 
   article.has-blocker .raw-material-mobile-review-line-number {
     background: var(--raw-review-orange);
+    color: var(--erp-mobile-field-accent-ink);
+  }
+
+  article.is-reviewed .raw-material-mobile-review-line-number {
+    background: var(--raw-review-green);
+    color: var(--erp-mobile-field-accent-ink);
   }
 
   .raw-material-mobile-review-source-crop,
@@ -2217,22 +1857,20 @@
     white-space: nowrap;
   }
 
-  .raw-material-mobile-review-line-summary {
+  .raw-material-mobile-review-list .raw-material-mobile-review-line-summary {
     display: grid;
     width: 100%;
-    height: 44px;
-    min-height: 44px;
     /* 2026-11-07：手机改为两行摘要——第一行 颜色/规格/重量，第二行 状态 + 操作。
        六列挤在一行会把「修改」裁掉，且事实列被迫缩字。 */
-    grid-template-columns: 16px minmax(0, 1.25fr) minmax(0, 1fr) auto;
+    grid-template-columns: 14px minmax(92px, 0.85fr) minmax(0, 1.4fr) auto;
     grid-template-areas:
       "dot color spec weight"
       "status status actions actions";
     grid-template-rows: auto auto;
-    row-gap: 6px;
+    row-gap: 8px;
     height: auto;
     min-height: 44px;
-    padding: 8px;
+    padding: 4px 8px 8px;
     align-items: center;
     border: 0;
     background: transparent;
@@ -2323,6 +1961,7 @@
   .raw-material-mobile-review-line-summary > span.line-spec {
     min-width: 0;
     white-space: normal;
+    text-wrap: balance;
     overflow-wrap: anywhere;
     line-height: 18px;
   }
@@ -2331,9 +1970,27 @@
     min-width: 72px;
   }
 
-  .raw-material-mobile-review-line-summary > .line-weight {
+  .raw-material-mobile-review-line-summary > span.line-weight {
     min-width: 56px;
     white-space: nowrap;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .raw-material-mobile-review-list .line-status {
+    justify-content: flex-start;
+    font-size: 13px;
+    color: var(--erp-mobile-field-muted);
+  }
+
+  .raw-material-mobile-review-list .line-actions > button.line-edit {
+    min-width: 56px;
+    border: 1px solid var(--erp-mobile-field-border-strong);
+    background: var(--erp-mobile-field-surface);
+  }
+
+  .raw-material-mobile-review-list .line-actions > button.line-confirm {
+    padding-inline: 12px;
   }
 
   /* 手机核对行的颜色字号：厂内色 12px、供应商票面色 14px（既有既定规范） */
@@ -2428,10 +2085,11 @@
     display: grid;
     grid-template-columns: minmax(120px, 0.75fr) minmax(0, 1.25fr);
     border: 0;
-    background: linear-gradient(to bottom, var(--erp-mobile-field-sticky-wash), var(--erp-mobile-field-canvas) 22%);
+    border-top: 1px solid var(--erp-mobile-field-border);
+    background: var(--erp-mobile-field-surface);
     box-shadow: none;
     margin-top: 0;
-    padding: 0 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
     gap: 8px;
   }
 
@@ -2439,7 +2097,7 @@
     position: fixed;
     z-index: 6;
     right: 16px;
-    bottom: 78px;
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
     left: 16px;
     max-width: 528px;
     margin: 0 auto;
@@ -2536,58 +2194,13 @@
   }
 
   .raw-material-mobile-review-footer button:disabled {
-    background: var(--erp-mobile-field-disabled);
-    color: var(--erp-mobile-field-accent-ink);
+    background: var(--erp-mobile-field-surface-muted);
+    color: var(--erp-mobile-field-muted);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    opacity: 1;
   }
 
-  .raw-material-mobile-source-modal {
-    position: fixed;
-    z-index: var(--erp-z-modal);
-    inset: 0;
-    display: grid;
-    grid-template-rows: 60px minmax(0, 1fr);
-    background: var(--erp-mobile-field-overlay);
-  }
-
-  .raw-material-mobile-source-modal > header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    background: var(--erp-mobile-field-surface);
-    color: var(--erp-mobile-field-ink);
-    padding: 8px 12px 8px 18px;
-  }
-
-  .raw-material-mobile-source-modal > header strong {
-    font-size: 17px;
-  }
-
-  .raw-material-mobile-source-modal > header button {
-    display: grid;
-    width: 44px;
-    min-height: 44px;
-    place-items: center;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--erp-mobile-field-ink);
-    font-size: 20px;
-  }
-
-  .raw-material-mobile-source-modal > div {
-    overflow: auto;
-    padding: 16px;
-  }
-
-  .raw-material-mobile-source-modal img {
-    display: block;
-    width: max-content;
-    min-width: 100%;
-    max-width: none;
-    height: auto;
-    margin: auto;
-    background: var(--erp-mobile-field-surface);
-  }
 }
 
 @media (min-width: 500px) and (max-width: 767px) {

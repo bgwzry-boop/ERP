@@ -8,7 +8,7 @@ import {
   rawMaterialRollWidthCm,
   resolveRawMaterialWholeRollMachine,
 } from "../src/domain/rawMaterialWholeRollPolicy.js";
-import { buildOfficeReviewRows, applyOfficeRollCorrection, replaceWidthInSpec } from "../src/domain/officeRawMaterialInboundFlow.js";
+import { buildOfficeReviewRows, applyOfficeRollCorrection, evaluateOfficeNormalRollCompletion, replaceWidthInSpec, resolveOfficeInboundStep } from "../src/domain/officeRawMaterialInboundFlow.js";
 import { buildRawMaterialRollLabelModel } from "../src/domain/rawMaterialRollLabel.js";
 import { buildRawMaterialRollLedger } from "../src/domain/rawMaterialRollInventoryState.js";
 import { buildRawMaterialStockLookup } from "../shared/rawMaterialInventorySupport.js";
@@ -236,6 +236,82 @@ assert.throws(() => applyRawMaterialInboundAction({
 }), (error) => error.code === "RAW_MATERIAL_ONE_CLICK_INBOUND_BLOCKED" && error.details.exceptionCount === 1);
 assert.equal(exceptionInbound.rolls[1].inventoryStatus, "待确认", "exception rolls stay out of available stock");
 
+// A saved mismatch authorizes excluding exactly that roll, never an arbitrary subset.
+const printed = receiptAction({ ...reviewedForPrint, rollCount: 3, rolls: [
+  ...reviewedForPrint.rolls, { ...reviewedForPrint.rolls[0], id: "RM-PRINT-03" },
+] }, "print_labels");
+const mismatch = (item, index) => receiptAction(item, "attach_confirm", {
+  rollId: item.rolls[index].id, expectedLabelVersion: 1, matchResult: "mismatched", verificationNote: "实物不符",
+});
+const isolated = mismatch(printed, 1);
+assert.equal(isolated.status, "待贴标，1卷异常");
+assert.equal(evaluateOfficeNormalRollCompletion(printed).allowed, false);
+const batch = evaluateOfficeNormalRollCompletion(isolated);
+assert.equal(batch.allowed, true);
+assert.equal(batch.exceptions[0], isolated.rolls[1]);
+assert.equal(evaluateOfficeNormalRollCompletion({ ...isolated, status: "部分入库，1卷异常" }).allowed, true);
+const list = batch.payload.confirmedNormalRolls;
+assert.deepEqual(list, [0, 2].map(i => ({ rollId: printed.rolls[i].id, expectedLabelVersion: 1 })));
+const blockedBatch = { code: "RAW_MATERIAL_ONE_CLICK_INBOUND_BLOCKED" };
+for (const confirmedNormalRolls of [undefined, null, [], list.slice(1), [list[0], list[0]], [list[0], null],
+  [list[0], { ...list[1], expectedLabelVersion: 2 }], [list[0], { ...list[1], rollId: isolated.rolls[1].id }]]) {
+  assert.throws(() => receiptAction(isolated, "one_click_inbound", { confirmedNormalRolls }), blockedBatch);
+}
+for (const bad of [
+  { status: "已作废" }, { rollCount: 2 }, { documentDirection: "supplier_return" },
+  { rolls: isolated.rolls.map((r, i) => i === 1 ? { ...r, labelVerification: null } : r) },
+  ...[{ weightKg: 0 }, { labelVersion: 0 }, { labelStatus: "待打印标签" }, { id: list[1].rollId },
+    { ocrLineId: "MISSING", spec: "90g*1600m", widthCm: 0 }].map(changes =>
+    ({ rolls: [{ ...isolated.rolls[0], ...changes }, ...isolated.rolls.slice(1)] })),
+]) {
+  const item = { ...isolated, ...bad };
+  assert.equal(evaluateOfficeNormalRollCompletion(item).allowed, false);
+  assert.throws(() => receiptAction(item, "one_click_inbound", batch.payload), blockedBatch);
+}
+const allBad = mismatch(mismatch(isolated, 0), 2);
+assert.equal(allBad.status, "未入库，3卷异常");
+assert.equal(resolveOfficeInboundStep(allBad), "complete");
+assert.equal(evaluateOfficeNormalRollCompletion(allBad).allowed, false);
+const submitted = { ...batch.payload, expectedRevision: isolated.revision };
+const success = applyRawMaterialInboundAction({ inbounds: [isolated], inboundId: isolated.id, action: "one_click_inbound",
+  operatorId: "U-OFFICE-A", body: { ...submitted, checkedWeightKg: 999, operatorId: "OTHER" } });
+assert.deepEqual(success.operationLog.after.confirmedNormalRolls.map(r => r.rollId), list.map(r => r.rollId));
+assert.deepEqual(success.operationLog.after.isolatedRollIds, [isolated.rolls[1].id]);
+assert.equal(success.inbound.labelVerificationSummary.mismatchRollCount, 1);
+assert.equal(success.inbound.rolls[0].labelVerification.checked.weightKg, 80);
+assert.equal(success.inbound.rolls[2].labelVerification.verifiedByUserId, "U-OFFICE-A");
+const local = applyLocalRawMaterialInboundLabelAction(isolated, { action: RAW_MATERIAL_ONE_CLICK_INBOUND_ACTION, options: submitted });
+for (const item of [success.inbound, local]) {
+  assert.equal(item.status, "部分入库，1卷异常");
+  assert.deepEqual(item.rolls[1], isolated.rolls[1]);
+  assert.deepEqual(buildRawMaterialRollLedger([item]).map(r => r.id), list.map(r => r.rollId));
+  assert.equal(buildRawMaterialStockLookup([item]).availableWeightKg, 160);
+  assert.equal(evaluateOfficeNormalRollCompletion(item).allowed, false);
+}
+const voided = receiptAction(success.inbound, "void_label", { rollId: isolated.rolls[1].id });
+const reprinted = receiptAction(voided, "reprint_label", { rollId: isolated.rolls[1].id });
+assert.equal(reprinted.rolls[1].labelVersion, 2);
+const localReprinted = applyLocalRawMaterialInboundLabelAction(voided, {
+  action: "重打卷标", options: { rollId: isolated.rolls[1].id },
+});
+assert.equal(localReprinted.rolls[1].labelVerification, null);
+assert.equal(localReprinted.rolls[1].inventoryStatus, "待贴标");
+assert.throws(() => applyLocalRawMaterialInboundLabelAction(localReprinted, {
+  action: RAW_MATERIAL_ONE_CLICK_INBOUND_ACTION, options: submitted,
+}), blockedBatch);
+for (const item of [voided, reprinted]) {
+  assert.throws(() => receiptAction(item, "one_click_inbound"), blockedBatch);
+  assert.throws(() => receiptAction(item, "one_click_inbound", batch.payload), blockedBatch);
+  assert.throws(() => receiptAction(item, "one_click_inbound", submitted), { code: "BUSINESS_WRITE_CONFLICT" });
+  assert.deepEqual(item.rolls[0], success.inbound.rolls[0]);
+}
+const firstMatched = receiptAction(isolated, "attach_confirm", { rollId: isolated.rolls[0].id, expectedLabelVersion: 1, matchResult: "matched" });
+const leftover = evaluateOfficeNormalRollCompletion(firstMatched);
+assert.equal(leftover.pending.length, 1);
+const remainingAdmitted = receiptAction(firstMatched, "one_click_inbound", leftover.payload);
+assert.deepEqual(remainingAdmitted.rolls.slice(0, 2), firstMatched.rolls.slice(0, 2));
+assert.equal(remainingAdmitted.rolls[2].inventoryStatus, "可用");
+
 const availableInbound = {
   ...pendingInbound,
   id: "RMI-WHOLE-OUT",
@@ -317,3 +393,4 @@ for (const action of ["review_leftover", "复核余料可用", "return_leftover"
 console.log("raw-material whole-roll policy checks passed");
 
 await import("./check-raw-material-machine-range.mjs");
+await import("./check-raw-material-normal-rolls-http.mjs");

@@ -65,7 +65,7 @@ try {
             assert.equal(await page.getByText(/原单同时包含送货和退货明细|原单含退货明细，不能按收货入库/).count(), 0);
             assert.equal(await page.locator(".raw-material-mobile-review-list > article").count(), 1);
             const footer = page.locator(".raw-material-mobile-review-footer");
-            assert.match(await footer.innerText(), name === "automatic-return" ? /已确认 0\/1.*确认退货/ : /已确认 0\/1.*进入打印/);
+            assert.match(await footer.innerText(), name === "automatic-return" ? /已确认 0\/1.*确认退货/ : /已确认 0\/1.*保存核对/);
             if (name === "automatic-return") {
               assert.match(await page.locator(".raw-material-mobile-review-list").innerText(), /68/);
               assert.equal(await footer.getByRole("button", { name: /确认退货/ }).isDisabled(), true, "a new return still awaits per-item human confirmation");

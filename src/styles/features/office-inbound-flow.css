@@ -303,17 +303,25 @@
   gap: 8px;
 }
 
-.office-inbound-exception {
-  color: var(--erp-text-muted);
-  font-size: 13px;
-}
-
-.office-inbound-exception div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
+.office-roll-verified { text-align: center; font-size: 13px; color: var(--erp-success); }
+.office-roll-held { text-align: center; font-size: 13px; color: var(--erp-danger); }
+.office-roll-row:has(.office-roll-held) { background: var(--erp-danger-bg); }
+.office-roll-dialog { width: min(540px, 92vw); max-height: 90dvh; padding: 0; border: 0; border-radius: var(--erp-radius-md); box-shadow: var(--erp-shadow-panel); color: var(--erp-text); background: var(--erp-surface); }
+.office-roll-dialog::backdrop { background: var(--erp-overlay); }
+.office-roll-dialog .raw-material-label-verification { margin: 0; padding: 22px; gap: 14px; border: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--erp-surface); }
+.office-roll-dialog .raw-material-label-verification > div strong { font-size: 18px; color: var(--erp-text); }
+.office-roll-dialog .raw-material-label-verification > div span { font-size: 13px; overflow-wrap: anywhere; }
+.office-roll-dialog .raw-material-label-verification label { font-size: 13px; gap: 6px; font-weight: 500; }
+.office-roll-dialog label:has(select) { grid-column: 1 / -1; }
+.office-roll-dialog .raw-material-label-verification :is(input, select, textarea, button) { min-height: 38px; font: inherit; }
+.office-roll-dialog .raw-material-label-verification :is(.action-row, .office-roll-reasons) { display: flex; flex-wrap: wrap; gap: 8px; }
+.office-roll-dialog .action-row { justify-content: flex-end; }
+.office-roll-dialog .office-roll-reasons button { font-size: 13px; padding: 6px 9px; border: 1px solid var(--erp-control-border); border-radius: var(--erp-radius-sm); background: var(--erp-surface); color: var(--erp-text); }
+.office-roll-dialog .office-roll-reasons button[aria-pressed="true"] { border-color: var(--erp-accent); background: var(--erp-accent-soft); color: var(--erp-accent-strong); }
+.office-roll-dialog [role="alert"] { color: var(--erp-danger); }
+.office-inbound-flow .office-roll-row > button[aria-haspopup="dialog"] { min-height: 34px; border: 1px solid var(--erp-control-border); border-radius: var(--erp-radius-sm); background: var(--erp-surface); color: var(--erp-text); cursor: pointer; }
+.office-roll-dialog .action-row button.primary-action { background: var(--erp-accent); color: var(--erp-accent-ink); border-color: var(--erp-accent); }
+.office-roll-dialog .action-row button.primary-action:disabled { background: var(--erp-disabled-bg); color: var(--erp-disabled-text); border-color: var(--erp-border); }
 
 /* 2026-10-30：供应商没识别出来时，就地补填 */
 .office-inbound-supplier { display: grid; gap: 6px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--erp-warning-border); border-radius: var(--erp-radius-md); background: var(--erp-warning-bg); color: var(--erp-warning); font-size: 13px; }

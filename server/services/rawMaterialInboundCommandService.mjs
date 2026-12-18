@@ -7,7 +7,7 @@ import { applyConfirmRawMaterialSupplierReturnShipment, applyStageRawMaterialSup
 import { applyRawMaterialCostMarginAction } from "../rawMaterialCostMarginActionService.mjs";
 import { applyRawMaterialTraceabilityAction } from "../rawMaterialTraceabilityActionService.mjs";
 import { normalizeRawMaterialInbounds } from "../rawMaterialInboundRecordService.mjs";
-import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "../../src/domain/rawMaterialWholeRollPolicy.js";
+import { evaluateRawMaterialOneClickRequest, isPendingStickConfirmRoll, rawMaterialMismatchStatus, rawMaterialRollWidthCm } from "../../src/domain/rawMaterialWholeRollPolicy.js";
 
 export function applyRawMaterialInboundAction(input = {}) {
   const workspace = input.workspace ?? {};
@@ -266,7 +266,7 @@ export function applyRawMaterialInboundAction(input = {}) {
     if (before.documentDirection === "supplier_return" || (before.rolls ?? []).some((roll) => !(Number(roll.weightKg) > 0))) {
       throw Object.assign(new Error("退货单或缺少独立正重量的卷不能一键进入可用库存。"), { statusCode: 409, code: "RAW_MATERIAL_ONE_CLICK_INBOUND_BLOCKED" });
     }
-    const gate = evaluateRawMaterialOneClickInbound(before);
+    const gate = evaluateRawMaterialOneClickRequest(before, input.body);
     if (!gate.allowed) {
       throw Object.assign(new Error(gate.blocker), {
         statusCode: 409,
@@ -286,9 +286,10 @@ export function applyRawMaterialInboundAction(input = {}) {
         inbound: before,
         roll,
         body: {
-          ...input.body,
+          ...(gate.exceptionCount ? {} : input.body),
           location: cleanText(input.body?.location) || "原料库-可用区",
-          verificationNote: cleanText(input.body?.verificationNote ?? input.body?.note) || "办公室确认本单已贴齐，一键入库。",
+          verificationNote: gate.exceptionCount ? "已贴好正常卷，异常卷保留隔离。"
+            : cleanText(input.body?.verificationNote ?? input.body?.note) || "办公室确认本单已贴齐，一键入库。",
         },
         matchResult: "matched",
         operatorId,
@@ -309,18 +310,20 @@ export function applyRawMaterialInboundAction(input = {}) {
     const availableCount = nextRolls.filter((roll) => roll.inventoryStatus === "可用").length;
     after = {
       ...before,
-      status: buildRawMaterialInboundLabelStatus({ nextRolls, availableCount, mismatchCount: 0 }),
+      status: buildRawMaterialInboundLabelStatus({ nextRolls, availableCount, mismatchCount: gate.exceptionCount }),
       confirmedBy: operatorName,
       confirmedByUserId: operatorId,
       confirmedAt: now,
       labelVerificationSummary: {
         availableRollCount: availableCount,
-        mismatchRollCount: 0,
+        mismatchRollCount: gate.exceptionCount,
         lastVerifiedRollId: "",
         lastMatchResult: "matched",
         oneClickInbound: true,
       },
-      nextStep: "整单已贴齐并进入可用库存。异常卷不在本次入库范围内。",
+      nextStep: gate.exceptionCount
+        ? `正常入库 ${gate.pendingStickConfirmCount} 卷，另有 ${gate.exceptionCount} 卷异常待处理。`
+        : "整单已贴齐并进入可用库存。异常卷不在本次入库范围内。",
       rolls: nextRolls,
     };
   }
@@ -482,6 +485,12 @@ export function applyRawMaterialInboundAction(input = {}) {
     occurredAt: now,
     createdAt: now,
   };
+  if (action === "one_click_inbound" && after.labelVerificationSummary.mismatchRollCount > 0) {
+    operationLog.after.confirmedNormalRolls = before.rolls.filter(isPendingStickConfirmRoll)
+      .map(roll => ({ rollId: roll.id, labelVersion: roll.labelVersion }));
+    operationLog.after.isolatedRollIds = before.rolls.filter(roll => roll.inventoryStatus === "待确认").map(roll => roll.id);
+    operationLog.reason = after.nextStep;
+  }
   const nextInbounds = [...inbounds];
   nextInbounds[index] = after;
   return {
@@ -533,7 +542,7 @@ function buildRawMaterialLabelVerification({ inbound, roll, body, matchResult, o
 }
 
 function buildRawMaterialInboundLabelStatus({ nextRolls, availableCount, mismatchCount }) {
-  if (mismatchCount > 0) return `部分入库，${mismatchCount}卷异常`;
+  if (mismatchCount > 0) return rawMaterialMismatchStatus(nextRolls, mismatchCount);
   if (nextRolls.length > 0 && availableCount === nextRolls.length) return "已贴标/可用库存";
   if (nextRolls.length && nextRolls.every(hasConfirmedRawMaterialAttachment)) {
     if (nextRolls.some(roll => roll.inventoryStatus === "机边领用")) return "部分领料/机边";

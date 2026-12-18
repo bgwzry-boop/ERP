@@ -1,5 +1,6 @@
-import { canReopenReceiptException, rawMaterialReceiptCountUnit } from "../../../shared/rawMaterialReceiptStage.js";
-import { useEffect, useRef, useState } from "react";
+import { canReopenReceiptException, hasConfirmedRawMaterialAttachment, rawMaterialReceiptCountUnit } from "../../../shared/rawMaterialReceiptStage.js";
+import { isPendingStickConfirmRoll } from "../../domain/rawMaterialWholeRollPolicy.js";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import "../../styles/features/office-inbound-flow.css";
 import { RawMaterialColorDisplay } from "./RawMaterialColorDisplay.jsx";
@@ -12,6 +13,7 @@ import {
   applyOfficeRollCorrection,
   buildOfficeReviewRows,
   evaluateOfficeInboundCompletion,
+  evaluateOfficeNormalRollCompletion,
   listOfficePrintableRolls,
   officeInboundUsesCountGate,
   officeReviewSubmitBlocker,
@@ -20,6 +22,7 @@ import {
 } from "../../domain/officeRawMaterialInboundFlow.js";
 
 export function OfficeInboundFlow({
+  reviewGuard,
   actionDock = null,
   actionError = "",
   attachState,
@@ -38,12 +41,16 @@ export function OfficeInboundFlow({
   onPrint,
   onReview,
   onVerifyRoll,
+  onViewExceptions,
   printState,
   reviewState,
   submitting = false,
 }) {
   const step = resolveOfficeInboundStep(inbound);
-  const rows = buildOfficeReviewRows(inbound, lineDrafts);
+  // Once printed, each button must target the physical roll, even if the
+  // original OCR row was split, corrected or excluded during review.
+  const physicalRolls = step === "complete" ? inbound.rolls ?? [] : null;
+  const rows = buildOfficeReviewRows(physicalRolls ? { ...inbound, ocrLines: [] } : inbound, lineDrafts);
   const printableCount = listOfficePrintableRolls(inbound).length;
   const isReturn = inbound?.documentDirection === "supplier_return";
   const unit = rawMaterialReceiptCountUnit(inbound);
@@ -53,8 +60,18 @@ export function OfficeInboundFlow({
   const [directionError, setDirectionError] = useState("");
   const blockedRow = rows.find((row) => row.blocker);
   const [editingId, setEditingId] = useState("");
+  const [editorDirty, setEditorDirty] = useState(false);
+  const tableRef = useRef(null);
+  // The editor owns its input until the operator explicitly saves the row.
+  useLayoutEffect(() => {
+    if (editorDirty) return reviewGuard?.register?.(() => true);
+  }, [editorDirty, reviewGuard]);
   const [completing, setCompleting] = useState(false);
   const completion = evaluateOfficeInboundCompletion(inbound);
+  const normalBatch = evaluateOfficeNormalRollCompletion(inbound);
+  const heldCount = physicalRolls?.filter(roll => roll.inventoryStatus === "待确认" || roll.labelStatus === "标签已作废/待重打").length || 0;
+  const receivedCount = physicalRolls?.filter(hasConfirmedRawMaterialAttachment).length || 0;
+  const onlyExceptionsRemain = heldCount > 0 && receivedCount + heldCount === physicalRolls?.length;
   const countGate = officeInboundUsesCountGate(inbound);
 
   useEffect(() => {
@@ -65,16 +82,28 @@ export function OfficeInboundFlow({
 
   async function completeInbound() {
     const decision = evaluateOfficeInboundCompletion(inbound);
-    if (!decision.allowed || attachState?.disabled || completing) return;
+    const normal = evaluateOfficeNormalRollCompletion(inbound);
+    if ((!decision.allowed && !normal.allowed) || attachState?.disabled || completing) return;
     setCompleting(true);
     try {
-      await submitInboundAction(onAction, inbound, "本单已贴齐/一键入库", {
+      await submitInboundAction(onAction, inbound, "本单已贴齐/一键入库", normal.allowed ? normal.payload : {
         location: "原料库-可用区",
         verificationNote: "办公室确认本单已贴齐，一键入库。",
       });
     } finally {
       setCompleting(false);
     }
+  }
+
+  function closeEditor() {
+    const trigger = tableRef.current?.querySelector('button[aria-expanded="true"]');
+    setEditingId("");
+    if (!trigger) return;
+    requestAnimationFrame(() => {
+      if (!trigger?.isConnected) return;
+      trigger.focus({ preventScroll: true });
+      trigger.scrollIntoView({ block: "nearest" });
+    });
   }
 
   function saveCorrection(row, correction) {
@@ -86,7 +115,7 @@ export function OfficeInboundFlow({
     });
     onLineDraftsChange?.(next.lineDrafts);
     onDocumentDraftChange?.(next.documentDraft);
-    setEditingId("");
+    closeEditor();
   }
 
   const canEdit = step === "review";
@@ -120,7 +149,7 @@ export function OfficeInboundFlow({
             </button>
             {isReturn ? null : (
               <button
-                disabled={Boolean(exceptionState?.disabled) || submitting}
+                disabled={Boolean(exceptionState?.disabled) || submitting || editorDirty}
                 onClick={() => {
                   if (onException) onException({ reason: "办公室核对时标记异常。" });
                   else submitInboundAction(onAction, inbound, "标记异常", { reason: "办公室核对时标记异常。" });
@@ -143,20 +172,25 @@ export function OfficeInboundFlow({
             打印 {printableCount} 张 · 76×130
           </button>
         ) : null}
-        {step === "complete" ? (
+        {step === "complete" && onlyExceptionsRemain ? <>
+          <p role="status" className="office-inbound-note">已入库 <strong>{receivedCount} {unit}</strong> · 异常待处理 <strong>{heldCount} {unit}</strong></p>
+          <button type="button" onClick={onViewExceptions}>查看异常{unit}</button>
+        </> : step === "complete" ? (
           <>
-            {completion.reason
+            {normalBatch.allowed
+              ? <p className="office-inbound-note" role="status">已隔离 <strong>{normalBatch.exceptions.length} {unit}</strong>，本次不入库</p>
+              : completion.reason
               ? <p className="office-inbound-block" role="status">{!countGate && completion.pending.length
                 ? `还有 ${completion.pending.length} ${unit}待贴标核对，请逐${unit}确认。异常${unit}单独处理。`
                 : completion.reason}</p>
-              : <p className="office-inbound-note">不用填已贴张数。这一下表示整单标签都已贴上，不是按识别出来的行数入库。</p>}
+              : <p className="office-inbound-note">待确认 <strong>{completion.pending.length} {unit}</strong></p>}
             <button
               className="primary-action"
-              disabled={Boolean(attachState?.disabled) || !completion.allowed || completing}
+              disabled={Boolean(attachState?.disabled) || (!completion.allowed && !normalBatch.allowed) || completing}
               onClick={completeInbound}
               type="button"
             >
-              {completing ? "正在入库…" : "本单已贴齐/一键入库"}
+              {completing ? "正在入库…" : normalBatch.allowed ? `正常 ${normalBatch.pending.length} ${unit}已贴齐，确认入库` : "本单已贴齐/一键入库"}
             </button>
           </>
         ) : null}
@@ -174,7 +208,23 @@ export function OfficeInboundFlow({
         </button>
         {directionError ? <p role="alert">{directionError}</p> : null}
       </section> : null}
+      {canEdit && blockedRow && !directionConflict && !ambiguousDirection ? (
+        <div className="office-inbound-block office-inbound-block-locate" role="status">
+          <span>第 {blockedRow.physicalRollIndex} {unit}{blockedRow.blocker}{!blockedRow.lineId ? "。该历史卷缺少可编辑的识别明细，需先核实并维护原始逐卷资料。" : ""}</span>
+          {blockedRow.lineId ? <button disabled={editorDirty || submitting || Boolean(reviewState?.disabled)} onClick={() => {
+            if (editingId === blockedRow.reviewId) tableRef.current?.querySelector("form")?.scrollIntoView({ block: "nearest" });
+            else setEditingId(blockedRow.reviewId);
+          }} type="button">定位第 {blockedRow.physicalRollIndex} {unit}</button> : null}
+        </div>
+      ) : null}
       {!directionConflict && !ambiguousDirection ? <OfficeRollTable
+        tableRef={tableRef}
+        physicalRolls={physicalRolls}
+        onVerifyRoll={onVerifyRoll}
+        verificationDisabled={Boolean(attachState?.disabled) || completing}
+        editorDirty={editorDirty}
+        onDirtyChange={setEditorDirty}
+        onClose={closeEditor}
         canEdit={canEdit}
         editingDisabled={submitting || Boolean(reviewState?.disabled)}
         isReturn={isReturn}
@@ -192,7 +242,6 @@ export function OfficeInboundFlow({
       /> : null}
       {!directionConflict && !ambiguousDirection && rows.length
         ? <OfficeRollSummary rows={rows} unit={unit} totalWeightKg={inbound.totalWeightKg} /> : null}
-      {canEdit && blockedRow && !directionConflict ? <div className="office-inbound-block office-inbound-block-locate" role="status"><span>第 {blockedRow.physicalRollIndex} {unit}{blockedRow.blocker}{!blockedRow.lineId ? "。该历史卷缺少可编辑的识别明细，需先核实并维护原始逐卷资料。" : ""}</span>{blockedRow.lineId ? <button disabled={submitting || Boolean(reviewState?.disabled)} onClick={() => setEditingId(blockedRow.reviewId)} type="button">定位第 {blockedRow.physicalRollIndex} {unit}</button> : null}</div> : null}
       {reviewBlocker && !directionConflict && !ambiguousDirection ? (
         // Supplier missing: fill it in right here instead of hunting in the OCR section.
         <label className="office-inbound-supplier">
@@ -220,18 +269,6 @@ export function OfficeInboundFlow({
         </> : "请核对历史复核及卷标记录，当前单据不能直接退回草稿。"}
       </div> : null}
       {actionDock ? createPortal(actionControls, actionDock) : actionControls}
-      {step === "complete" && countGate ? (
-        <details className="office-inbound-exception">
-          <summary>某一卷对不上</summary>
-          <div>
-            {(inbound.rolls ?? []).map((roll, index) => (
-              <button key={roll.id} onClick={() => onVerifyRoll?.(roll)} type="button">
-                第 {index + 1} {unit}
-              </button>
-            ))}
-          </div>
-        </details>
-      ) : null}
     </section>
   );
 }
@@ -249,10 +286,10 @@ function OfficeRollSummary({ rows, unit, totalWeightKg }) {
   </div>;
 }
 
-function OfficeRollTable({ canEdit, isReturn, unit, editingDisabled, editingId, onEdit, onSave, onMapColor, mappingDisabled, rows }) {
+function OfficeRollTable({ tableRef, physicalRolls, onVerifyRoll, verificationDisabled, canEdit, isReturn, unit, editingDisabled, editingId, editorDirty, onDirtyChange, onClose, onEdit, onSave, onMapColor, mappingDisabled, rows }) {
   if (!rows.length) return null;
   return (
-    <div className="office-roll-table" role="table" aria-label={unit === "件" ? "核对每一件的颜色、宽幅、公斤" : "核对每一卷的颜色、宽幅、公斤"}>
+    <div ref={tableRef} className="office-roll-table" role="table" aria-label={unit === "件" ? "核对每一件的颜色、宽幅、公斤" : "核对每一卷的颜色、宽幅、公斤"}>
       <div className="office-roll-head" role="row">
         <span>{unit}</span>
         <span>颜色</span>
@@ -272,12 +309,13 @@ function OfficeRollTable({ canEdit, isReturn, unit, editingDisabled, editingId, 
           <span className="office-roll-fact">{row.widthCm ? `${formatFactNumber(row.widthCm)}cm` : isReturn ? "原单未写（可留空）" : "宽幅待补"}</span>
           <span className="office-roll-fact">{Number(row.weightKg) ? `${formatFactNumber(row.weightKg)}kg` : "公斤待补"}</span>
           {canEdit && row.lineId ? (
-            <button disabled={editingDisabled} onClick={() => onEdit(editingId === row.reviewId ? "" : row.reviewId)} type="button">
+            <button aria-expanded={editingId === row.reviewId} disabled={editingDisabled || editorDirty} onClick={() => editingId === row.reviewId ? onClose() : onEdit(row.reviewId)} type="button">
               {editingId === row.reviewId ? "收起" : !isReturn && !row.color && !row.supplierColor ? "补颜色" : unit === "件" ? "改这一件" : "改这一卷"}
             </button>
-          ) : <span />}
+          ) : physicalRolls ? <RollVerificationAction roll={physicalRolls[row.physicalRollIndex - 1]}
+            onVerifyRoll={onVerifyRoll} disabled={verificationDisabled} /> : <span />}
           {editingId === row.reviewId ? (
-            <RollEditor unit={unit} disabled={editingDisabled} isReturn={isReturn} key={row.reviewId} mappingDisabled={mappingDisabled} onMapColor={onMapColor ? () => { onEdit(""); onMapColor(row); } : undefined} onCancel={() => onEdit("")} onSave={(correction) => onSave(row, correction)} row={row} />
+            <RollEditor unit={unit} disabled={editingDisabled} isReturn={isReturn} key={row.reviewId} onDirtyChange={onDirtyChange} mappingDisabled={mappingDisabled || editorDirty} onMapColor={onMapColor ? () => { onEdit(""); onMapColor(row); } : undefined} onCancel={onClose} onSave={(correction) => onSave(row, correction)} row={row} />
           ) : null}
         </div>
       ))}
@@ -285,7 +323,19 @@ function OfficeRollTable({ canEdit, isReturn, unit, editingDisabled, editingId, 
   );
 }
 
-function RollEditor({ unit, disabled, isReturn, mappingDisabled, onMapColor, onCancel, onSave, row }) {
+function RollVerificationAction({ roll, disabled, onVerifyRoll }) {
+  if (!roll) return null;
+  if (isPendingStickConfirmRoll(roll)) {
+    return <button type="button" disabled={disabled} aria-haspopup="dialog"
+      onClick={() => onVerifyRoll?.(roll)}>标记异常</button>;
+  }
+  if (hasConfirmedRawMaterialAttachment(roll)) return <span className="office-roll-verified">已入库</span>;
+  return <strong className="office-roll-held" title={roll.labelVerification?.note || roll.labelStatus}>
+    {roll.inventoryStatus === "待确认" ? "已隔离" : "待处理"}
+  </strong>;
+}
+
+function RollEditor({ unit, disabled, isReturn, onDirtyChange, mappingDisabled, onMapColor, onCancel, onSave, row }) {
   const [color, setColor] = useState(row.color || "");
   const [supplierColor, setSupplierColor] = useState(row.supplierColor || "");
   const [widthCm, setWidthCm] = useState(row.widthCm || "");
@@ -296,6 +346,13 @@ function RollEditor({ unit, disabled, isReturn, mappingDisabled, onMapColor, onC
   const [category, setCategory] = useState(row.lineDraft.returnMaterialCategory || "");
   const returnFabric = isReturn && isRawMaterialSupplierReturnFabric(row.lineDraft);
   const editorRef = useRef(null);
+  const inputs = JSON.stringify([color, supplierColor, widthCm, gramWeightGsm, weightKg, lineUnit, category].map(String));
+  const initialInputs = useRef(inputs);
+  const dirty = inputs !== initialInputs.current;
+  useLayoutEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
   const supplierChanged = supplierColor.trim() !== String(row.supplierColor || "").trim();
   useEffect(() => {
     editorRef.current?.scrollIntoView({ block: "nearest" });

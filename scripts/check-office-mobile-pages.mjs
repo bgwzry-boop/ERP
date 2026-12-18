@@ -96,10 +96,10 @@ assert.doesNotMatch(mainSource, /styles\/features\/(warehouse|mobile-roles|drive
 assert.match(appSource, /import\("\.\.\/styles\/features\/warehouse\.css"\)/, "warehouse styles should load with the warehouse route");
 assert.match(warehouseStyleSource, /\.warehouse-mobile-page/);
 assert.match(navigationSource, /if \(defaultRole === "office"\) return "rawMaterials"/);
-for (const contract of ["录原材料", "拍单", "核对", "打印", "贴标", "未完成", "最近完成"]) {
+for (const contract of ["录原材料", "拍单", "核对", "保存", "未完成", "最近完成"]) {
   assert.equal(rawMaterialMobilePageSource.includes(contract), true, `office mobile raw-material flow should retain ${contract}`);
 }
-for (const desktopWorkbenchCopy of ["工单待办", "异常提醒", "办公室共享任务", "全部功能"]) {
+for (const desktopWorkbenchCopy of ["工单待办", "异常提醒", "办公室共享任务", "全部功能", "onPrint", "继续贴标", "一键入库"]) {
   assert.equal(rawMaterialMobilePageSource.includes(desktopWorkbenchCopy), false, `office mobile raw-material flow should omit desktop workbench copy ${desktopWorkbenchCopy}`);
 }
 assert.match(sharedMobileNavigationSource, /export function MobileRoleBottomNavigation/);

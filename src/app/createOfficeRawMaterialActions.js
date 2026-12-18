@@ -193,6 +193,7 @@ export function createOfficeRawMaterialActions({
       lineReviews: options.lineReviews,
       matchResult: options.matchResult,
       expectedLabelVersion: options.expectedLabelVersion,
+      confirmedNormalRolls: options.confirmedNormalRolls,
       checkedWeightKg: options.checkedWeightKg,
       checkedColor: options.checkedColor,
       checkedSpec: options.checkedSpec,

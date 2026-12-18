@@ -37,7 +37,6 @@ export function RawMaterialInboundPage(props) {
     currentUser,
     inbounds,
     meta,
-    printerDeviceQa,
     firstReleaseMode,
     activeTab,
     keyword,
@@ -63,8 +62,6 @@ export function RawMaterialInboundPage(props) {
     visibleRecords,
     selected,
     reviewState,
-    printState,
-    attachState,
     colorMappingState,
     metrics,
     mobileOcrReviewOpen,
@@ -79,10 +76,6 @@ export function RawMaterialInboundPage(props) {
     handleDeliveryNoteRecognize,
     handleDeliveryNotePagesClear,
     handleDeliveryNotePageRemove,
-    handlePrintLabels,
-    handleDeferLabels,
-    handleMobileAttach,
-    handleMobileOneClickInbound,
     changeTab
   } = state;
   if (activeTab === "供应商对账") return (
@@ -119,7 +112,6 @@ export function RawMaterialInboundPage(props) {
         </Suspense>
       ) : null}
       <RawMaterialMobileReceiving
-        attachState={attachState}
         deliveryNoteOcrError={deliveryNoteOcrError}
         deliveryNoteOcrLoading={deliveryNoteOcrLoading}
         deliveryNoteOcrProgress={deliveryNoteOcrProgress}
@@ -130,8 +122,6 @@ export function RawMaterialInboundPage(props) {
         documentDirectionHint={deliveryNoteDirectionHint}
         supplierNameHint={deliveryNoteSupplierHint}
         supplierOptions={deliveryNoteSupplierOptions}
-        onAttach={handleMobileAttach}
-        onOneClickInbound={handleMobileOneClickInbound}
         onDeliveryNotePageSelect={handleDeliveryNotePageSelect}
         onDeliveryNotePageRemove={handleDeliveryNotePageRemove}
         onDeliveryNotePagesClear={handleDeliveryNotePagesClear}
@@ -140,12 +130,8 @@ export function RawMaterialInboundPage(props) {
           if (direction !== "supplier_return") setDeliveryNoteSupplierHint("");
         }}
         onSupplierNameHintChange={setDeliveryNoteSupplierHint}
-        onDeferPrint={handleDeferLabels}
         onDeliveryNoteRecognize={() => handleDeliveryNoteRecognize()}
-        onPrint={handlePrintLabels}
         onStageChange={handleMobileStageChange}
-        printState={printState}
-        printerDeviceQa={printerDeviceQa}
         records={inbounds}
         recordsLoading={Boolean(meta?.loading)}
         reviewState={reviewState}

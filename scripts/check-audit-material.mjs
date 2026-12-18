@@ -10,7 +10,7 @@ import { applyRawMaterialInboundAction } from "../server/services/rawMaterialInb
 import { buildRawMaterialInboundListResponse } from "../server/services/rawMaterialInboundReadProjectionService.mjs";
 import { buildRawMaterialOcrReviewedRolls } from "../shared/rawMaterialOcrLineReview.js";
 import { toRawMaterialInboundActionSlug } from "../shared/rawMaterialInboundActionSlugs.js";
-import { resolveOfficeInboundStep } from "../src/domain/officeRawMaterialInboundFlow.js";
+import { buildOfficeMatchedAttachPayload, evaluateOfficeInboundCompletion, resolveOfficeInboundStep } from "../src/domain/officeRawMaterialInboundFlow.js";
 import { initialRawMaterialInbounds } from "../src/data/fixtures.js";
 
 const receipt = { id: "B2", supplierName: "北陈", status: "已入库", deliveryNoteNo: "DD-01", totalWeightKg: 100,
@@ -141,7 +141,17 @@ const unknownPrinted = { ...printed, widthCm: 70, rolls: printed.rolls.map(roll 
   ...roll, widthCm: 0, spec: "78*80", specRaw: "78*80", specDisplay: "78*80",
 })) };
 
-// M4. Mount the real phone view. Only its transport is replaced by the in-memory command.
+// M4. Office label checks use the actual supplier colour until a mapping is verified.
+const checks = printed.rolls.map(roll => buildOfficeMatchedAttachPayload(printed, roll));
+assert.deepEqual(checks.map(check => check.checkedColor), ["海兰", "米色"]);
+assert.throws(() => action(printed, "attach_confirm", { ...checks[0], checkedColor: "红色" }),
+  { code: "RAW_MATERIAL_LABEL_FACTS_MISMATCH" });
+const attached = checks.reduce((inbound, body) => action(inbound, "attach_confirm", body).inbound, printed);
+assert.deepEqual(attached.rolls.map(roll => roll.labelVerification.checked.color), ["海兰", "米色"]);
+assert(attached.rolls.every(roll => roll.inventoryStatus === "可用" && roll.factoryColor === "" && roll.factoryColorMappingStatus === "supplier_provisional"));
+assert.throws(() => action(attached, "attach_confirm", checks[0]), { code: "RAW_MATERIAL_ROLL_ALREADY_AVAILABLE" });
+
+// Mount the real phone view and page state below, with only in-memory transport.
 const require = createRequire(import.meta.url);
 const { outputFiles } = await build({
   stdin: { contents: `export { RawMaterialMobileReceiving, getReceivingStep } from "./src/features/raw-materials/RawMaterialMobileReceiving.jsx";
@@ -157,25 +167,7 @@ const compiled = { exports: {} };
 const testRequire = key => key === "@ant-design/icons" ? new Proxy({}, { get: () => () => null }) : require(key);
 new Function("module", "exports", "require", outputFiles[0].text)(compiled, compiled.exports, testRequire);
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-let mobile = printed;
 let view;
-const colors = [];
-await renderer.act(async () => {
-  view = renderer.create(createElement(compiled.exports.RawMaterialMobileReceiving, {
-    attachState: {}, mobileStage: "attach", selected: printed,
-    onAttach(body) {
-      colors.push(body.checkedColor);
-      mobile = action(mobile, "attach_confirm", body).inbound;
-      return mobile;
-    },
-  }));
-});
-const buttons = view.root.findAllByType("button").filter(button => button.children.includes("确认已贴"));
-assert.equal(buttons.length, 2);
-for (const button of buttons) await renderer.act(async () => button.props.onClick());
-assert.deepEqual(colors, ["海兰", "米色"]);
-assert(mobile.rolls.every(roll => roll.factoryColor === "" && roll.factoryColorMappingStatus === "supplier_provisional"));
-await renderer.act(async () => view.unmount());
 
 // M5. Only an unposted exception draft can return to review with a reason.
 const source = { ...initialRawMaterialInbounds.find(item => item.id === "RMI-0704-001"), sourceAttachmentId: "ORIGINAL" };
@@ -191,7 +183,7 @@ assert.equal(reopened.operationLog.reason, "已逐卷复秤");
 assert.equal(action(reopened.inbound, "void_draft", { reason: "误录" }).inbound.status, "已作废");
 assert.throws(() => action(reopened.inbound, resolve, { reason: "重复" }), { statusCode: 409 });
 assert.throws(() => action({ ...marked, reviewedAt: "2026-11-02" }, resolve, { reason: "已审核" }), { statusCode: 409 });
-assert.throws(() => action(mobile, "exception"), { statusCode: 409 });
+assert.throws(() => action(attached, "exception"), { statusCode: 409 });
 
 // M6. A roll may leave the warehouse before its sibling's attachment.
 function queue(item, receiptStage, expected) {
@@ -199,7 +191,8 @@ function queue(item, receiptStage, expected) {
   assert.equal(result.receiptStageCounts[receiptStage], expected);
   assert.equal(result.total, expected);
 }
-queue(action(ready, "defer_labels").inbound, "待打印", 1);
+const deferred = action(ready, "defer_labels").inbound;
+queue(deferred, "待打印", 1);
 const attach = index => ({ rollId: printed.rolls[index].id, matchResult: "matched", expectedLabelVersion: 1 });
 const first = action(printed, "attach_confirm", attach(0)).inbound;
 queue(first, "待贴标", 1);
@@ -210,29 +203,60 @@ queue(complete, "待贴标", 0);
 queue(first, "退货单", 1);
 assert.doesNotMatch(complete.nextStep, /继续逐卷/);
 const { RawMaterialMobileReceiving, getReceivingStep, useInboundPageState } = compiled.exports;
+assert.equal(getReceivingStep(null), 1);
+assert.equal(getReceivingStep(source), 2);
+assert.equal(getReceivingStep(ready), 3);
+assert.equal(getReceivingStep(deferred), 3);
+assert.equal(getReceivingStep(printed), 4);
 assert.equal(getReceivingStep(issued), 4);
 assert.equal(getReceivingStep(complete), 5);
+assert.equal(getReceivingStep(returned), 5);
+assert.equal(complete.rolls[0].inventoryStatus, "机边领用");
+assert.equal(complete.rolls[1].inventoryStatus, "可用");
 for (const status of ["机边领用", "已消耗", "已退厂"]) {
   const moved = { ...complete, rolls: complete.rolls.map(roll => ({ ...roll, inventoryStatus: status })) };
   assert.equal(getReceivingStep(moved), 5);
   assert.equal(resolveOfficeInboundStep(moved), "done");
 }
+// A two-part OCR spec alone cannot justify a width. Only the office posts stock.
+assert.throws(() => action(unknownPrinted, "attach_confirm", attach(0)), { code: "RAW_MATERIAL_ATTACH_WIDTH_REQUIRED" });
+assert.equal(evaluateOfficeInboundCompletion(unknownPrinted).allowed, false);
+const quarantined = action(unknownPrinted, "attach_confirm", { ...attach(0), matchResult: "mismatched" }).inbound;
+assert.equal(quarantined.rolls[0].inventoryStatus, "待确认");
+assert.equal(getReceivingStep(quarantined), 4);
+const bulkBlocked = { code: "RAW_MATERIAL_ONE_CLICK_INBOUND_BLOCKED" };
+for (const item of [ready, deferred, unknownPrinted, quarantined, issued, complete]) {
+  assert.equal(evaluateOfficeInboundCompletion(item).allowed, false);
+  assert.throws(() => action(item, "one_click_inbound"), bulkBlocked);
+}
+const corrected = { ...unknownPrinted, rolls: unknownPrinted.rolls.map(roll => ({ ...roll, widthCm: 80 })) };
+assert.equal(evaluateOfficeInboundCompletion(corrected).allowed, true);
+const bulk = action(corrected, "one_click_inbound").inbound;
+assert.equal(bulk.labelVerificationSummary.oneClickInbound, true);
+assert.equal(bulk.labelVerificationSummary.availableRollCount, 2);
+assert.deepEqual(bulk.rolls.map(roll => roll.inventoryStatus), ["可用", "可用"]);
+assert.equal(getReceivingStep(bulk), 5);
+assert.throws(() => action(bulk, "one_click_inbound"), bulkBlocked);
+
 const oldFrame = globalThis.requestAnimationFrame;
 globalThis.requestAnimationFrame = () => 1;
-let liveInbound = issued;
+let liveInbound = source;
+let phoneState;
+const commands = [];
 function Phone() {
   const state = useInboundPageState({
-    inbounds: [liveInbound], selectedId: liveInbound.id, setSelectedId() {},
+    inbounds: [liveInbound], selectedId: liveInbound.id, setSelectedId() {}, authoritativeSelectedId: true,
     onAction(name, id, body) {
       assert.equal(id, liveInbound.id);
+      commands.push(name);
       liveInbound = action(liveInbound, name, body).inbound;
       return liveInbound;
     },
   });
+  phoneState = state;
   return createElement(RawMaterialMobileReceiving, {
     records: [liveInbound], selected: state.mobileSelected, mobileStage: state.mobileStage,
-    reviewState: state.reviewState, attachState: state.attachState, onStageChange: state.handleMobileStageChange,
-    onAttach: state.handleMobileAttach, onOneClickInbound: state.handleMobileOneClickInbound,
+    reviewState: state.reviewState, onStageChange: state.handleMobileStageChange,
   });
 }
 const textOf = node => typeof node === "string" ? node : node.children.map(textOf).join("");
@@ -242,40 +266,58 @@ const click = async label => {
   assert.equal(Boolean(button.props.disabled), false);
   await renderer.act(async () => button.props.onClick());
 };
+function checkPhoneStage(stage) {
+  assert.equal(view.root.findByProps({ "aria-label": "原材料手机收货" }).props.className.includes(`is-stage-${stage}`), true);
+  for (const button of view.root.findAllByType("button")) {
+    assert.doesNotMatch(`${textOf(button)} ${button.props["aria-label"] || ""}`, /打印|补打|贴标|确认已贴|一键入库|不符|隔离|异常/);
+  }
+}
 try {
+  // Obsolete links must not resurrect the old phone printing or attachment flows.
+  for (const [mobileStage, selected] of [
+    ["print", ready], ["print-result", ready], ["print-success", printed], ["label-deferred", deferred],
+    ["attach", issued], ["receive-partial", quarantined],
+  ]) {
+    await renderer.act(async () => {
+      view = renderer.create(createElement(RawMaterialMobileReceiving, {
+        records: [selected, source, complete, returned], selected, mobileStage, reviewState: {},
+      }));
+    });
+    checkPhoneStage("home");
+    const pending = view.root.findByProps({ "aria-label": "未完成的原材料收货单" });
+    assert.equal(textOf(pending.findByType("button")), "核对全部卷材");
+    assert.equal(textOf(pending.findByType("strong")), source.supplierName);
+    assert.equal(view.root.findByProps({ "aria-label": "最近完成的原材料收货单" }).findAllByType("button").length, 2);
+    await renderer.act(async () => view.unmount());
+  }
   await renderer.act(async () => { view = renderer.create(createElement(Phone)); });
-  await click("继续贴标");
-  assert.match(textOf(view.root), /1\/2/);
-  assert.equal(view.root.findAllByType("button").filter(button => textOf(button).trim() === "确认已贴").length, 1);
-  await click("确认已贴");
-  assert.match(textOf(view.root), /2 卷全部入库完成/);
-  assert.match(textOf(view.root), /可用库存1 卷/);
-  assert.equal(liveInbound.rolls[0].inventoryStatus, "机边领用");
+  await click("核对全部卷材");
+  assert.equal(phoneState.mobileOcrReviewOpen, true);
+  await renderer.act(async () => { await phoneState.handleOcrReviewConfirm(); });
+  checkPhoneStage("review-saved");
+  assert.equal(getReceivingStep(liveInbound), 3);
+  assert.ok(liveInbound.rolls.every(roll => roll.inventoryStatus !== "可用"));
+  const saved = view.root.findByProps({ "aria-label": "核对已保存" });
+  assert.equal(textOf(saved.findByType("button")), "继续拍下一张");
+  await click("继续拍下一张");
+  checkPhoneStage("home");
+  assert.equal(view.root.findAllByProps({ "aria-label": "未完成的原材料收货单" }).length, 0);
   await renderer.act(async () => view.unmount());
-  await renderer.act(async () => { view = renderer.create(createElement(Phone)); });
-  const recent = view.root.findByProps({ "aria-label": "最近完成的原材料收货单" });
-  assert.match(textOf(recent), /收货 2 卷/);
-  await renderer.act(async () => recent.findByType("button").props.onClick());
-  assert.match(textOf(view.root), /2 卷全部入库完成/);
-  await renderer.act(async () => view.unmount());
-  // A two-part, unlabeled OCR spec alone does not confirm a width.
-  liveInbound = unknownPrinted;
-  await renderer.act(async () => { view = renderer.create(createElement(Phone)); });
-  await click("继续贴标");
-  assert.match(textOf(view.root), /2 卷宽幅还没看清/);
-  assert.equal(view.root.findByProps({ className: "raw-material-mobile-attach-all" }).props.disabled, true);
-  assert.equal(view.root.findAllByType("button").filter(button => textOf(button).includes("确认已贴") && button.props.disabled).length, 2);
-  assert.throws(() => action(unknownPrinted, "attach_confirm", attach(0)), { code: "RAW_MATERIAL_ATTACH_WIDTH_REQUIRED" });
-  assert.equal(action(unknownPrinted, "attach_confirm", { ...attach(0), matchResult: "mismatched" }).inbound.rolls[0].inventoryStatus, "待确认");
-  await renderer.act(async () => view.unmount());
-  liveInbound = { ...unknownPrinted, rolls: unknownPrinted.rolls.map(roll => ({ ...roll, widthCm: 80 })) };
-  await renderer.act(async () => { view = renderer.create(createElement(Phone)); });
-  await click("继续贴标");
-  await click("本单已贴齐/一键入库");
-  assert.match(textOf(view.root), /2 卷全部入库完成/);
-  assert.match(textOf(view.root), /可用库存2 卷/);
+  for (const [record, stage] of [[complete, "receive-complete"], [returned, "return-complete"]]) {
+    liveInbound = record;
+    await renderer.act(async () => { view = renderer.create(createElement(Phone)); });
+    const recent = view.root.findByProps({ "aria-label": "最近完成的原材料收货单" });
+    await renderer.act(async () => recent.findByType("button").props.onClick());
+    checkPhoneStage(stage);
+    if (record === complete) {
+      assert.match(textOf(view.root), /2 卷全部入库完成/);
+      assert.match(textOf(view.root), /可用库存1 卷/);
+    }
+    await renderer.act(async () => view.unmount());
+  }
+  assert.deepEqual(commands, ["复核送货单"]);
 } finally {
-  await renderer.act(async () => view.unmount());
+  await renderer.act(async () => view?.unmount());
   if (oldFrame) globalThis.requestAnimationFrame = oldFrame;
   else delete globalThis.requestAnimationFrame;
 }
@@ -301,4 +343,4 @@ assert.doesNotMatch(missingSummary, /0 kg/);
 assert.match(await desktopSummary({ ...printed, rolls: [printed.rolls[0], missingWeights.rolls[1]] }), /1 卷重量待补/);
 assert.match(await desktopSummary({ ...printed, documentDirection: "supplier_return", totalWeightKg: -118,
   rolls: [{ ...printed.rolls[0], weightKg: -118 }] }), /1 件 · -118 kg原单总重 -118 kg/);
-console.log("PASS M1–M6 supplier statement, receipt matching, mobile attachment, exception and queue checks.");
+console.log("PASS M1–M6 supplier statement, receipt matching, mobile review handoff, office attachment, exception and queue checks.");

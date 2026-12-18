@@ -189,8 +189,7 @@ async function exercise(scenario) {
       await expect(whole).toHaveCount(0);
       await reject("one-click-inbound", {}, "RAW_MATERIAL_ONE_CLICK_INBOUND_BLOCKED");
       await shot("07-normal-complete");
-      // The phone print component stays mounted on desktop. It must not reuse
-      // the completed receipt's label snapshot on a return with zero rolls.
+      // A return must not inherit labels or print state from another receipt.
       const beforeReturn = read();
       const readReturn = () => repository.loadState().rawMaterialInbounds.find(item => item.id === returnDraft.id);
       await page.getByRole("tab", { name: /退货记录/ }).click();
@@ -212,8 +211,12 @@ async function exercise(scenario) {
       assert.equal(writes.filter(([path, status]) => path.endsWith("one-click-inbound") && status === 200).length, 1);
     } else {
       await shot("03-await-attachment");
-      await page.getByText("某一卷对不上", { exact: true }).click();
-      await button("第 2 卷").click();
+      const exception = page.locator(".office-roll-row").nth(1).getByRole("button", { name: "标记异常" });
+      await exception.click();
+      await page.keyboard.press("Escape");
+      await expect(whole).toBeEnabled();
+      assert.deepEqual(read(), printed);
+      await exception.click();
       const form = page.locator(".raw-material-label-verification");
       const verify = async (roll, result = "matched") => {
         await expect(form).toContainText(roll.id);
@@ -222,13 +225,24 @@ async function exercise(scenario) {
         await button("确认本卷核对").click();
         await expect(form).toHaveCount(0);
       };
-      await verify(printed.rolls[1], "mismatched");
+      await expect(form).toContainText(printed.rolls[1].id);
+      await button("标签贴错").click();
+      await shot("03-isolate");
+      await button("只隔离这一卷").click();
+      await expect(form).toHaveCount(0);
+      assert.equal(read().rolls[1].labelVerification.note, "标签贴错");
+      assert.notEqual(read().rolls[0].inventoryStatus, "可用");
       await expect(button("作废旧标签")).toBeVisible();
-      await expect(whole).toBeDisabled();
+      await expect(whole).toHaveCount(0);
       await reject("one-click-inbound", {}, "RAW_MATERIAL_ONE_CLICK_INBOUND_BLOCKED");
       await shot("04-mismatch");
-      await button("核对并确认").click();
-      await verify(printed.rolls[0]);
+      const remaining = button("正常 1 卷已贴齐，确认入库");
+      const held = read().rolls[1];
+      await remaining.dblclick();
+      await expect.poll(() => read().rolls[0].inventoryStatus).toBe("可用");
+      await expect(remaining).toHaveCount(0);
+      assert.deepEqual(read().rolls[1], held);
+      await expect.poll(() => writes.filter(([path, status]) => path.endsWith("one-click-inbound") && status === 200).length).toBe(1);
       await expect(button("核对并确认")).toHaveCount(0);
       const attached = read().rolls[0];
       assert.equal(attached.inventoryStatus, "可用");

@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
 import { buildRawMaterialInboundDraftFromOcr } from "../server/services/rawMaterialOcrParserService.mjs";
+import { applyRawMaterialInboundAction } from "../server/services/rawMaterialInboundCommandService.mjs";
 import { fulfillReceiptRead, selectReceiptRow } from "./receipt-ui-read-fixtures.mjs";
 
 const origin = process.env.ERP_RECEIVING_CLEANUP_UI_BASE_URL || "http://127.0.0.1:4174/";
-const output = process.env.ERP_RECEIVING_FOOTER_UI_OUTPUT || "/opt/cursor/artifacts/receiving-print-footer";
+const output = process.env.ERP_RECEIVING_FOOTER_UI_OUTPUT || ".erp-local-storage/ux/receiving-print-footer";
 await mkdir(output, { recursive: true });
 
 const cells = (rows) => rows.flatMap((row, y) => row.map((text, x) => ({ text, rowTl: y, rowBr: y, colTl: x, colBr: x, confidence: 98 })));
@@ -44,12 +45,16 @@ function withRolls(id, status, rollState) {
 
 const duplicate = structuredClone(base);
 duplicate.id = "RMI-FOOTER-DUP";
-duplicate.rolls = (duplicate.rolls || []).map((roll) => ({ ...roll, id: `${duplicate.id}-1`, inventoryStatus: "待人工复核" }));
-const review = withRolls("RMI-FOOTER-REVIEW", "已识别待复核", { inventoryStatus: "待人工复核", labelStatus: "待打印" });
+duplicate.rolls = (duplicate.rolls || []).map((roll) => ({ ...roll, id: `${duplicate.id}-1` }));
+// 从 OCR 到打印成功，卷料始终不可用，只有贴标确认才能转入可用库存。
+const review = withRolls("RMI-FOOTER-REVIEW", "已识别待复核", { inventoryStatus: "不可用", labelStatus: "待人工复核" });
 review.deliveryNoteNo = "REVIEW-12";
-const printable = withRolls("RMI-FOOTER-PRINT", "已复核待打印标签", { inventoryStatus: "待入库", labelStatus: "待打印" });
+const printable = withRolls("RMI-FOOTER-PRINT", "已复核待打印标签", { inventoryStatus: "不可用", labelStatus: "待打印标签" });
 printable.deliveryNoteNo = "PRINT-12";
-const attaching = withRolls("RMI-FOOTER-STICK", "已打印待贴标", { inventoryStatus: "待入库", labelStatus: "已打印待贴标" });
+const attaching = applyRawMaterialInboundAction({
+  inbounds: [{ ...withRolls("RMI-FOOTER-STICK", "已复核待打印标签", { inventoryStatus: "不可用", labelStatus: "待打印标签" }), revision: 1 }],
+  inboundId: "RMI-FOOTER-STICK", action: "print_labels", operatorId: "TEST-OFFICE", body: { expectedRevision: 1 },
+}).inbound;
 attaching.deliveryNoteNo = "STICK-12";
 const records = [base, duplicate, review, printable, attaching];
 
@@ -57,6 +62,8 @@ const browser = await chromium.launch();
 const dialogs = [];
 
 async function openPage(width, height) {
+  const local = structuredClone(records);
+  pageCommands.length = 0;
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15000);
   page.on("dialog", async (dialog) => {
@@ -116,10 +123,22 @@ async function openPage(width, height) {
   });
   await page.route("**/api/**", async (route) => {
     const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const action = /^\/api\/raw-material-inbounds\/RMI-FOOTER-STICK\/(attach-confirm|one-click-inbound)$/u.exec(path)?.[1];
+    if (request.method() === "POST" && action) {
+      const index = local.findIndex(item => item.id === attaching.id);
+      const body = request.postDataJSON();
+      const { inbound } = applyRawMaterialInboundAction({
+        inbounds: [local[index]], inboundId: attaching.id, operatorId: "TEST-OFFICE", action, body,
+      });
+      local[index] = inbound;
+      pageCommands.push({ action, body, inbound });
+      return route.fulfill({ json: { inbound, operationLogId: "TEST-" + pageCommands.length } });
+    }
     if (!["GET", "HEAD", "OPTIONS"].includes(request.method()) && new URL(request.url()).pathname !== "/api/auth/prototype-login") {
       return route.abort();
     }
-    if (await fulfillReceiptRead(route, records)) return;
+    if (await fulfillReceiptRead(route, local)) return;
     return route.continue();
   });
   const url = new URL(origin);
@@ -167,6 +186,7 @@ async function rollFooterGeometry(page) {
   });
 }
 
+const pageCommands = [];
 try {
   for (const [width, height] of [[1440, 900], [1366, 768]]) {
     dialogs.length = 0;
@@ -189,13 +209,41 @@ try {
       await page.screenshot({ path: `${output}/review-footer-${width}x${height}.png` });
 
       await selectReceiptRow(page, attaching.id);
-      await page.getByText("不用填已贴张数", { exact: false }).waitFor();
-      await page.getByRole("button", { name: "本单已贴齐/一键入库", exact: true }).waitFor();
+      await page.locator(".office-roll-row").last().getByRole("button", { name: "标记异常" }).waitFor();
+      const attachButton = page.getByRole("button", { name: "本单已贴齐/一键入库", exact: true });
+      await attachButton.waitFor();
+      assert.equal(await attachButton.isEnabled(), true, "整单 12 卷均已打印待贴标，应允许经手人确认入库");
       const stickLayout = await rollFooterGeometry(page);
       assert.equal(stickLayout.rowCount, 12, JSON.stringify(stickLayout));
       assert.deepEqual(stickLayout.hidden, [], JSON.stringify(stickLayout));
       assert.equal(stickLayout.dockOverlapsScroll, false, JSON.stringify(stickLayout));
       await page.screenshot({ path: `${output}/stick-footer-${width}x${height}.png` });
+      const fourth = page.locator(".office-roll-row").nth(3);
+      await fourth.getByRole("button", { name: "标记异常" }).click();
+      const dialog = page.getByRole("dialog", { name: "标记异常" });
+      await dialog.getByRole("button", { name: "重量不符" }).click();
+      await dialog.getByLabel("实物重量 kg").fill("72.6");
+      await page.screenshot({ path: `${output}/isolate-${width}x${height}.png` });
+      await dialog.getByRole("button", { name: "只隔离这一卷" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      const confirmNormal = page.getByRole("button", { name: "正常 11 卷已贴齐，确认入库" });
+      await confirmNormal.waitFor();
+      await page.locator(".raw-material-detail-scroll").evaluate(element => { element.scrollTop = 0; });
+      assert.equal(await fourth.locator(".office-roll-held").innerText(), "已隔离");
+      await page.screenshot({ path: `${output}/normal-batch-${width}x${height}.png` });
+      await confirmNormal.dblclick();
+      await page.locator(".office-roll-verified").first().waitFor();
+      assert.deepEqual(pageCommands.map(item => item.action), ["attach-confirm", "one-click-inbound"]);
+      const [isolated, batch] = pageCommands;
+      assert.equal(isolated.inbound.rolls[3].labelVerification.checked.weightKg, 72.6);
+      assert.equal(batch.body.confirmedNormalRolls.length, 11);
+      assert.equal(batch.inbound.rolls.filter(roll => roll.inventoryStatus === "可用").length, 11);
+      assert.deepEqual(batch.inbound.rolls[3], isolated.inbound.rolls[3]);
+      await page.getByRole("button", { name: "查看异常卷" }).waitFor();
+      await page.locator(".raw-material-detail-scroll").evaluate(element => { element.scrollTop = 0; });
+      await page.screenshot({ path: `${output}/after-batch-${width}x${height}.png` });
+      await page.getByRole("button", { name: "查看异常卷" }).click();
+      assert.ok(await page.getByRole("button", { name: "作废旧标签" }).evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
 
       await selectReceiptRow(page, printable.id);
       const printButton = page.getByRole("button", { name: "打印 12 张 · 76×130", exact: true });
@@ -227,7 +275,7 @@ try {
       await page.close();
     }
   }
-  console.log("PASS receiving print cancel and footer: cancel does not show the closed-window banner; 12 roll rows stay above the review and stick footers at 1440x900 and 1366x768. Duplicate ticket hint is on the detail. No business writes.");
+  console.log("PASS receiving print cancel and footer: 12 rolls at 1440x900 and 1366x768, 1 isolated and 11 admitted once on double click. Duplicate ticket hint is on the detail. In-memory fixtures only.");
 } finally {
   await browser.close();
 }

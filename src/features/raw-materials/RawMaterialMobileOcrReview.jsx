@@ -1,14 +1,15 @@
 import {
+  AimOutlined,
   ArrowLeftOutlined,
   CameraOutlined,
   CheckCircleOutlined,
   CheckCircleFilled,
   CloseOutlined,
   FileImageOutlined,
-  PrinterOutlined,
-  TagOutlined,
+  ZoomInOutlined,
 } from "@ant-design/icons";
 import { useEffect, useMemo, useRef, useState } from "react";
+import "../../styles/features/raw-material-mobile-review-tools.css";
 import { RawMaterialColorDisplay } from "./RawMaterialColorDisplay.jsx";
 import { formatRawMaterialColorDisplay, getRawMaterialDisplayColorSwatch } from "./rawMaterialColorDisplay.js";
 import { downloadOfficeAttachmentContent } from "../../services/officeAttachmentApiClient.js";
@@ -43,14 +44,7 @@ import {
 const REVIEW_STEPS = [
   ["拍单", CameraOutlined],
   ["核对", CheckCircleOutlined],
-  ["打印", PrinterOutlined],
-  ["贴标", TagOutlined],
-];
-
-const RETURN_REVIEW_STEPS = [
-  ["拍单", CameraOutlined],
-  ["核对", CheckCircleOutlined],
-  ["完成", CheckCircleOutlined],
+  ["保存", CheckCircleOutlined],
 ];
 
 const DEMO_SOURCE_INBOUND_IDS = new Set(["RMI-260704-001", "RMI-0704-001"]);
@@ -108,13 +102,35 @@ export function RawMaterialMobileOcrReview({
   const [exitError, setExitError] = useState("");
   const [directionCorrectionError, setDirectionCorrectionError] = useState("");
   const documentDetailsRef = useRef(null);
+  const reviewListRef = useRef(null);
+  const previewDialogRef = useRef(null);
+  const previewTrigger = useRef(null);
   const demoSourcePreviewUrl = DEMO_SOURCE_INBOUND_IDS.has(selected?.id) ? demoDeliveryNoteUrl : "";
   const [sourcePreviews, setSourcePreviews] = useState([]);
   const [activeSourcePageIndex, setActiveSourcePageIndex] = useState(0);
   const [sourcePreviewError, setSourcePreviewError] = useState("");
   const [sourcePreviewOpen, setSourcePreviewOpen] = useState(false);
-  const sourcePreview = sourcePreviews[activeSourcePageIndex] ?? sourcePreviews[0] ?? null;
+  const sourcePreview = sourcePreviews[activeSourcePageIndex] ?? null;
   const sourcePreviewUrl = sourcePreview?.url ?? "";
+  const hasOpenPreview = sourcePreviewOpen && Boolean(sourcePreviewUrl);
+
+  useEffect(() => {
+    const dialog = previewDialogRef.current;
+    if (!hasOpenPreview || !dialog) return;
+    dialog.showModal();
+    const trigger = previewTrigger.current;
+    return () => {
+      dialog.close();
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [hasOpenPreview]);
+
+  function showOriginal(event, page = activeSourcePageIndex) {
+    if (!sourcePreviews[page]?.url) return;
+    previewTrigger.current = event.currentTarget;
+    setActiveSourcePageIndex(page);
+    setSourcePreviewOpen(true);
+  }
 
   useEffect(() => {
     setExpandedLineId("");
@@ -282,6 +298,7 @@ export function RawMaterialMobileOcrReview({
   }
 
   const reviewedCount = reviewedRollIds.filter((reviewId) => activeReviewRolls.some((roll) => roll.reviewId === reviewId)).length;
+  const pendingIndex = activeReviewRolls.findIndex(roll => !reviewedRollIds.includes(roll.reviewId));
   const documentBlockers = getMobileOcrDocumentBlockers(selected?.ocrReviewFields, documentDraft);
   const allReviewed = activeReviewRolls.length > 0 && reviewedCount === activeReviewRolls.length;
   const canSubmit = allReviewed && documentBlockers.length === 0 && !directionConflict && !ambiguousDirection && !directionCorrecting;
@@ -304,19 +321,30 @@ export function RawMaterialMobileOcrReview({
     setExpandedLineId("");
   }
 
-  function openRollEditor(roll) {
+  function locatePending() {
+    const row = reviewListRef.current?.children[pendingIndex];
+    if (!row) return;
+    setActiveSourcePageIndex(getLineSourcePageIndex(activeReviewRolls[pendingIndex].line));
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "start" });
+  }
+
+  function openRollEditor(roll, trigger) {
     const currentSpec = String(roll.spec || "").trim();
     const suggestedSpec = String(roll.line?.reviewPrefill?.spec || "").trim();
     const displaySpec = hasReviewableRawMaterialSpec(currentSpec) ? formatRawMaterialMobileSpec(currentSpec) : suggestedSpec;
     if (displaySpec && displaySpec !== currentSpec) updateLineField(roll.lineId, "spec", displaySpec);
     setActiveSourcePageIndex(getLineSourcePageIndex(roll.line));
     setExpandedLineId(roll.reviewId);
+    const item = trigger.closest("article");
+    requestAnimationFrame(() => item?.scrollIntoView({ block: "start" }));
   }
 
   function openDocumentDetails() {
     if (!documentDetailsRef.current) return;
     documentDetailsRef.current.open = true;
-    documentDetailsRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    documentDetailsRef.current.scrollIntoView({ block: "start" });
+    documentDetailsRef.current.querySelector("summary")?.focus({ preventScroll: true });
   }
 
   function syncDocumentSummary(nextExcludedRolls) {
@@ -362,7 +390,7 @@ export function RawMaterialMobileOcrReview({
             <strong>{isSupplierReturn ? "原退货单" : "原送货单"}</strong>
             <span>{formatDeliveryNoteMeta(selected)}</span>
           </div>
-          <button disabled={!sourcePreviewUrl} onClick={() => setSourcePreviewOpen(true)} type="button">
+          <button disabled={!sourcePreviewUrl} onClick={showOriginal} type="button">
             {sourcePreviewError || (sourcePreviewUrl ? "放大查看" : "原单读取中")}
           </button>
         </header>
@@ -383,7 +411,7 @@ export function RawMaterialMobileOcrReview({
         <button
           className={`raw-material-mobile-source-preview ${sourcePreviewUrl ? "has-image" : ""}`}
           disabled={!sourcePreviewUrl}
-          onClick={() => setSourcePreviewOpen(true)}
+          onClick={showOriginal}
           type="button"
         >
           <span className="raw-material-mobile-source-image">
@@ -399,11 +427,15 @@ export function RawMaterialMobileOcrReview({
             <button onClick={undoLastExclusion} type="button">撤销</button>
           </div>
         ) : null}
-        <header>
-          <h2>{isSupplierReturn ? "退回" : "识别到"} {totalRollCount || lines.length} {isSupplierReturn ? "件" : "卷"}，共 {formatWeight(totalWeightKg, true)}</h2>
-          <span>已确认 {reviewedCount}/{reviewRolls.length}</span>
+        <header className="mobile-roll-progress">
+          <h2>{isSupplierReturn ? "退回" : "识别到"} {totalRollCount} {isSupplierReturn ? "件" : "卷"}，共 {formatWeight(totalWeightKg, true)}</h2>
+          {pendingIndex >= 0 ? <button onClick={locatePending} type="button"
+            aria-label={`定位第 ${pendingIndex + 1} ${isSupplierReturn ? "件" : "卷"}，已确认 ${reviewedCount}/${totalRollCount}`}>
+            <AimOutlined aria-hidden="true" /> 待核 {totalRollCount - reviewedCount}
+          </button> : <span>已确认 {reviewedCount}/{totalRollCount}</span>}
+          <progress aria-label="逐项核对进度" max={totalRollCount || 1} value={reviewedCount} />
         </header>
-        <div className="raw-material-mobile-review-list" role="list">
+        <div className="raw-material-mobile-review-list" role="list" ref={reviewListRef}>
           {activeReviewRolls.map((roll, index) => {
             const sourcePageIndex = getLineSourcePageIndex(roll.line);
             const rollSourcePreview = sourcePreviews[sourcePageIndex] ?? null;
@@ -429,9 +461,12 @@ export function RawMaterialMobileOcrReview({
             const statusLabel = reviewed ? "已确认" : blockers.length ? getRollBlockerStatus(blockers) : "待确认";
             const actionLabel = expanded ? "收起" : reviewed ? "修改" : blockers.length ? "补全" : "修改";
             return (
-              <article className={`${blockers.length ? "has-blocker" : ""} ${reviewed ? "is-reviewed" : ""}`} key={roll.reviewId} role="listitem">
+              <article className={`${blockers.length ? "has-blocker" : ""} ${reviewed ? "is-reviewed" : ""}`} key={roll.reviewId} role="listitem" tabIndex={-1}>
                 <div className="raw-material-mobile-review-evidence-row">
                   <span className="raw-material-mobile-review-line-number">{index + 1}</span>
+                  {rollSourcePreview?.url ? <button className="mobile-roll-source" type="button"
+                    aria-label={`查看第 ${index + 1} ${isSupplierReturn ? "件" : "卷"}原单，第 ${sourcePageIndex + 1} 页`}
+                    onClick={event => showOriginal(event, sourcePageIndex)}>
                   <SourceLineEvidence
                     index={sourcePageLineIndex < 0 ? roll.sourceLineIndex : sourcePageLineIndex}
                     line={roll.line}
@@ -441,8 +476,10 @@ export function RawMaterialMobileOcrReview({
                     rollInLine={roll.lineRollIndex + 1}
                     rollsInLine={roll.lineRollCount}
                     sourceCoordinateFrame={rollSourcePreview?.sourceCoordinateFrame}
-                    sourcePreviewUrl={rollSourcePreview?.url ?? ""}
+                    sourcePreviewUrl={rollSourcePreview.url}
                   />
+                  <ZoomInOutlined aria-hidden="true" />
+                  </button> : <span className="raw-material-mobile-review-source-text">{roll.line?.sourceText || "原单对应行暂不可预览"}</span>}
                 </div>
 
                 <div className="raw-material-mobile-review-line-summary">
@@ -460,7 +497,7 @@ export function RawMaterialMobileOcrReview({
                     <button
                       aria-expanded={expanded}
                       className="line-edit"
-                      onClick={() => expanded ? setExpandedLineId("") : openRollEditor(roll)}
+                      onClick={event => expanded ? setExpandedLineId("") : openRollEditor(roll, event.currentTarget)}
                       type="button"
                     >
                       {actionLabel}
@@ -586,7 +623,7 @@ export function RawMaterialMobileOcrReview({
               ? isSupplierReturn
                 ? `确认退货单（${reviewedCount}/${activeReviewRolls.length}）`
                 : `确认送货单（${reviewedCount}/${activeReviewRolls.length}）`
-              : `已确认 ${reviewedCount}/${activeReviewRolls.length} · ${isSupplierReturn ? "确认退货" : "进入打印"}`}
+              : `已确认 ${reviewedCount}/${activeReviewRolls.length} · ${isSupplierReturn ? "确认退货" : "保存核对"}`}
         </button>
       </footer>
 
@@ -608,19 +645,41 @@ export function RawMaterialMobileOcrReview({
         </div>
       ) : null}
 
-      {sourcePreviewOpen && sourcePreviewUrl ? (
-        <div className="raw-material-mobile-source-modal" role="dialog" aria-modal="true" aria-label={`${isSupplierReturn ? "退货单" : "送货单"}原单`}>
+      {hasOpenPreview ? (
+        <dialog ref={previewDialogRef} className="raw-material-mobile-source-modal" onCancel={() => setSourcePreviewOpen(false)} aria-modal="true" aria-label={`${isSupplierReturn ? "退货单" : "送货单"}原单`}>
           <header><strong>{isSupplierReturn ? "退货单" : "送货单"}原单{sourcePreviews.length > 1 ? ` · 第 ${activeSourcePageIndex + 1} 页` : ""}</strong><button aria-label="关闭原单" onClick={() => setSourcePreviewOpen(false)} type="button"><CloseOutlined aria-hidden="true" /></button></header>
           {sourcePreviews.length > 1 ? (
             <nav className="raw-material-mobile-source-pages is-modal" aria-label="原单页码">
-              {sourcePreviews.map((preview, index) => <button className={activeSourcePageIndex === index ? "is-active" : ""} disabled={!preview.url} key={preview.sourcePageIndex} onClick={() => setActiveSourcePageIndex(index)} type="button">第 {index + 1} 页</button>)}
+              {sourcePreviews.map((preview, index) => <button aria-current={activeSourcePageIndex === index ? "page" : undefined} className={activeSourcePageIndex === index ? "is-active" : ""} disabled={!preview.url} key={preview.sourcePageIndex} onClick={() => setActiveSourcePageIndex(index)} type="button">第 {index + 1} 页</button>)}
             </nav>
           ) : null}
-          <div><img alt={`${isSupplierReturn ? "退货单" : "送货单"}原单`} src={sourcePreviewUrl} /></div>
-        </div>
+          <OriginalPhoto key={activeSourcePageIndex} url={sourcePreviewUrl} isReturn={isSupplierReturn} />
+        </dialog>
       ) : null}
     </section>
   );
+}
+
+function OriginalPhoto({ url, isReturn }) {
+  const [zoomed, setZoomed] = useState(false);
+  function toggleZoom(event) {
+    const photo = event.currentTarget;
+    const viewport = photo.parentElement;
+    const box = photo.getBoundingClientRect();
+    const x = event.detail ? (event.clientX - box.left) / box.width : 0.5;
+    const y = event.detail ? (event.clientY - box.top) / box.height : 0.5;
+    setZoomed(!zoomed);
+    requestAnimationFrame(() => {
+      if (!photo.isConnected) return;
+      viewport.scrollLeft = zoomed ? 0 : photo.offsetWidth * x - viewport.clientWidth / 2;
+      viewport.scrollTop = zoomed ? 0 : photo.offsetHeight * y - viewport.clientHeight / 2;
+    });
+  }
+  return <div>
+    <button className="mobile-original-photo" aria-label="放大原单" aria-pressed={zoomed} onClick={toggleZoom} type="button">
+      <img alt={`${isReturn ? "退货单" : "送货单"}原单`} src={url} />
+    </button>
+  </div>;
 }
 
 async function orientRawMaterialSourcePreview(url, rawAngle, options = {}) {
@@ -799,7 +858,7 @@ export function DraftExitDecision({
 }
 
 function MobileReviewProgress({ isSupplierReturn = false }) {
-  const steps = isSupplierReturn ? RETURN_REVIEW_STEPS : REVIEW_STEPS;
+  const steps = REVIEW_STEPS;
   return (
     <ol className={`raw-material-mobile-review-progress ${isSupplierReturn ? "is-return" : ""}`} aria-label={isSupplierReturn ? "退货复核进度" : "收货进度"}>
       {steps.map(([label, Icon], index) => (
@@ -838,11 +897,8 @@ function SourceLineEvidence({ index, line, lineCount, nextLine, ocrAngle, rollIn
       </span>
     );
   }
-  if (sourcePreviewUrl) {
-    const sourcePosition = lineCount > 1 ? 32 + (index / Math.max(1, lineCount - 1)) * 40 : 45;
-    return <span className="raw-material-mobile-review-source-crop"><img alt={`原单第 ${index + 1} 行${splitLabel}`} src={sourcePreviewUrl} style={{ objectPosition: `center ${sourcePosition}%` }} /></span>;
-  }
-  return <span className="raw-material-mobile-review-source-text">{line?.sourceText || "原单对应行暂不可预览"}</span>;
+  const sourcePosition = lineCount > 1 ? 32 + (index / Math.max(1, lineCount - 1)) * 40 : 45;
+  return <span className="raw-material-mobile-review-source-crop"><img alt={`原单第 ${index + 1} 行${splitLabel}`} src={sourcePreviewUrl} style={{ objectPosition: `center ${sourcePosition}%` }} /></span>;
 }
 
 function normalizeSourcePreviewUrls(values) {
