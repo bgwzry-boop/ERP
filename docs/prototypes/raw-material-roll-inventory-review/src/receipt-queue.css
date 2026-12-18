@@ -1,19 +1,24 @@
-.receiving-page { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; gap: 18px; }
+.receiving-page { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; gap: 12px; }
 .receiving-page-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
 .receiving-page-heading h1 { margin: 0; font-size: 22px; color: var(--erp-text); }
 .receiving-page-heading > div { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .receiving-workbench { position: relative; }
 .receiving-workbench .secondary-list > header { gap: 8px; }
 .receiving-workbench .secondary-list > header > span { color: var(--erp-text-muted); font-size: 12px; }
-.receiving-workbench .secondary-tabs { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 0 14px 8px; flex-shrink: 0; }
-.receiving-workbench .secondary-tabs button { min-height: 36px; padding: 0 2px; font-size: 12px; }
-.receipt-queue-search { margin: 0 14px 12px; display: flex; gap: 8px; align-items: center; border: 1px solid var(--erp-border); border-radius: var(--erp-radius-md); padding: 8px 10px; color: var(--erp-text-muted); }
+.receiving-workbench .secondary-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; padding: 0 4px; flex-shrink: 0; }
+.receiving-workbench .secondary-tabs button { display: grid; align-content: center; gap: 2px; min-height: 56px; padding: 4px 0; font-size: 12px; line-height: 16px; }
+.receiving-workbench .secondary-tabs button span { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 20px; }
+.receiving-workbench .secondary-tabs button.active { background: var(--erp-accent-wash); color: var(--erp-accent-strong); }
+.receiving-workbench .secondary-tabs button:not(.active):hover { background: var(--erp-surface-hover); }
+.receipt-queue-search { margin: 12px 14px; display: flex; gap: 8px; align-items: center; border: 1px solid var(--erp-control-border); border-radius: var(--erp-radius-md); padding: 8px 10px; color: var(--erp-text-muted); }
 .receipt-queue-search input { width: 100%; min-width: 0; border: 0; background: transparent; color: var(--erp-text); outline: 0; font-size: 14px; }
 .receipt-queue-search:focus-within { outline: 2px solid var(--erp-accent); outline-offset: 1px; }
 .receipt-queue-items { flex: 1; min-height: 0; overflow-y: auto; }
-.app-shell button.receipt-queue-item { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 9px; padding: 18px; border: 0; border-top: 1px solid var(--erp-border-subtle); border-radius: 0; background: var(--erp-surface); text-align: left; color: var(--erp-text-muted); }
+.app-shell button.receipt-queue-item { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 12px 16px; border: 0; border-top: 1px solid var(--erp-border-subtle); border-radius: 0; background: var(--erp-surface); text-align: left; color: var(--erp-text-muted); }
 .app-shell button.receipt-queue-item:hover { background: var(--erp-surface-subtle); }
 .app-shell button.receipt-queue-item.selected { background: var(--erp-accent-soft); box-shadow: inset 0 0 0 1px var(--erp-accent-border); }
+.app-shell button.receipt-queue-item.selected strong { color: var(--erp-accent-strong); }
+.app-shell :is(button.receipt-queue-item, .receiving-workbench .secondary-tabs button):focus-visible { outline: 2px solid var(--erp-focus); outline-offset: -3px; }
 .receipt-queue-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .receipt-queue-title strong { font-size: 14px; color: var(--erp-text); overflow-wrap: anywhere; }
 .receipt-queue-title > :last-child { flex-shrink: 0; }
@@ -22,20 +27,25 @@
 .receipt-queue-warning { font-size: 12px; color: var(--erp-danger); }
 .receipt-queue-pagination { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding: 12px; border-top: 1px solid var(--erp-border); font-size: 12px; }
 .receipt-queue-pagination > div { display: flex; gap: 8px; align-items: center; }
+.receipt-queue-pagination button { width: 36px; height: 36px; border: 1px solid var(--erp-control-border); border-radius: var(--erp-radius-sm); color: var(--erp-text); background: var(--erp-surface); font-size: 20px; }
+.receipt-queue-pagination button:disabled { color: var(--erp-disabled-text); background: var(--erp-surface-subtle); border-color: var(--erp-border); }
 .receipt-queue-pagination select { max-width: 110px; color: var(--erp-text); background: var(--erp-surface); border: 1px solid var(--erp-border); border-radius: var(--erp-radius-sm); padding: 6px; }
-.receipt-splitter { position: absolute; top: 0; bottom: 0; left: var(--receiving-queue-width, 34%); width: 14px; transform: translateX(-7px); z-index: 2; cursor: col-resize; touch-action: none; }
+.receipt-splitter { position: absolute; top: 0; bottom: 0; left: calc(max(280px, var(--receiving-queue-width, 34%)) + 1px); width: 14px; z-index: 2; cursor: col-resize; touch-action: none; }
 .receipt-splitter::after { content: ""; position: absolute; left: 6px; top: 46%; height: 50px; width: 2px; border-radius: 2px; background: var(--erp-border); }
 .receipt-splitter:focus-visible { outline: 2px solid var(--erp-accent); }
-@media (max-width: 1100px) { .receipt-splitter { display: none; } .receiving-page-heading { align-items: flex-start; } .receiving-page-heading h1 { flex-shrink: 0; } }
+.receipt-splitter:is(:hover, :active, :focus-visible)::after { background: var(--erp-accent); }
+@media (max-width: 1180px) { .receipt-splitter { display: none; } .receiving-page-heading { align-items: flex-start; } .receiving-page-heading h1 { flex-shrink: 0; } }
 
 .receiving-detail-slot { display: flex; min-height: 0; min-width: 0; }
 .receiving-detail-slot[hidden] { display: none; }
 .receiving-detail-slot > .formal-receiving-workspace { width: 100%; }
-@media (max-width: 1100px) { .receiving-workbench.is-showing-queue > .receiving-detail-slot { display: none; } }
+@media (max-width: 1180px) { .receiving-workbench.is-showing-queue > .receiving-detail-slot { display: none; } }
 
-.app-shell .page.receiving-main-page { display: flex; flex-direction: column; gap: 12px; padding: 42px 20px 16px; }
+.app-shell .page.receiving-main-page { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; }
+html[data-erp-preview-kind="local-unreleased"] .app-shell .page.receiving-main-page { padding-top: 36px; }
 .receiving-workbench > .secondary-list { display: flex; flex-direction: column; }
-.receiving-workbench > .secondary-list > header { flex: 0 0 auto; min-height: 54px; }
+.receiving-workbench > .secondary-list > header { flex: 0 0 auto; min-height: 44px; }
+.receiving-workbench > .secondary-list h2 { margin: 0; font-size: 16px; }
 .receipt-queue-search { flex: 0 0 auto; min-height: 38px; }
 .receipt-queue-pagination { flex: 0 0 auto; }
 @media (max-width: 1100px) {

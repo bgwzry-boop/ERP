@@ -18,7 +18,6 @@ import {
   inferDeliveryNoteMimeType,
   isSupportedDeliveryNoteFile,
   prepareRawMaterialCapturePages,
-  resolveRawMaterialAttachStage,
   resolveRawMaterialOcrReviewCompletion,
 } from "../src/features/raw-materials/rawMaterialInboundPageActions.js";
 
@@ -34,11 +33,6 @@ for (const [factory, supplier, expected] of [
   assert.equal(formatRawMaterialColorDisplay(factory, supplier), expected);
 }
 
-const appSource = [
-  readFileSync(new URL("../src/App.jsx", import.meta.url), "utf8"),
-  readFileSync(new URL("../src/app/OfficeWorkspacePages.jsx", import.meta.url), "utf8"),
-  readFileSync(new URL("../src/app/useOfficeActivePageEffects.js", import.meta.url), "utf8"),
-].join("\n");
 const completeReviewAppSource = readFileSync(new URL("../docs/prototypes/raw-material-roll-inventory-review/src/App.jsx", import.meta.url), "utf8");
 // Since the 2026-11-02 receiving redesign the workspace is mounted by ReceiptWorkspace.
 const receiptWorkspaceSource = readFileSync(new URL("../docs/prototypes/raw-material-roll-inventory-review/src/ReceiptWorkspace.jsx", import.meta.url), "utf8");
@@ -229,14 +223,11 @@ assert.deepEqual(
 );
 assert.deepEqual(
   resolveRawMaterialOcrReviewCompletion({ isSupplierReturn: false, completedInbound: { status: "已入库待补打标签" } }),
-  { stage: "label-deferred", message: null },
+  { stage: "review-saved", message: null },
 );
 const printCompletion = resolveRawMaterialOcrReviewCompletion({ isSupplierReturn: false, completedInbound: { status: "已复核待打印标签" } });
-assert.equal(printCompletion.stage, "print");
+assert.equal(printCompletion.stage, "review-saved");
 assert.equal(printCompletion.message, null, "review does not automatically attempt a deferral");
-assert.equal(resolveRawMaterialAttachStage({ rolls: [{ labelStatus: "已打印待贴标" }] }), null);
-assert.equal(resolveRawMaterialAttachStage({ rolls: [{ labelStatus: "标签或实物不符/待确认" }] }), "receive-partial");
-assert.equal(resolveRawMaterialAttachStage({ rolls: [{ inventoryStatus: "可用" }] }), "receive-complete");
 
 assertIncludes(fixturesSource, "initialRawMaterialInbounds", "fixtures should seed raw-material inbound records");
 assertIncludes(fixturesSource, "已识别待复核", "fixtures should include OCR review state");
@@ -328,28 +319,16 @@ assertExcludes(rawMaterialPageSource, "1500", "the shared business page must not
 assertIncludes(rawMaterialMobileSource, "录原材料", "phone layout should expose the approved field-task title");
 assertIncludes(rawMaterialMobileSource, "拍单", "phone layout should expose the photo step");
 assertIncludes(rawMaterialMobileSource, "核对", "phone layout should expose the review step");
-assertIncludes(rawMaterialMobileSource, "打印", "phone layout should expose the print step");
-assertIncludes(rawMaterialMobileSource, "贴标", "phone layout should expose the attachment step");
-for (const [label, icon] of [
-  ["拍单", "CameraOutlined"],
-  ["核对", "CheckCircleOutlined"],
-  ["打印", "PrinterOutlined"],
-  ["贴标", "TagOutlined"],
-]) {
-  assertIncludes(rawMaterialMobileSource, `["${label}", ${icon}]`, `phone receiving step ${label} should retain its approved icon`);
+for (const [label, icon] of [["拍单", "CameraOutlined"], ["核对", "CheckCircleOutlined"], ["保存", "CheckCircleOutlined"]]) {
+  for (const screen of [rawMaterialMobileSource, rawMaterialMobileOcrReviewSource]) {
+    assertIncludes(screen, `["${label}", ${icon}]`, `phone receiving step ${label} should retain its approved icon`);
+  }
 }
-assertExcludes(rawMaterialMobileSource, "TagsOutlined", "phone attachment actions should avoid the ambiguous overlapping-tags icon");
+for (const legacy of ["MobilePrintStage", "MobileLabelVerification", "onOneClickInbound", "onPrint", "onAttach", "printerDeviceQa"]) {
+  assertExcludes(rawMaterialMobileSource, legacy, "label operations belong to the office desktop");
+}
+assertExcludes(rawMaterialMobileOcrReviewSource, '"进入打印"', "phone review stops at the saved receipt");
 assertIncludes(rawMaterialMobileSource, '<span><Icon aria-hidden="true" /></span>', "phone progress icons should remain decorative for assistive technology");
-assertIncludes(rawMaterialMobileSource, "逐卷无序贴标", "phone label verification should expose one unordered all-roll page");
-assertIncludes(rawMaterialMobileSource, "确认已贴", "each printable roll should expose an explicit success action");
-assertIncludes(rawMaterialMobileSource, "本单已贴齐/一键入库", "phone label verification should expose one-click inbound after every pending roll is ready");
-assertIncludes(rawMaterialMobileSource, "evaluateRawMaterialOneClickInbound", "phone one-click inbound must use the printed-label gate");
-assertIncludes(rawMaterialMobileSource, "标签/实物不符", "each printable roll should expose an explicit mismatch action");
-assertIncludes(rawMaterialMobileSource, "只隔离这一卷", "a mismatched roll should not block correct rolls");
-assertIncludes(rawMaterialMobileSource, "张不同卷标", "print copy should explain that one unique label is printed per roll");
-assertIncludes(rawMaterialMobileSource, "raw-material-mobile-print-success", "normal print completion should use a compact modal on the print page");
-assertIncludes(rawMaterialMobileSource, "开始贴标", "normal print completion should expose one primary next action");
-assertIncludes(rawMaterialMobileSource, "mobilePrinterReady", "mobile printing should fail closed until a selected device passes field acceptance");
 for (const label of ["颜色", "规格 / 宽幅", "本卷重量 kg"]) {
   assertIncludes(rawMaterialMobileOcrReviewSource, label, `focused mobile OCR review should expose ${label} on the first screen`);
 }
@@ -374,7 +353,6 @@ assertIncludes(rawMaterialPageSource, 'voidedInbound.status !== "已作废"', "m
 assertIncludes(rawMaterialMobileSource, 'item.status !== "已作废"', "voided OCR drafts should stay out of mobile unfinished and recent lists");
 assertIncludes(rawMaterialListStateSource, 'item?.status !== "已作废"', "voided OCR drafts should stay out of normal desktop list, search, metrics and reconciliation views");
 assertIncludes(rawMaterialPageSource, "applySavedSupplierColorMapping", "saving a supplier color rule should immediately return the factory color to the active OCR draft");
-assert.equal(resolveRawMaterialOcrReviewCompletion({ isSupplierReturn: false, completedInbound: { status: "已入库待补打标签" } }).stage, "label-deferred", "reviewed delivery notes should preserve pending label completion through the extracted completion decision");
 assert.equal(resolveRawMaterialOcrReviewCompletion({ isSupplierReturn: true, completedInbound: {} }).stage, "return-complete", "reviewed supplier returns must terminate before printing and inventory");
 assertIncludes(rawMaterialMobileSource, "退货单已复核", "the mobile receiving flow should expose a terminal reviewed-return result");
 assertIncludes(rawMaterialMobileSource, "不生成进货卷码、标签和库存；作为负数厂家对账依据", "the terminal return state should separate no-inbound effects from negative supplier reconciliation");
@@ -408,7 +386,6 @@ assertIncludes(rawMaterialMobileSource, "查看${isSupplierReturn ? \"退货单\
 assertIncludes(rawMaterialMobileSource, "删除${isSupplierReturn ? \"退货单\" : \"送货单\"}第", "each captured page should be removable before OCR");
 assertIncludes(rawMaterialMobileSource, "页面没有遗漏", "multi-page capture should explicitly prevent partial-note recognition");
 assertIncludes(rawMaterialMobileSource, "供应商退货", "the operator must explicitly choose the supplier-return direction before capture");
-assertIncludes(rawMaterialMobileSource, "暂不打印，保存为待补标", "printing may be deferred without falsely marking labels as printed");
 assertIncludes(rawMaterialMobileOcrReviewSource, "厂内标准色", "inventory color should require an explicit canonical factory-color confirmation");
 assertIncludes(rawMaterialPageSource, "handleDeliveryNotePageRemove", "the capture flow should remove only the selected page without clearing the receipt");
 assertIncludes(rawMaterialMobileOcrReviewSource, "orientRawMaterialOcrSourceBounds", "row evidence bounds should rotate into the same coordinate space as the oriented delivery note");
@@ -513,24 +490,18 @@ assert.ok(
     < rawMaterialMobileSource.indexOf('aria-label="最近完成的原材料收货单"'),
   "phone receiving start page should place capture before recent completions",
 );
-for (const stage of ["print-success", "print-result", "receive-partial", "receive-complete"]) {
+for (const stage of ["review-saved", "return-complete", "receive-complete"]) {
   assertIncludes(rawMaterialMobileSource, stage, `phone receiving should retain the ${stage} result state`);
 }
-assertIncludes(rawMaterialMobileSource, "if (!updatedInbound?.id) return", "phone label verification should only advance after a server-authoritative update");
-assertExcludes(rawMaterialMobileSource, "全部功能", "raw-material field utility should not mix unrelated role navigation into the four-step flow");
+assertExcludes(rawMaterialMobileSource, "全部功能", "raw-material field utility should not mix unrelated role navigation into receiving");
 assertExcludes(rawMaterialMobileSource, "mobile-role-bottom-nav", "raw-material field utility should not retain the rejected current/pending/all bottom navigation");
 assertExcludes(rawMaterialMobileSource, "供应商对账", "phone receiving surface should omit supplier statement work");
 assertExcludes(rawMaterialMobileSource, "机边领料", "phone receiving surface should omit machine-side issue work");
 assertExcludes(rawMaterialMobileSource, "手机扫码", "phone receiving surface should not require scan as an inbound-availability gate");
 assertExcludes(rawMaterialMobileSource, "签单", "phone receiving surface should not require signed notes as an inbound-availability gate");
 assertIncludes(rawMaterialMobileSource, "if (canReviewRawMaterialInbound(selected)) return 2", "pending review should activate the second mobile step");
-assertIncludes(rawMaterialMobileSource, "if (canPrintRawMaterialLabels(selected)) return 3", "pending label print should activate the third mobile step");
-assertIncludes(rawMaterialPageSource, "printerDeviceQa={printerDeviceQa}", "raw-material mobile printing should receive dynamic printer state");
-assert.match(
-  appSource,
-  /rawMaterial:\s*\{\s*view: "inbound",\s*firstReleaseMode: firstReleaseMode,[\s\S]*?printerDeviceQa,/,
-  "App should pass dynamic printer state into the registered raw-material receiving page",
-);
+assertExcludes(rawMaterialPageSource, "useMobileLabelPrinters", "phone capture must not load printer devices");
+assertIncludes(rawMaterialMobileSource, "getReceivingStep(item) === 2", "only actionable reviews belong in the phone task queue");
 // Since the 2026-11-02 redesign, field edits stay on the page and one explicit confirm submits the review.
 assertIncludes(officePageSource, "这批都对，去打印", "page should require explicit review of OCR fields");
 assertIncludes(officePageSource, "本页修改将在下方统一复核时提交", "OCR field edits must not save or confirm by themselves");

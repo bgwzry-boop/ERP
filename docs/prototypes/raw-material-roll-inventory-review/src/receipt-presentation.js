@@ -53,7 +53,7 @@ export function buildReceiptRowPresentation(row = {}) {
       : "待确认",
     reviewStatus,
     duplicateText,
-    duplicateNeedsAttention: Boolean(cleanText(row.duplicateSummary || row.duplicate)) || reviewStatus.includes("异常"),
+    duplicateNeedsAttention: duplicateText !== "未发现重复",
   };
 }
 

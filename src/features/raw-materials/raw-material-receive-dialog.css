@@ -28,6 +28,9 @@
 .raw-material-receive-sources { display: flex; flex-wrap: wrap; gap: 12px; }
 .raw-material-receive-sources button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: 1; min-height: 44px; white-space: nowrap; }
 .raw-material-receive-sources svg { color: var(--erp-accent); font-size: 18px; }
+.raw-material-receive-sources button:first-child { flex: 1.5; color: var(--erp-accent-ink); background: var(--erp-accent); border-color: var(--erp-accent); font-weight: 700; }
+.raw-material-receive-sources button:first-child:hover:not(:disabled) { background: var(--erp-accent-strong); }
+.raw-material-receive-sources button:first-child svg { color: currentColor; }
 .raw-material-receive-page-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
 .raw-material-receive-page-heading > span { font-size: 12px; color: var(--erp-text-muted); }
 .raw-material-receive-empty { display: grid; place-items: center; min-height: 140px; background: var(--erp-surface-subtle); border: 1px dashed var(--erp-control-border); color: var(--erp-text-muted); }

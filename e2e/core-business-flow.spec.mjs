@@ -21,7 +21,7 @@ test.beforeAll(async ({ request }) => {
   }
 });
 
-test("原材料手机四步流程图标一致且逐卷贴标支持无序确认", async ({ page }) => {
+test("手机只处理原料拍单、核对和保存，打印与贴标入库留在办公室电脑", async ({ page }) => {
   const browserErrors = [];
   page.on("console", (message) => {
     if (message.type() === "error") browserErrors.push(message.text());
@@ -38,8 +38,7 @@ test("原材料手机四步流程图标一致且逐卷贴标支持无序确认",
   const expectedSteps = [
     ["拍单", "camera"],
     ["核对", "check-circle"],
-    ["打印", "printer"],
-    ["贴标", "tag"],
+    ["保存", "check-circle"],
   ];
   await expect(progress.locator("li")).toHaveCount(expectedSteps.length);
   for (const [index, [label, iconName]] of expectedSteps.entries()) {
@@ -51,18 +50,10 @@ test("原材料手机四步流程图标一致且逐卷贴标支持无序确认",
   }
 
   await page.getByText(/其他 \d+ 单/, { exact: true }).click();
-  const pendingLabels = page.getByRole("button", { name: /继续贴标|回办公室确认入库/ }).first();
-  await expect(pendingLabels).toBeEnabled();
-  await pendingLabels.click();
-
-  const labelVerification = page.getByRole("region", { name: "逐卷无序贴标" });
-  await expect(labelVerification.getByRole("button", { name: /本单已贴齐|一键入库/ })).toBeVisible();
-  const confirmRoll = labelVerification.getByRole("button", { name: "确认已贴", exact: true }).first();
-  const mismatchRoll = labelVerification.getByRole("button", { name: "标签/实物不符", exact: true }).first();
-  await expect(confirmRoll).toBeVisible();
-  await expect(mismatchRoll).toBeVisible();
-  await expect(confirmRoll.locator("svg")).toHaveAttribute("data-icon", "check-circle");
-  await expect(confirmRoll.locator(".anticon")).toHaveAttribute("aria-hidden", "true");
+  const resume = page.getByRole("region", { name: "未完成的原材料收货单" });
+  const confirmRoll = resume.getByRole("button", { name: "核对全部卷材", exact: true });
+  await expect(resume.getByRole("button", { name: /打印|贴标|入库/ })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "逐卷无序贴标" })).toHaveCount(0);
   for (const width of [360, 390, 412, 600]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(page.getByRole("heading", { name: "录原材料", exact: true })).toBeVisible();
@@ -70,7 +61,7 @@ test("原材料手机四步流程图标一致且逐卷贴标支持无序确认",
     await expect(confirmRoll).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
-    for (const control of [confirmRoll, mismatchRoll]) {
+    for (const control of [confirmRoll, resume.locator("summary")]) {
       expect((await control.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
   }
@@ -90,14 +81,9 @@ test("原材料 OCR 核对页首屏概览全部卷料并按行展开编辑", asy
   await navigateToPage(page, "原材料", "更多工作台");
   await page.setViewportSize({ width: 390, height: 844 });
 
-  let reviewAllRolls = page.getByRole("button", { name: "核对全部卷材", exact: true }).first();
-  if (!(await reviewAllRolls.isVisible().catch(() => false))) {
-    const otherInbounds = page.locator("details.raw-material-mobile-resume-more");
-    await expect(otherInbounds).toBeVisible();
-    await otherInbounds.locator("summary").click();
-    await expect(otherInbounds).toHaveAttribute("open", "");
-    reviewAllRolls = otherInbounds.getByRole("button", { name: /腾胜无纺布.*核对全部卷材/ });
-  }
+  const pending = page.getByRole("region", { name: "未完成的原材料收货单" });
+  const reviewAllRolls = pending.getByRole("article").filter({ hasText: "腾胜无纺布" })
+    .getByRole("button", { name: "核对全部卷材", exact: true });
   await expect(reviewAllRolls).toBeVisible();
   await reviewAllRolls.click();
   const review = page.getByRole("region", { name: "全部卷料核对" });
@@ -111,7 +97,7 @@ test("原材料 OCR 核对页首屏概览全部卷料并按行展开编辑", asy
   await expect(lineSummaries.nth(8).locator(".line-weight")).toHaveText("92 kg");
   await expect(review.getByRole("textbox", { name: "第 1 卷颜色", exact: true })).not.toBeVisible();
   await expect(review.getByLabel("供应商 OCR 复核值", { exact: true })).not.toBeVisible();
-  await expect(review.getByRole("button", { name: "已确认 0/9 · 进入打印", exact: true })).toBeDisabled();
+  await expect(review.getByRole("button", { name: "已确认 0/9 · 保存核对", exact: true })).toBeDisabled();
 
   const reviewedFactoryColors = ["本白", "本白", "本白", "枣红", "大红", "大红", "大红", "大红", "大红"];
   for (let index = 0; index < 9; index += 1) {
@@ -156,33 +142,21 @@ test("原材料 OCR 核对页首屏概览全部卷料并按行展开编辑", asy
   await expect(page.getByRole("heading", { name: "录原材料", exact: true })).toBeVisible();
   const receivingProgress = page.getByRole("list", { name: "原材料收货进度" });
   await expect(receivingProgress.locator("li").filter({ hasText: "核对" })).toHaveClass(/done/);
-  const printStep = receivingProgress.locator("li").filter({ hasText: "打印" });
-  const attachStep = receivingProgress.locator("li").filter({ hasText: "贴标" });
-  const labelDeferred = page.getByRole("region", { name: "卷标待补打" });
-  await expect(printStep).toHaveClass(/active/);
-  await expect(attachStep).toHaveClass(/pending/);
-  await expect(labelDeferred).toHaveCount(0);
-  const [deferResponse] = await Promise.all([
-    page.waitForResponse((response) => response.request().method() === "POST"
-      && response.url().includes("/raw-material-inbounds/RMI-260704-001/defer-labels")),
-    page.getByRole("button", { name: "暂不打印，保存为待补标", exact: true }).click(),
-  ]);
-  expect(deferResponse.status()).toBe(200);
-  const { inbound: deferred } = await deferResponse.json();
-  expect(deferred.status).toBe("已入库待补打标签");
-  expect(deferred.rolls).toHaveLength(9);
-  for (const roll of deferred.rolls) {
-    expect(roll.labelStatus).toBe("标签待补打");
-    expect(roll.inventoryStatus).toBe("待补标");
+  await expect(receivingProgress.locator("li").filter({ hasText: "保存" })).toHaveClass(/active/);
+  const { inbound: saved } = await reviewResponse.json();
+  expect(saved.status).toBe("已复核待打印标签");
+  expect(saved.rolls).toHaveLength(9);
+  for (const roll of saved.rolls) {
+    expect(roll.labelStatus).toBe("待打印标签");
+    expect(roll.inventoryStatus).not.toBe("可用");
   }
-  await expect(labelDeferred).toBeVisible();
-  await expect(printStep).toHaveClass(/active/);
-  await expect(attachStep).toHaveClass(/pending/);
-  await expect(labelDeferred).toContainText("9 卷已保存，标签待补打");
-  await expect(labelDeferred).toContainText("补打并贴标核对前不可领料");
-  const labelDeferredBox = await labelDeferred.boundingBox();
-  expect(labelDeferredBox?.y ?? Number.POSITIVE_INFINITY).toBeGreaterThanOrEqual(0);
-  expect(labelDeferredBox?.y ?? Number.POSITIVE_INFINITY).toBeLessThan(844);
+  const receipt = page.getByRole("region", { name: "核对已保存" });
+  await expect(receipt).toBeInViewport();
+  await expect(receipt).toContainText("腾胜无纺布");
+  await expect(receipt).toContainText("9 卷");
+  await expect(page.getByRole("button", { name: /打印|贴标|一键入库/ })).toHaveCount(0);
+  await receipt.getByRole("button", { name: "继续拍下一张" }).click();
+  await expect(page.getByRole("region", { name: "未完成的原材料收货单" })).not.toContainText("腾胜无纺布");
 
   for (const width of [360, 390, 412]) {
     await page.setViewportSize({ width, height: 844 });

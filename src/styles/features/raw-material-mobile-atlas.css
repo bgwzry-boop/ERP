@@ -218,167 +218,11 @@
     gap: 16px;
   }
 
-  .raw-material-mobile-stage-heading {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--erp-mobile-field-border);
-    padding-bottom: 14px;
-    gap: 12px;
-  }
-
-  .raw-material-mobile-stage-heading > div {
-    display: grid;
-    min-width: 0;
-    gap: 3px;
-  }
-
-  .raw-material-mobile-stage-heading h2 {
-    margin: 0;
-    color: var(--erp-mobile-field-ink);
-    font-size: 23px;
-    line-height: 30px;
-    letter-spacing: -0.02em;
-  }
-
-  .raw-material-mobile-stage-heading p {
-    margin: 0;
-    color: var(--erp-mobile-field-muted);
-    font-size: 14px;
-    line-height: 21px;
-  }
-
-  .raw-material-mobile-stage-heading em {
-    flex: 0 0 auto;
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-accent-soft);
-    color: var(--erp-mobile-field-accent-strong);
-    padding: 5px 8px;
-    font-size: 13px;
-    font-style: normal;
-    font-weight: var(--erp-weight-semibold);
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-label-preview {
-    display: grid;
-    grid-template-columns: 86px minmax(0, 1fr);
-    min-height: 154px;
-    align-items: center;
-    border: 2px solid var(--erp-mobile-field-ink);
-    border-radius: var(--erp-radius-lg);
-    padding: 14px;
-    gap: 14px;
-  }
-
-  .raw-material-mobile-label-preview > div {
-    display: grid;
-    min-width: 0;
-    gap: 3px;
-  }
-
-  .raw-material-mobile-label-preview strong,
-  .raw-material-mobile-label-preview span,
-  .raw-material-mobile-label-preview b,
-  .raw-material-mobile-label-preview small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-label-preview strong {
-    color: var(--erp-mobile-field-ink);
-    font-size: 17px;
-    line-height: 23px;
-  }
-
-  .raw-material-mobile-label-preview span,
-  .raw-material-mobile-label-preview small {
-    color: var(--erp-mobile-field-muted);
-    font-size: 13px;
-    line-height: 19px;
-  }
-
-  .raw-material-mobile-label-preview b {
-    color: var(--erp-mobile-field-ink);
-    font-size: 28px;
-    line-height: 34px;
-  }
-
-  .raw-material-mobile-barcode-preview {
-    display: grid;
-    width: 86px;
-    min-width: 0;
-    align-content: center;
-  }
-
-  .raw-material-mobile-barcode-preview .raw-material-code39 {
-    width: 86px;
-    height: 70px;
-    fill: var(--erp-mobile-field-ink);
-  }
-
-  .raw-material-mobile-print-list,
-  .raw-material-mobile-printer-facts {
-    display: grid;
-    overflow: hidden;
-    border: 1px solid var(--erp-mobile-field-border);
-    border-radius: var(--erp-radius-lg);
-  }
-
-  .raw-material-mobile-print-list h3,
-  .raw-material-mobile-printer-facts h3 {
-    margin: 0;
-    color: var(--erp-mobile-field-ink);
-    padding: 13px 14px;
-    font-size: 16px;
-    line-height: 22px;
-  }
-
-  .raw-material-mobile-print-list > div {
-    display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) auto;
-    min-height: 52px;
-    align-items: center;
-    border-top: 1px solid var(--erp-mobile-field-border);
-    padding: 8px 12px;
-    gap: 9px;
-  }
-
-  .raw-material-mobile-print-list > div > span {
-    display: grid;
-    width: 28px;
-    height: 28px;
-    place-items: center;
-    border-radius: 50%;
-    background: var(--erp-mobile-field-accent-soft);
-    color: var(--erp-mobile-field-accent-strong);
-    font-size: 12px;
-    font-weight: var(--erp-weight-bold);
-  }
-
-  .raw-material-mobile-print-list > div > strong {
-    overflow: hidden;
-    color: var(--erp-mobile-field-ink);
-    font-size: 14px;
-    line-height: 19px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-print-list > div > small {
-    color: var(--erp-mobile-field-muted);
-    font-size: 12px;
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-printer-facts dl,
   .raw-material-mobile-result-facts {
     display: grid;
     margin: 0;
   }
 
-  .raw-material-mobile-printer-facts dl > div,
   .raw-material-mobile-result-facts > div {
     display: grid;
     grid-template-columns: 72px minmax(0, 1fr);
@@ -389,8 +233,6 @@
     gap: 10px;
   }
 
-  .raw-material-mobile-printer-facts dt,
-  .raw-material-mobile-printer-facts dd,
   .raw-material-mobile-result-facts dt,
   .raw-material-mobile-result-facts dd {
     margin: 0;
@@ -398,32 +240,16 @@
     line-height: 20px;
   }
 
-  .raw-material-mobile-printer-facts dt,
   .raw-material-mobile-result-facts dt {
     color: var(--erp-mobile-field-muted);
   }
 
-  .raw-material-mobile-printer-facts dd,
   .raw-material-mobile-result-facts dd {
     overflow: hidden;
     color: var(--erp-mobile-field-ink);
     font-weight: var(--erp-weight-semibold);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .raw-material-mobile-printer-facts dd.is-ready {
-    color: var(--erp-mobile-field-accent-strong);
-  }
-
-  .raw-material-mobile-stage-note {
-    margin: 0;
-    border-radius: var(--erp-radius-lg);
-    background: var(--erp-mobile-field-accent-soft);
-    color: var(--erp-mobile-field-accent-strong);
-    padding: 11px 12px;
-    font-size: 13px;
-    line-height: 20px;
   }
 
   .raw-material-mobile-action-message,
@@ -473,34 +299,6 @@
     border-color: var(--erp-mobile-field-accent-border);
     background: var(--erp-mobile-field-accent-soft);
     color: var(--erp-mobile-field-accent-strong);
-  }
-
-  .raw-material-mobile-verification {
-    border-top: 0;
-    padding-top: 0;
-  }
-
-  .raw-material-mobile-roll-list {
-    gap: 10px;
-  }
-
-  .raw-material-mobile-roll-list > article {
-    border-radius: 10px;
-    padding: 13px;
-  }
-
-  .raw-material-mobile-roll-list > article > header span {
-    font-size: 12px;
-  }
-
-  .raw-material-mobile-roll-warning {
-    color: var(--erp-mobile-field-warning);
-    font-size: 14px;
-    line-height: 18px;
-  }
-
-  .raw-material-mobile-roll-actions button {
-    min-height: 48px;
   }
 
   .raw-material-mobile-result-sheet {
@@ -935,328 +733,6 @@
     gap: 12px;
   }
 
-  .raw-material-mobile-stage-heading {
-    align-items: center;
-    border-bottom: 0;
-    padding-bottom: 0;
-  }
-
-  .raw-material-mobile-stage-heading h2 {
-    font-size: 18px;
-    line-height: 25px;
-  }
-
-  .raw-material-mobile-stage-heading em {
-    border-radius: 0;
-    background: transparent;
-    color: var(--erp-mobile-field-muted);
-    padding: 0;
-    font-size: 12px;
-    font-weight: var(--erp-weight-regular);
-  }
-
-  .raw-material-mobile-label-preview {
-    display: grid;
-    min-height: 126px;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-    border-width: 1.5px;
-    border-radius: 6px;
-    padding: 8px 10px 6px;
-    gap: 3px;
-  }
-
-  .raw-material-mobile-label-preview > header {
-    overflow: hidden;
-    border-bottom: 1px solid var(--erp-mobile-field-border-strong);
-    color: var(--erp-mobile-field-ink);
-    padding-bottom: 4px;
-    font-size: 13px;
-    font-weight: var(--erp-weight-semibold);
-    line-height: 18px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .raw-material-mobile-label-facts {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: end;
-    gap: 0 12px;
-  }
-
-  .raw-material-mobile-label-facts > span {
-    grid-column: 1;
-    color: var(--erp-mobile-field-muted);
-    font-size: 12px;
-    line-height: 13px;
-  }
-
-  .raw-material-mobile-label-facts > b {
-    grid-column: 1;
-    color: var(--erp-mobile-field-ink);
-    font-size: 24px;
-    line-height: 26px;
-  }
-
-  .raw-material-mobile-label-facts > strong,
-  .raw-material-mobile-label-facts > small {
-    grid-column: 2;
-  }
-
-  .raw-material-mobile-label-facts > strong {
-    grid-row: 1;
-    align-self: end;
-    font-size: 14px;
-    line-height: 16px;
-  }
-
-  .raw-material-mobile-label-facts > small {
-    grid-row: 2;
-    align-self: center;
-    color: var(--erp-mobile-field-ink);
-    font-size: 12px;
-    line-height: 14px;
-  }
-
-  .raw-material-mobile-barcode-preview {
-    display: block;
-    width: 100%;
-    min-height: 28px;
-  }
-
-  .raw-material-mobile-barcode-preview .raw-material-code39 {
-    display: block;
-    width: 100%;
-    height: 28px;
-    fill: var(--erp-mobile-field-ink);
-  }
-
-  .raw-material-mobile-label-preview > footer {
-    color: var(--erp-mobile-field-ink);
-    font-family: var(--erp-font-mono);
-    font-size: 12px;
-    font-weight: var(--erp-weight-semibold);
-    letter-spacing: 0.12em;
-    line-height: 13px;
-    text-align: center;
-  }
-
-  .raw-material-mobile-print-list {
-    overflow: visible;
-    border: 0;
-    border-radius: 0;
-  }
-
-  .raw-material-mobile-print-list > header {
-    display: flex;
-    min-height: 34px;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--erp-mobile-field-border);
-  }
-
-  .raw-material-mobile-print-list > header h3 {
-    padding: 0;
-    font-size: 15px;
-    line-height: 21px;
-  }
-
-  .raw-material-mobile-print-list > header span {
-    color: var(--erp-mobile-field-muted);
-    font-size: 12px;
-  }
-
-  .raw-material-mobile-print-list > div {
-    grid-template-columns: 58px minmax(0, 1fr) auto;
-    min-height: 38px;
-    border-top: 0;
-    border-bottom: 1px solid var(--erp-mobile-field-border);
-    padding: 5px 2px;
-    gap: 7px;
-  }
-
-  .raw-material-mobile-print-list > div > span {
-    display: block;
-    width: auto;
-    height: auto;
-    border-radius: 0;
-    background: transparent;
-    color: var(--erp-mobile-field-ink);
-    font-size: 12px;
-  }
-
-  .raw-material-mobile-print-list > div > strong {
-    font-weight: var(--erp-weight-regular);
-  }
-
-  .raw-material-mobile-printer-facts {
-    display: grid;
-    min-height: 64px;
-    grid-template-columns: 38px minmax(0, 1fr) 52px;
-    align-items: center;
-    overflow: hidden;
-    border: 1px solid var(--erp-mobile-field-border);
-    border-radius: 10px;
-    background: var(--erp-mobile-field-surface);
-    padding: 8px 9px;
-    gap: 9px;
-  }
-
-  .raw-material-mobile-printer-facts > i {
-    display: grid;
-    width: 38px;
-    height: 38px;
-    place-items: center;
-    border-radius: 9px;
-    background: var(--erp-mobile-field-accent-soft);
-    color: var(--erp-mobile-field-accent-strong);
-    font-size: 17px;
-    font-style: normal;
-  }
-
-  .raw-material-mobile-printer-facts > div {
-    display: grid;
-    min-width: 0;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: baseline;
-    gap: 0 5px;
-  }
-
-  .raw-material-mobile-printer-facts select {
-    grid-column: 1 / -1;
-    width: 100%;
-    min-width: 0;
-    min-height: 44px;
-    color: var(--erp-mobile-field-ink);
-    font-size: 16px;
-    text-overflow: ellipsis;
-  }
-
-  .raw-material-mobile-printer-facts > div span {
-    grid-column: 1 / -1;
-    color: var(--erp-mobile-field-muted);
-    font-size: 12px;
-  }
-
-  .raw-material-mobile-printer-facts > div span.is-ready {
-    color: var(--erp-mobile-field-accent-strong);
-  }
-
-  .raw-material-mobile-printer-facts > button {
-    min-height: 44px;
-    border: 1px solid var(--erp-mobile-field-accent-border);
-    border-radius: 8px;
-    background: var(--erp-mobile-field-surface);
-    color: var(--erp-mobile-field-accent-strong);
-    font-weight: var(--erp-weight-semibold);
-  }
-
-  .raw-material-mobile-print-success {
-    position: fixed;
-    z-index: var(--erp-z-modal);
-    inset: 0;
-    display: grid;
-    place-items: center;
-    background: color-mix(in srgb, var(--erp-mobile-field-ink) 38%, transparent);
-    padding: 20px;
-  }
-
-  .raw-material-mobile-print-success > section {
-    position: relative;
-    display: grid;
-    width: min(100%, 320px);
-    justify-items: center;
-    border-radius: 14px;
-    background: var(--erp-mobile-field-surface);
-    padding: 30px 20px 20px;
-    box-shadow: 0 18px 48px color-mix(in srgb, var(--erp-mobile-field-ink) 20%, transparent);
-    gap: 7px;
-  }
-
-  .raw-material-mobile-print-success > section > button:first-child {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    display: grid;
-    width: 44px;
-    min-height: 44px;
-    place-items: center;
-    border: 0;
-    background: transparent;
-    color: var(--erp-mobile-field-muted);
-  }
-
-  .raw-material-mobile-print-success > section > svg {
-    color: var(--erp-mobile-field-accent-strong);
-    font-size: 42px;
-  }
-
-  .raw-material-mobile-print-success strong {
-    color: var(--erp-mobile-field-ink);
-    font-size: 20px;
-    line-height: 28px;
-  }
-
-  .raw-material-mobile-print-success span {
-    color: var(--erp-mobile-field-muted);
-    font-size: 13px;
-  }
-
-  .raw-material-mobile-print-success .primary {
-    width: 100%;
-    min-height: 48px;
-    margin-top: 10px;
-    border: 0;
-    border-radius: 9px;
-    background: var(--erp-mobile-field-accent-strong);
-    color: var(--erp-mobile-field-accent-ink);
-    font-size: 15px;
-    font-weight: var(--erp-weight-semibold);
-  }
-
-  .raw-material-mobile-verification {
-    border-top: 0;
-    padding-top: 0;
-    gap: 10px;
-  }
-
-  .raw-material-mobile-attach-all {
-    min-height: 46px;
-    border: 0;
-    border-radius: 9px;
-    background: var(--erp-mobile-field-accent-strong);
-    color: var(--erp-mobile-field-accent-ink);
-    font-size: 14px;
-    font-weight: var(--erp-weight-semibold);
-  }
-
-  .raw-material-mobile-attach-all:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-  }
-
-  .raw-material-mobile-roll-list {
-    overflow: hidden;
-    border-block: 1px solid var(--erp-mobile-field-border);
-    gap: 0;
-  }
-
-  .raw-material-mobile-roll-list > article,
-  .raw-material-mobile-roll-list > article.is-complete,
-  .raw-material-mobile-roll-list > article.is-blocked {
-    border: 0;
-    border-bottom: 1px solid var(--erp-mobile-field-border);
-    border-radius: 0;
-    background: transparent;
-    padding: 10px 2px;
-    gap: 6px;
-  }
-
-  .raw-material-mobile-roll-list > article:last-child {
-    border-bottom: 0;
-  }
-
   .raw-material-mobile-direction {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1294,8 +770,7 @@
     cursor: not-allowed;
   }
 
-  .raw-material-mobile-direction-note,
-  .raw-material-mobile-defer-note {
+  .raw-material-mobile-direction-note {
     margin: 0;
     color: var(--erp-mobile-field-muted);
     font-size: 12px;
@@ -1334,17 +809,6 @@
     line-height: 18px;
   }
 
-  .raw-material-mobile-defer-print {
-    width: 100%;
-    min-height: 48px;
-    border: 1px solid var(--erp-mobile-field-accent-border);
-    border-radius: 9px;
-    background: var(--erp-mobile-field-surface);
-    color: var(--erp-mobile-field-accent-strong);
-    font-size: 15px;
-    font-weight: var(--erp-weight-semibold);
-  }
-
   .raw-material-mobile-review-key-fields label small {
     color: var(--erp-text-faint);
     font-size: 12px;
@@ -1372,18 +836,6 @@
     justify-self: start;
   }
 
-  .raw-material-mobile-label-preview {
-    grid-template-columns: 70px minmax(0, 1fr);
-    padding: 12px;
-    gap: 10px;
-  }
-
-  .raw-material-mobile-barcode-preview,
-  .raw-material-mobile-barcode-preview .raw-material-code39 {
-    width: 70px;
-  }
-
-  .raw-material-mobile-roll-actions,
   .raw-material-mobile-result-actions {
     grid-template-columns: minmax(0, 1fr);
   }

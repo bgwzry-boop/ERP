@@ -1,0 +1,187 @@
+@media (max-width: 767px) {
+  /* The handset scrolls the document. A non-scrolling overflow:auto ancestor
+     otherwise captures the sticky header while the rows move off screen. */
+  .app-shell-mobile-role:has(.has-mobile-ocr-review),
+  .app-shell-mobile-role .content:has(.has-mobile-ocr-review) {
+    overflow: clip visible;
+  }
+
+  .raw-material-mobile-review-list .raw-material-mobile-review-line-summary .line-actions {
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+
+  .raw-material-mobile-source-pages {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    min-height: 40px;
+    align-items: center;
+    border-top: 1px solid var(--erp-mobile-field-border);
+    border-bottom: 1px solid var(--erp-mobile-field-border);
+    padding: 4px 12px;
+    gap: 6px;
+  }
+
+  .raw-material-mobile-source-pages button {
+    min-width: 0;
+    min-height: 44px;
+    border: 1px solid var(--erp-mobile-field-border);
+    border-radius: 8px;
+    background: var(--erp-mobile-field-surface);
+    color: var(--erp-mobile-field-muted);
+    padding: 4px 0;
+    font-size: 14px;
+  }
+
+  .raw-material-mobile-source-pages button.is-active {
+    border-color: var(--erp-mobile-field-accent-strong);
+    background: var(--erp-mobile-field-accent-soft);
+    color: var(--erp-mobile-field-accent-strong);
+    font-weight: var(--erp-weight-semibold);
+  }
+
+  .raw-material-mobile-source-pages.is-modal {
+    background: var(--erp-mobile-field-surface);
+  }
+
+  .raw-material-mobile-review-overview > .mobile-roll-progress {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    align-items: center;
+    padding: 0 8px 4px 12px;
+    min-height: 50px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mobile-roll-progress button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    border: 0;
+    background: transparent;
+    color: var(--raw-review-green);
+    padding: 4px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .raw-material-mobile-review-overview .mobile-roll-progress button .anticon {
+    color: currentColor;
+    font-size: 18px;
+  }
+
+  .mobile-roll-progress progress {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 4px;
+    border: 0;
+    appearance: none;
+    background: var(--erp-mobile-field-border);
+    accent-color: var(--raw-review-green);
+  }
+  .mobile-roll-progress progress::-webkit-progress-bar { background: var(--erp-mobile-field-border); }
+  .mobile-roll-progress progress::-webkit-progress-value { background: var(--raw-review-green); }
+  .mobile-roll-progress progress::-moz-progress-bar { background: var(--raw-review-green); }
+
+  .mobile-roll-source {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 20px;
+    gap: 8px;
+    align-items: center;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--raw-review-green);
+    font-size: 18px;
+  }
+
+  .raw-material-mobile-source-modal[open] {
+    position: fixed;
+    z-index: var(--erp-z-modal);
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    margin: 0;
+    display: grid;
+    grid-template-rows: 60px minmax(0, 1fr);
+    background: var(--erp-mobile-field-overlay);
+  }
+
+  .raw-material-mobile-source-modal:has(nav) { grid-template-rows: auto auto minmax(0, 1fr); }
+  .raw-material-mobile-review-list :is(input, select, button) { scroll-margin-block: 64px calc(84px + env(safe-area-inset-bottom, 0px)); }
+
+  .raw-material-mobile-source-modal > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--erp-mobile-field-surface);
+    color: var(--erp-mobile-field-ink);
+    padding: 8px 12px 8px 18px;
+  }
+
+  .raw-material-mobile-source-modal > header strong {
+    font-size: 17px;
+  }
+
+  .raw-material-mobile-source-modal > header button {
+    display: grid;
+    width: 44px;
+    min-height: 44px;
+    place-items: center;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--erp-mobile-field-ink);
+    font-size: 20px;
+  }
+
+  .raw-material-mobile-source-modal > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    overscroll-behavior: contain;
+    overflow: auto;
+    padding: 8px;
+  }
+
+  .raw-material-mobile-source-modal .mobile-original-photo {
+    display: block;
+    align-self: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: zoom-in;
+  }
+
+  .raw-material-mobile-source-modal .mobile-original-photo[aria-pressed="true"] {
+    width: 250%;
+    align-self: start;
+    cursor: zoom-out;
+  }
+
+  .raw-material-mobile-source-modal img {
+    display: block;
+    width: 100%;
+    max-width: none;
+    height: auto;
+    margin: auto;
+    background: var(--erp-mobile-field-surface);
+  }
+}
+
+@media (max-width: 359px) {
+  .raw-material-mobile-review-list .line-actions > button:is(.line-edit, .line-confirm) {
+    padding-inline: 6px;
+    min-width: 44px;
+  }
+}

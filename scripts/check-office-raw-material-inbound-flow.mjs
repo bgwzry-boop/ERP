@@ -202,13 +202,13 @@ assert.match(printRunner, /afterprint/);
 assert.match(printRunner, /buildRawMaterialLabelPrintDocument/);
 assert.ok(pageSource.includes("receivingReceiptTab"), "receiving list should follow the acted sheet into its next tab");
 const printCss = readFileSync(new URL("../src/styles/features/raw-material-roll-label.css", import.meta.url), "utf8");
-for (const text of ["录入送货/退货单", "核对每一卷的颜色、宽幅、公斤", "这批都对，去打印", "改这一卷", "不用填已贴张数", "本单已贴齐/一键入库", "76×130"]) {
+for (const text of ["录入送货/退货单", "核对每一卷的颜色、宽幅、公斤", "这批都对，去打印", "改这一卷", "标记异常", "本单已贴齐/一键入库", "76×130"]) {
   assert.ok(pageSource.includes(text), `office inbound screen should say ${text}`);
 }
 const officeFlowSource = readFileSync(new URL("../src/features/raw-materials/OfficeInboundFlow.jsx", import.meta.url), "utf8");
 assert.equal(officeFlowSource.includes("office-stick-count"), false, "desktop one-click inbound no longer asks for a stick count");
 assert.match(officeFlowSource, /submitInboundAction\(onAction, inbound, "本单已贴齐\/一键入库"/);
-assert.match(officeFlowSource, /不是按识别出来的行数入库/);
+assert.match(officeFlowSource, /evaluateOfficeNormalRollCompletion\(inbound\)/);
 assert.match(printCss, /size:\s*76(?:\.00)?mm 130(?:\.00)?mm/, "label print page should use 76×130 waybill paper");
 assert.equal(pageSource.includes("原材料卷标"), false, "the printed label should not repeat a generic label heading");
 

@@ -1,5 +1,5 @@
 import { rawMaterialRollWidthCm } from "../../shared/rawMaterialSpec.js";
-import { rawMaterialReceiptCountUnit } from "../../shared/rawMaterialReceiptStage.js";
+import { hasConfirmedRawMaterialAttachment, rawMaterialReceiptCountUnit } from "../../shared/rawMaterialReceiptStage.js";
 
 export { rawMaterialRollWidthCm };
 
@@ -88,6 +88,49 @@ export function evaluateRawMaterialOneClickInbound(inbound = {}) {
     exceptionCount,
     missingWidthCount,
   };
+}
+
+export function rawMaterialMismatchStatus(rolls, count) {
+  const status = rolls.some(hasConfirmedRawMaterialAttachment) ? "部分入库"
+    : rolls.some(isPendingStickConfirmRoll) ? "待贴标" : "未入库";
+  return `${status}，${count}卷异常`;
+}
+
+// The operator may confirm the remaining rolls only after every exception has
+// its own saved mismatch on the current label. Never infer an exception from
+// a roll omitted by the caller.
+export function evaluateRawMaterialNormalRollBatch(inbound = {}) {
+  const rolls = Array.isArray(inbound.rolls) ? inbound.rolls : [];
+  const pending = rolls.filter(isPendingStickConfirmRoll);
+  const exceptions = rolls.filter(roll => roll.labelStatus === "标签或实物不符/待确认"
+    && roll.inventoryStatus === "待确认" && roll.labelVerification?.resultCode === "mismatched"
+    && roll.labelVerification.labelVersion === roll.labelVersion);
+  const available = rolls.filter(roll => roll.labelStatus === "已贴标/可用库存" && roll.inventoryStatus === "可用"
+    && roll.labelVerification?.resultCode === "matched" && roll.labelVerification.labelVersion === roll.labelVersion);
+  const allowed = pending.length > 0 && exceptions.length > 0
+    && inbound.documentDirection !== "supplier_return" && !inbound.duplicate
+    // Historical receipts used 部分入库 even when no roll had been admitted yet.
+    && [rawMaterialMismatchStatus(rolls, exceptions.length), `部分入库，${exceptions.length}卷异常`].includes(inbound.status)
+    && (inbound.rollCount == null || Number(inbound.rollCount) === rolls.length)
+    && pending.length + exceptions.length + available.length === rolls.length
+    && new Set(rolls.map(roll => roll.id)).size === rolls.length
+    && rolls.every(roll => typeof roll.id === "string" && roll.id.trim()
+      && Number.isSafeInteger(roll.labelVersion) && roll.labelVersion > 0
+      && Number.isFinite(Number(roll.weightKg)) && Number(roll.weightKg) > 0 && rawMaterialRollWidthCm(roll, inbound));
+  return { allowed, pending, exceptions };
+}
+
+export function evaluateRawMaterialOneClickRequest(inbound, { confirmedNormalRolls, expectedRevision } = {}) {
+  const gate = evaluateRawMaterialOneClickInbound(inbound);
+  if (confirmedNormalRolls === undefined) return gate;
+  const batch = evaluateRawMaterialNormalRollBatch(inbound);
+  const versions = new Map(batch.pending.map(roll => [roll.id, roll.labelVersion]));
+  const allowed = batch.allowed && Number(expectedRevision) === Number(inbound.revision)
+    && Array.isArray(confirmedNormalRolls) && confirmedNormalRolls.length === versions.size
+    && new Set(confirmedNormalRolls.map(entry => entry?.rollId)).size === versions.size
+    && confirmedNormalRolls.every(entry => versions.has(entry?.rollId)
+      && versions.get(entry.rollId) === entry.expectedLabelVersion);
+  return { ...gate, allowed, blocker: allowed ? "" : "待入库卷或异常记录有变化，请刷新后重新核对卷号和标签版本。" };
 }
 
 export function assertWholeRollIssue({ machineId, requestedWeightKg, fullWeightKg }) {

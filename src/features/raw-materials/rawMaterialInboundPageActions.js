@@ -1,5 +1,3 @@
-import { hasConfirmedRawMaterialAttachment } from "../../../shared/rawMaterialReceiptStage.js";
-
 export const RAW_MATERIAL_DELIVERY_NOTE_MAX_PAGES = 4;
 
 export function assertRawMaterialDeliveryNotePageCapacity(existingPageCount, incomingPageCount) {
@@ -115,18 +113,6 @@ export function getRawMaterialOcrReviewSaveFailureMessage(isSupplierReturn) {
   return `${isSupplierReturn ? "退货单" : "送货单"}没有保存到服务器。当前填写内容仍保留，请稍后重试；如果持续失败，请联系管理员，不要重复拍单。`;
 }
 
-export function resolveRawMaterialOcrReviewCompletion({ isSupplierReturn, completedInbound }) {
-  if (isSupplierReturn) return { stage: "return-complete", message: null };
-  if (completedInbound?.status === "已入库待补打标签") return { stage: "label-deferred", message: null };
-  return { stage: "print", message: null };
-}
-
-export function resolveRawMaterialAttachStage(result) {
-  const rolls = result?.rolls ?? [];
-  const pendingCount = rolls.filter((roll) => roll.labelStatus === "已打印待贴标").length;
-  if (pendingCount > 0 || rolls.length === 0) return null;
-  const mismatchCount = rolls.filter((roll) => roll.labelStatus === "标签或实物不符/待确认").length;
-  if (mismatchCount > 0) return "receive-partial";
-  if (rolls.every(hasConfirmedRawMaterialAttachment)) return "receive-complete";
-  return "attach";
+export function resolveRawMaterialOcrReviewCompletion({ isSupplierReturn }) {
+  return { stage: isSupplierReturn ? "return-complete" : "review-saved", message: null };
 }

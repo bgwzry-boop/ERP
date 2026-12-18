@@ -45,6 +45,10 @@ test("an unclassified OCR draft keeps its physical roll count despite a supplier
 });
 
 test("duplicate review remains separate from inbound review status", () => {
+  for (const duplicateSummary of ["", "未发现重复", "单号相同，另有 1 张"]) {
+    const row = buildReceiptRowPresentation({ status: "异常", duplicateSummary });
+    assert.equal(row.duplicateNeedsAttention, duplicateSummary.startsWith("单号相同"));
+  }
   const presentation = buildReceiptRowPresentation({
     status: "已识别待复核",
     duplicateSummary: "单号相同，另有 3 张",

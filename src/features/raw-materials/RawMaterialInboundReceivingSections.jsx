@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { rawMaterialReceiptCountUnit } from "../../../shared/rawMaterialReceiptStage.js";
 import { buildRawMaterialPickList, checkRollAgainstPickTask, PRINT_WORKSHOP } from "../../domain/rawMaterialTaskPicking.js";
 import { getAuthApiBaseUrl } from "../../services/officeAuthService.js";
 import { listOfficeProductionMachineQueue } from "../../services/officeProductionPackingLazyApi.js";
@@ -45,6 +46,7 @@ function formatSupplierRollNo(value) {
 }
 
 export function RawMaterialInboundReceivingSections({
+  reviewGuard,
   actionDock = null,
   authState,
   allInbounds,
@@ -91,16 +93,30 @@ export function RawMaterialInboundReceivingSections({
   } = actionStates;
   const handlePrintLabels = onPrintLabels;
   const handleReprintLabel = onReprintLabel;
-  // Once a roll is isolated or already attached, the whole-receipt action
-  // cannot be used. Keep the remaining printed rolls available individually.
+  // Individual verification remains available after partial receipt or reprint.
   const individualChecks = detailTab === "入库标签" && !officeInboundUsesCountGate(selected);
   const verificationRoll = labelVerification && selected?.rolls?.find(roll => roll.id === labelVerification.rollId);
   const missingWidth = verificationRoll && !rawMaterialRollWidthCm(verificationRoll, selected);
   const invalidMatch = missingWidth && labelVerification.matchResult === "matched";
+  const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState("");
+  const verificationDialog = useRef(null);
+  const labelList = useRef(null);
+  const unit = rawMaterialReceiptCountUnit(selected);
+  const isolating = labelVerification?.matchResult === "mismatched";
+  const verifyingId = labelVerification?.inboundId === selected?.id ? verificationRoll?.id : null;
+  useEffect(() => {
+    const dialog = verificationDialog.current;
+    if (!dialog || !verifyingId) return;
+    setVerifyError("");
+    dialog.showModal();
+    return () => dialog.close();
+  }, [verifyingId]);
 
   return (
     <>
 <section className="detail-section operational-detail-section-first" hidden={detailTab !== "入库标签"}>
+  <div className="office-receipt-sources">
   <RawMaterialSourceEvidence authState={authState} operatorId={operatorId} selected={selected} sourcePreviewDataUrls={sourcePreviewDataUrls} />
   <details className="office-receive-more">
   <summary>单据与识别明细</summary>
@@ -196,8 +212,10 @@ export function RawMaterialInboundReceivingSections({
     ]}
   />
   </details>
+  </div>
   <h3 className="office-receiving-title">{selected.documentDirection === "supplier_return" ? "退货核对" : "收货核对"}</h3>
   <OfficeInboundFlow
+    reviewGuard={reviewGuard}
     actionDock={actionDock}
     actionError={actionError}
     attachState={attachState}
@@ -231,7 +249,14 @@ export function RawMaterialInboundReceivingSections({
         throw error;
       }
     }}
-    onVerifyRoll={(roll) => setLabelVerification(buildRawMaterialLabelVerificationDraft(selected, roll))}
+    onVerifyRoll={(roll) => setLabelVerification({
+      ...buildRawMaterialLabelVerificationDraft(selected, roll),
+      matchResult: "mismatched", location: "原料隔离区", exceptionOnly: true,
+    })}
+    onViewExceptions={() => {
+      labelList.current?.focus({ preventScroll: true });
+      labelList.current?.scrollIntoView({ block: "nearest" });
+    }}
     printState={printState}
     reviewState={reviewState}
     submitting={ocrReviewSubmitting}
@@ -255,7 +280,7 @@ export function RawMaterialInboundReceivingSections({
 </section>
 <section className="detail-section raw-material-roll-section" hidden={!(["入库标签", "领料成本", "扫码出库"].includes(detailTab))}>
 <h3>{detailTab === "入库标签" ? "卷/件标签" : firstReleaseMode ? "按卷扫码出库" : "卷/件领料与消耗"}</h3>
-<div className="raw-material-roll-list">
+<div className="raw-material-roll-list" ref={labelList} tabIndex={-1}>
   {(selected.rolls ?? []).filter((roll) => (!rollId || roll.id === rollId) && (
     detailTab !== "入库标签" || /不符|作废|重打/.test(roll.labelStatus || "") || (individualChecks && isPendingStickConfirmRoll(roll))
   )).map((roll) => {
@@ -327,53 +352,74 @@ export function RawMaterialInboundReceivingSections({
     );
   })}
 </div>
-{labelVerification ? (
+{verifyingId ? (
+  <dialog ref={verificationDialog} className="office-roll-dialog" aria-label={isolating ? "标记异常" : "逐卷贴标核对"}
+    onCancel={event => { event.preventDefault(); if (!verifying) setLabelVerification(null); }}>
   <form
     className="raw-material-label-verification"
     onSubmit={async (event) => {
       event.preventDefault();
-      if (invalidMatch || !labelVerification.matchResult || labelVerification.inboundId !== selected.id) return;
-      const result = await onAction?.("确认贴标入库", selected.id, {
-        rollId: labelVerification.rollId,
-        expectedRevision: labelVerification.expectedRevision,
-        expectedLabelVersion: labelVerification.expectedLabelVersion,
-        matchResult: labelVerification.matchResult,
-        checkedWeightKg: labelVerification.checkedWeightKg,
-        checkedColor: labelVerification.checkedColor,
-        checkedSpec: labelVerification.checkedSpec,
-        location:
-          labelVerification.matchResult === "mismatched" && labelVerification.location === "原料库-可用区"
-            ? "原料隔离区"
-            : labelVerification.location,
-        verificationNote: labelVerification.verificationNote,
-      });
-      if (result) setLabelVerification(null);
+      if (invalidMatch || !labelVerification.matchResult || labelVerification.inboundId !== selected.id || verifying || attachState.disabled) return;
+      setVerifying(true);
+      setVerifyError("");
+      try {
+        const result = await onAction?.("确认贴标入库", selected.id, {
+          rollId: labelVerification.rollId,
+          expectedRevision: labelVerification.expectedRevision,
+          expectedLabelVersion: labelVerification.expectedLabelVersion,
+          matchResult: labelVerification.matchResult,
+          checkedWeightKg: labelVerification.checkedWeightKg,
+          checkedColor: labelVerification.checkedColor,
+          checkedSpec: labelVerification.checkedSpec,
+          location: isolating && labelVerification.location === "原料库-可用区" ? "原料隔离区" : labelVerification.location,
+          verificationNote: labelVerification.verificationNote,
+        });
+        const updatedRoll = result?.rolls?.find(roll => roll.id === verifyingId);
+        if (result?.id === selected.id && updatedRoll?.inventoryStatus === (isolating ? "待确认" : "可用")) {
+          setLabelVerification(null);
+        } else {
+          setVerifyError("未收到本卷核对结果，请刷新单据核实。");
+        }
+      } catch (error) {
+        setVerifyError(error?.message || "保存失败，请重试。");
+      } finally {
+        setVerifying(false);
+      }
     }}
   >
     <div>
-      <strong>逐卷贴标核对：{labelVerification.rollId}</strong>
-      <span>只会影响当前卷/件；不一致将隔离，其他已确认卷保持可用。</span>
+      <strong>第 {selected.rolls.indexOf(verificationRoll) + 1} {unit} · {isolating ? "标记异常" : "贴标核对"}</strong>
+      <span>{labelVerification.rollId}</span>
     </div>
-    <label>结果
+    {labelVerification.exceptionOnly ? null : <label>结果
       <select
-        onChange={(event) => setLabelVerification((current) => ({ ...current, matchResult: event.target.value }))}
+        onChange={(event) => setLabelVerification((current) => ({ ...current, matchResult: event.target.value,
+          location: event.target.value === "mismatched" ? "原料隔离区" : "原料库-可用区" }))}
         value={labelVerification.matchResult}
       >
         <option value="">请选择</option>
         <option disabled={missingWidth} value="matched">{missingWidth ? "宽幅待核对，不能入库" : "标签与实物一致"}</option>
         <option value="mismatched">标签与实物不一致</option>
       </select>
-    </label>
+    </label>}
     <label>实物重量 kg<input min="0" onChange={(event) => setLabelVerification((current) => ({ ...current, checkedWeightKg: event.target.value }))} step="0.001" type="number" value={labelVerification.checkedWeightKg} /></label>
     <label>实物颜色<input onChange={(event) => setLabelVerification((current) => ({ ...current, checkedColor: event.target.value }))} value={labelVerification.checkedColor} /></label>
     <label>实物规格<input onChange={(event) => setLabelVerification((current) => ({ ...current, checkedSpec: event.target.value }))} value={labelVerification.checkedSpec} /></label>
     <label>库位<input onChange={(event) => setLabelVerification((current) => ({ ...current, location: event.target.value }))} value={labelVerification.location} /></label>
-    <label>说明<textarea onChange={(event) => setLabelVerification((current) => ({ ...current, verificationNote: event.target.value }))} value={labelVerification.verificationNote} /></label>
+    {isolating ? <div className="office-roll-reasons" role="group" aria-label="常见异常">
+      {["标签贴错", "重量不符", "颜色不符", "规格不符", "实物缺损"].map(reason =>
+        <button key={reason} type="button" aria-pressed={labelVerification.verificationNote === reason}
+          onClick={() => setLabelVerification(current => ({ ...current, verificationNote: reason }))}>{reason}</button>
+      )}
+    </div> : null}
+    <label>说明<textarea placeholder={isolating ? "选择上方原因或填写实际情况" : ""} onChange={(event) => setLabelVerification((current) => ({ ...current, verificationNote: event.target.value }))} value={labelVerification.verificationNote} /></label>
+    {actionError || verifyError ? <div role="alert">{actionError || verifyError}</div> : null}
     <div className="action-row">
-      <button className="primary-action" disabled={invalidMatch || attachState.disabled || !labelVerification.matchResult} type="submit">确认本卷核对</button>
-      <button onClick={() => setLabelVerification(null)} type="button">取消</button>
+      <button disabled={verifying} onClick={() => setLabelVerification(null)} type="button">取消</button>
+      <button className="primary-action" disabled={verifying || invalidMatch || attachState.disabled || !labelVerification.matchResult} type="submit">{verifying ? "保存中…" : isolating ? `只隔离这一${unit}` : "确认本卷核对"}</button>
     </div>
   </form>
+  </dialog>
 ) : null}
 {issueSelection ? (
   <DesktopRawMaterialIssueForm key={issueSelection.rollId} authState={authState} allInbounds={allInbounds}

@@ -1,5 +1,5 @@
 import { getRawMaterialLabelMismatchFields } from "../../shared/rawMaterialLabelVerification.js";
-import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "./rawMaterialWholeRollPolicy.js";
+import { evaluateRawMaterialOneClickRequest, isPendingStickConfirmRoll, rawMaterialMismatchStatus, rawMaterialRollWidthCm } from "./rawMaterialWholeRollPolicy.js";
 
 export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
   const { action, now, operatorName, options = {} } = input;
@@ -99,7 +99,7 @@ export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
   }
 
   if (action === "本单已贴齐/一键入库") {
-    const gate = evaluateRawMaterialOneClickInbound(item);
+    const gate = evaluateRawMaterialOneClickRequest(item, options);
     if (!gate.allowed) {
       throw Object.assign(new Error(gate.blocker), {
         statusCode: 409,
@@ -115,9 +115,9 @@ export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
     const nextRolls = (item.rolls ?? []).map((roll) => {
       if (!isPendingStickConfirmRoll(roll)) return roll;
       const verification = buildLocalLabelVerification(item, roll, {
-        ...options,
+        ...(gate.exceptionCount ? {} : options),
         location: options.location || "原料库-可用区",
-        verificationNote: options.verificationNote || "办公室确认本单已贴齐，一键入库。",
+        verificationNote: gate.exceptionCount ? "已贴好正常卷，异常卷保留隔离。" : options.verificationNote || "办公室确认本单已贴齐，一键入库。",
       }, "matched", operatorName, now);
       return {
         ...roll,
@@ -132,10 +132,12 @@ export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
     const availableCount = nextRolls.filter((roll) => roll.inventoryStatus === "可用").length;
     return {
       ...item,
-      status: buildLocalInboundLabelStatus(nextRolls, availableCount, 0),
+      status: buildLocalInboundLabelStatus(nextRolls, availableCount, gate.exceptionCount),
       confirmedBy: operatorName,
       confirmedAt: now,
-      nextStep: "整单已贴齐并进入可用库存。异常卷不在本次入库范围内。",
+      nextStep: gate.exceptionCount
+        ? `正常入库 ${gate.pendingStickConfirmCount} 卷，另有 ${gate.exceptionCount} 卷异常待处理。`
+        : "整单已贴齐并进入可用库存。异常卷不在本次入库范围内。",
       rolls: nextRolls,
     };
   }
@@ -160,6 +162,8 @@ export function applyLocalRawMaterialInboundLabelAction(item = {}, input = {}) {
       return {
         ...roll,
         labelStatus: "已打印待贴标",
+        inventoryStatus: "待贴标",
+        labelVerification: null,
         labelVersion: nextLocalLabelVersion(roll),
         labelPrintedAt: now,
         labelPrintedBy: operatorName,
@@ -207,7 +211,7 @@ function buildLocalLabelVerification(item, roll, options, matchResult, operatorN
 }
 
 function buildLocalInboundLabelStatus(rolls, availableCount, mismatchCount) {
-  if (mismatchCount > 0) return `部分入库，${mismatchCount}卷异常`;
+  if (mismatchCount > 0) return rawMaterialMismatchStatus(rolls, mismatchCount);
   if (availableCount === rolls.length) return "已贴标/可用库存";
   return "部分贴标";
 }

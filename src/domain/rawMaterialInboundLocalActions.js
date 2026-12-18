@@ -14,7 +14,7 @@ import { assertWholeRollIssue } from "./rawMaterialWholeRollPolicy.js";
 export function buildRawMaterialInboundToastText(action, target, options = {}) {
   const reference = formatRawMaterialInboundReference(target);
   if (action === "复核送货单") {
-    return `已复核 ${reference}，下一步打印一卷一标；OCR 仍只作为预填证据。`;
+    return target.documentDirection === "supplier_return" ? `已复核退货单 ${reference}。` : `已复核 ${reference}，待办公室电脑打印卷标。`;
   }
   if (action === "作废误录草稿") {
     return `已作废误录草稿 ${reference}；原图和操作记录继续保留，不形成库存。`;
@@ -44,6 +44,7 @@ export function buildRawMaterialInboundToastText(action, target, options = {}) {
       : `贴标确认必须逐卷/逐件进行，不能批量将整单原材料变为可用。`;
   }
   if (action === "本单已贴齐/一键入库") {
+    if (options.confirmedNormalRolls) return `${reference} 已入库 ${options.confirmedNormalRolls.length} 卷，异常卷仍隔离。`;
     return `已确认 ${reference} 整单贴齐，待贴标卷进入可用库存；异常卷不入库。`;
   }
   if (action === "机边领料" || action === "扫码出库") {

@@ -66,9 +66,9 @@ export const roleNavigationItems = Object.freeze([
     key: "officeMobile",
     label: "办公室手机",
     icon: "dashboard",
-    description: "离开电脑后完成原材料拍单、整单核对、卷标打印和现场逐卷贴标。",
+    description: "原材料拍单、核对和保存。",
     allowedRoleKeys: ["office"],
-    permissionKeys: ["raw_material.inbound.review", "raw_material.label.print", "raw_material.label.attach_confirm"],
+    permissionKeys: ["raw_material.inbound.review"],
   },
   {
     key: "decisionMobile",

@@ -47,7 +47,11 @@ if (identityGuard) {
         boxShadow: "0 2px 8px rgb(55 32 7 / 12%)",
         pointerEvents: "none",
       });
-      document.body.append(badge);
+      if (expectedViewportFamily === "mobile") {
+        // Keep the local marker in its own line, clear of capture and review controls.
+        Object.assign(badge.style, { position: "static", textAlign: "center", boxShadow: "none" });
+        document.body.prepend(badge);
+      } else document.body.append(badge);
     }
     let viewportFamilyReloadTimer = null;
     const reloadForViewportFamily = () => {

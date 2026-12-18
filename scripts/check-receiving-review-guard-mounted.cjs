@@ -20,6 +20,21 @@ await esbuild.build({stdin:{contents:source,resolveDir:root,sourcefile:'independ
 const browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1800,height:1400}});const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.route('**/*',r=>r.abort());try{
  await page.setContent('<div id="root"></div>');await page.addScriptTag({path:out});const a=page.locator('[data-pane="A"]'),b=page.locator('[data-pane="B"]');await a.locator('.office-roll-row').first().waitFor({timeout:20000}).catch(async e=>{console.error('mounted harness failed to render:',JSON.stringify(errors),'DOM:',(await page.content()).slice(0,500));throw e;});await b.locator('.office-roll-row').first().waitFor();
  const edit=async pane=>{await pane.locator('.office-roll-row').first().getByRole('button',{name:'改这一卷',exact:true}).click();await pane.getByLabel('本卷公斤',{exact:true}).fill('69');await pane.getByRole('button',{name:'保存这一卷',exact:true}).click();assert.match(await pane.locator('.office-roll-table').innerText(),/69kg/);};
+ const firstEdit = a.getByRole('button', {name:'改这一卷',exact:true}).first();
+ await firstEdit.click();
+ const weight = a.getByLabel('本卷公斤',{exact:true});
+ await weight.fill('77');
+ assert.equal(await page.evaluate(()=>window.probes.B.reader.receiving.reviewGuard.isDirty()),false);
+ const firstSwitch = page.waitForEvent('dialog').then(async dialog => {
+   assert.equal(dialog.type(),'confirm');
+   await dialog.dismiss();
+ });
+ await Promise.all([firstSwitch,a.locator('[data-switch]').click()]);
+ assert.equal(await weight.inputValue(),'77');
+ assert.equal(await a.locator('[data-selected]').innerText(),'A1');
+ await a.getByRole('button',{name:'取消',exact:true}).click();
+ await page.waitForFunction(()=>document.activeElement?.textContent==='改这一卷');
+ assert.equal(await page.evaluate(()=>window.probes.A.reader.receiving.reviewGuard.isDirty()),false);
  await edit(a);await a.locator('.office-roll-row').first().getByRole('button',{name:'改这一卷',exact:true}).click();await a.getByLabel('本卷公斤',{exact:true}).fill('77');let dialogCount=0;page.on('dialog',()=>dialogCount++);
  await b.locator('[data-switch]').click();await page.waitForFunction(()=>document.querySelector('[data-pane="B"] [data-selected]').textContent==='B2');assert.equal(dialogCount,0,'clean B must not be blocked by dirty A');
  const cancel=page.waitForEvent('dialog').then(async d=>{assert.equal(d.type(),'confirm');assert.match(d.message(),/没保存/);await d.dismiss();});await Promise.all([cancel,a.locator('[data-switch]').click()]);assert.equal(await a.locator('[data-selected]').innerText(),'A1');assert.equal(await a.getByLabel('本卷公斤',{exact:true}).inputValue(),'77');assert.match(await a.locator('.office-roll-table').innerText(),/69kg/);

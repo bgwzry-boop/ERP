@@ -132,6 +132,23 @@ async function checkDesktop(width) {
   try {
     const pane = page.locator(".raw-material-detail-pane");
     await pane.locator(".office-roll-row").first().waitFor();
+    if (width === 1440) {
+      const splitter = page.locator(".receipt-splitter");
+      for (const size of [1101, 1180, 1181]) {
+        await page.setViewportSize({ width: size, height: 720 });
+        assert.equal(await splitter.isVisible(), size > 1180);
+        if (size > 1180) {
+          await splitter.press("End");
+          assert.equal(await splitter.getAttribute("aria-valuenow"), "44");
+        }
+        const area = pane.locator(".raw-material-detail-scroll");
+        assert.ok(await area.evaluate(el => el.clientHeight >= 180 && el.scrollWidth <= el.clientWidth + 1),
+          `roll review should fit the visible pane at ${size}px`);
+      }
+      await page.setViewportSize({ width, height: 1000 });
+      await splitter.press("Home");
+      assert.equal(await splitter.getAttribute("aria-valuenow"), "27");
+    }
     if (width === 1024) {
       const reviewHeight = await pane.locator(".raw-material-detail-scroll").evaluate(element => element.clientHeight);
       assert.ok(reviewHeight >= 180, `1024×768 receipt review area shrank to ${reviewHeight}px`);
@@ -329,7 +346,38 @@ async function checkPhone() {
     assert.deepEqual(await rows.locator(".line-color").allTextContents(), ["海蓝（海兰）", "（米色）"]);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({ path: `${output}/phone-review-390.png`, fullPage: true });
-    report.checks.push({ width: 390, scope: "existing-phone-review", passed: true, sameReceiptAndTwoRows: true, originalColourNames: true, noHorizontalOverflow: true });
+    const thumbnail = rows.nth(1).locator(".mobile-roll-source");
+    await thumbnail.tap();
+    const dialog = page.locator(".raw-material-mobile-source-modal[open]");
+    await dialog.waitFor();
+    assert.equal(await dialog.locator('[aria-current="page"]').innerText(), "第 2 页");
+    const photo = dialog.locator(".mobile-original-photo");
+    await photo.locator("img").evaluate(img => img.decode());
+    assert.equal(await photo.locator("img").evaluate(img => img.naturalWidth), photos["AUDIT-SOURCE-P2"].width);
+    await photo.tap();
+    assert.equal(await photo.getAttribute("aria-pressed"), "true");
+    assert.ok(await photo.evaluate(el => el.offsetWidth > el.parentElement.clientWidth));
+    await photo.tap();
+    assert.equal(await photo.getAttribute("aria-pressed"), "false");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.matches(".mobile-roll-source"));
+    assert.ok(await thumbnail.evaluate(el => el === document.activeElement));
+
+    const progress = page.locator(".mobile-roll-progress");
+    const counts = () => progress.locator("progress").evaluate(el => [el.value, el.max]);
+    await rows.first().locator(".line-confirm").tap();
+    await progress.locator("button").tap();
+    assert.ok(await rows.nth(1).evaluate(el => el === document.activeElement));
+    assert.deepEqual(await counts(), [1, 2]);
+    assert.ok(await page.locator(".raw-material-mobile-review-footer button").last().isDisabled());
+    await rows.nth(1).locator(".line-edit").tap();
+    await rows.nth(1).getByRole("button", { name: "删除误识别卷" }).tap();
+    await page.getByRole("button", { name: "确认删除", exact: true }).tap();
+    assert.deepEqual(await counts(), [1, 1]);
+    await page.getByRole("button", { name: "撤销", exact: true }).tap();
+    assert.deepEqual(await counts(), [1, 2]);
+    report.checks.push({ width: 390, scope: "existing-phone-review", passed: true, sameReceiptAndTwoRows: true, originalColourNames: true, noHorizontalOverflow: true, zoomCorrectSourcePageAndReturn: true, navigatePendingAndUndo: true });
   } catch (error) {
     await page.screenshot({ path: `${output}/failed-390.png`, fullPage: true });
     throw error;

@@ -55,6 +55,19 @@ export function ReceiptWorkspace({ formal, focusId, onOpenReceive, onManageColor
     formal.actions.setReceiptQuery({ keyword: "", receiptStage: "" });
   };
   const select = id => { setSelectionScope(queryScope); void formal.actions.selectReceipt(id); setShowQueue(false); };
+  function navigateTabs(event) {
+    const buttons = Array.from(event.currentTarget.querySelectorAll('[role="tab"]'));
+    const index = buttons.indexOf(event.target);
+    const destination = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0, End: tabs.length - 1,
+    }[event.key];
+    if (index < 0 || !Number.isInteger(destination)) return;
+    event.preventDefault();
+    buttons[destination].focus();
+    selectTab(tabs[destination]);
+  }
   const countFor = tab => tab === "全部" ? receiving.metrics?.totalCount : stageCounts?.[tab];
   const hasFilter = Boolean(query.keyword || (query.receiptStage && query.receiptStage !== "全部"));
   const unavailable = Boolean(receiving.loading || receiving.error || receiving.status === "unloaded");
@@ -68,8 +81,12 @@ export function ReceiptWorkspace({ formal, focusId, onOpenReceive, onManageColor
     <div className={`secondary-workbench receiving-workbench${showQueue ? " is-showing-queue" : ""}`} ref={containerRef} style={{ "--receiving-queue-width": `${queueWidth}%` }}>
       <section className="secondary-list" aria-label="收货单据队列">
         <header><h2>待办单据</h2><span>{Number.isFinite(total) ? `${total} 张` : "—"}</span></header>
-        <div aria-label="收货状态" className="secondary-tabs" role="tablist">{tabs.map(tab => <button type="button" key={tab} role="tab" aria-selected={activeTab === tab} className={activeTab === tab ? "active" : ""} onClick={() => selectTab(tab)}>{tab} <span>{receiving.hasLoaded ? countFor(tab) ?? "—" : "—"}</span></button>)}</div>
-        <label className="receipt-queue-search"><SearchOutlined aria-hidden="true" /><input aria-label="搜索送货单位或单号" placeholder="搜索送货单位 / 单号" value={keyword} onChange={event => setKeyword(event.target.value)} /></label>
+        <div aria-label="收货状态" className="secondary-tabs" role="tablist" onKeyDown={navigateTabs}>
+          {tabs.map(tab => <button type="button" key={tab} role="tab" aria-selected={activeTab === tab} tabIndex={activeTab === tab ? 0 : -1} className={activeTab === tab ? "active" : ""} onClick={() => selectTab(tab)}>
+            {tab} <span>{receiving.hasLoaded ? countFor(tab) ?? "—" : "—"}</span>
+          </button>)}
+        </div>
+        <label className="receipt-queue-search"><SearchOutlined aria-hidden="true" /><input type="search" aria-label="搜索送货单位或单号" placeholder="搜索送货单位 / 单号" value={keyword} onChange={event => setKeyword(event.target.value)} /></label>
         <CollectionFeedback state={receiving} label="收货单据" onRetry={() => void formal.actions.refreshReceipts()} />
         <div className="receipt-queue-items">
           {items.map(row => {

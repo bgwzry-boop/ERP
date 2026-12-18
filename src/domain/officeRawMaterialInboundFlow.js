@@ -12,7 +12,7 @@ import {
   formatRawMaterialMobileSpec,
   parseRawMaterialSpec,
 } from "../../shared/rawMaterialSpec.js";
-import { evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "./rawMaterialWholeRollPolicy.js";
+import { evaluateRawMaterialNormalRollBatch, evaluateRawMaterialOneClickInbound, isPendingStickConfirmRoll, rawMaterialRollWidthCm } from "./rawMaterialWholeRollPolicy.js";
 
 export const OFFICE_LABEL_PAPER = Object.freeze({
   widthMm: 76,
@@ -60,6 +60,8 @@ export function resolveOfficeInboundStep(inbound = {}) {
   if (inbound.status === "已复核待打印标签" || canPrintRawMaterialLabels(inbound)) return "print";
   if (
     listOfficePendingAttachRolls(inbound).length
+    || inbound.rolls?.some(roll => roll.labelStatus === "标签或实物不符/待确认" || roll.labelStatus === "标签已作废/待重打")
+    || officeHasMismatch(inbound)
     || String(inbound.status || "").includes("部分入库")
     || String(inbound.status || "").includes("不符")
   ) return "complete";
@@ -96,6 +98,17 @@ export function evaluateOfficeInboundCompletion(inbound = {}) {
     rollCount: gate.rollCount,
     reason: gate.blocker,
   };
+}
+
+export function evaluateOfficeNormalRollCompletion(inbound = {}) {
+  const batch = evaluateRawMaterialNormalRollBatch(inbound);
+  const payload = batch.allowed ? {
+    confirmedNormalRolls: batch.pending.map(roll => ({ rollId: roll.id, expectedLabelVersion: roll.labelVersion })),
+    location: "原料库-可用区",
+    verificationNote: "办公室确认本次正常卷已贴好，异常卷保留隔离。",
+    reason: `正常入库 ${batch.pending.length} 卷，保留隔离 ${batch.exceptions.length} 卷。`,
+  } : null;
+  return { ...batch, payload };
 }
 
 export function buildOfficeMatchedAttachPayload(inbound = {}, roll = {}) {

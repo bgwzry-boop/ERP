@@ -1,15 +1,12 @@
 import {
   CameraOutlined,
   CheckCircleOutlined,
-  PrinterOutlined,
-  TagOutlined,
 } from "@ant-design/icons";
 
 const FIELD_STEPS = [
   ["拍单", CameraOutlined],
   ["核对", CheckCircleOutlined],
-  ["打印", PrinterOutlined],
-  ["贴标", TagOutlined],
+  ["保存", CheckCircleOutlined],
 ];
 
 export function OfficeMobilePage({ onNavigate }) {
@@ -17,7 +14,6 @@ export function OfficeMobilePage({ onNavigate }) {
     <section className="office-mobile-page office-mobile-field-utility" aria-label="办公室手机现场工具">
       <header className="office-mobile-field-header">
         <h1>办公室手机</h1>
-        <p>手机只做必须到现场、必须拍照或连接打印机的工作。</p>
       </header>
 
       <section className="office-mobile-field-card">
@@ -25,10 +21,10 @@ export function OfficeMobilePage({ onNavigate }) {
           <span><CameraOutlined aria-hidden="true" /></span>
           <div>
             <h2>录原材料</h2>
-            <p>拍送货单、核对全部卷材、打印卷标，再到实物旁逐卷确认。</p>
+            <p>拍单并核对明细，保存后由办公室电脑接手。</p>
           </div>
         </div>
-        <ol aria-label="原材料录入四步">
+        <ol aria-label="原材料录入">
           {FIELD_STEPS.map(([label, Icon], index) => (
             <li key={label}>
               <span>{index + 1}</span>
