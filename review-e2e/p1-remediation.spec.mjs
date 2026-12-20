@@ -22,13 +22,20 @@ test('桌面完整读取超过200条的订单，搜索不会遗漏后面的客�
 test('电脑库存按钮打开选中库存项真实流水和盘点表单', async ({page}) => {
   const reads=[];page.on('request',request=>{if(request.url().includes('/inventory/ledger-entries'))reads.push(request.url());});
   await page.goto('/?erpReviewCheck=p1-inventory#inventory-query');
-  await page.getByRole('button',{name:'库存流水与盘点',exact:true}).click();
+  const row=page.getByRole('table',{name:'成品库存列表'}).getByRole('row').nth(1);
+  const size=await row.locator('.finished-inventory-spec').innerText();
+  await row.click();
+  const drawer=page.getByRole('dialog');
+  await expect(drawer.getByRole('heading',{level:2})).toContainText(size);
+  const selectedId=await drawer.getByText('库存编号',{exact:true}).locator('..').locator('dd').innerText();
+  expect(selectedId.trim()).toBeTruthy();
+  await drawer.getByRole('button',{name:'库存流水与盘点',exact:true}).click();
   await expect(page.getByRole('region',{name:'当前库存项流水'})).toBeVisible();
   await expect(page.getByRole('region',{name:'当前库存修正记录'})).toBeVisible();
   await page.getByRole('button',{name:'发起库存修正',exact:true}).click();
   await expect(page.getByRole('form',{name:'库存修正草稿'})).toBeVisible();
   expect(reads.length).toBeGreaterThan(0);
-  expect(new URL(reads.at(-1)).searchParams.get('inventoryItemId')).toBeTruthy();
+  expect(new URL(reads.at(-1)).searchParams.get('inventoryItemId')).toBe(selectedId.trim());
   await expect(page.getByText('提交只建立待确认草稿，不立即改变库存。',{exact:false})).toBeVisible();
 });
 
