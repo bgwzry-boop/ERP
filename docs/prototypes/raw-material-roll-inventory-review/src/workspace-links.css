@@ -10,7 +10,7 @@
 .workflow-paths { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,430px),1fr)); gap: 2px 12px; padding: 4px 14px 8px; border-top: 1px solid var(--line); }
 .workflow-path { display: flex; flex-wrap: wrap; align-items: center; font-size: 13px; }
 .workflow-path > strong { width: 82px; }
-.workflow-path > span { display: inline-flex; align-items: center; gap: 1px; color: var(--ink-soft); font-size: 10px; }
+.workflow-path > span { display: inline-flex; align-items: center; gap: 1px; color: var(--ink-soft); font-size: 11px; }
 .workspace-back { flex: none; }
 .linked-scope, .statement-range { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 16px; font-size: 13px; line-height: 1.5; padding: 8px 14px; background: var(--surface-soft); color: var(--ink); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .statement-range { font-variant-numeric: tabular-nums; }
