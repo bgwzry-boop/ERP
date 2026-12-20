@@ -23,7 +23,7 @@ const stages = { 待核对: 34, 退货单: 2, 待打印: 6, 待贴标: 3, 异常
 const receipts = Array.from({ length: 46 }, (_, index) => ({ id: `RECEIPT-${index + 1}`, supplierName: "读取测试供应商", revision: 2, status: "已识别待复核", rolls: [] }));
 // Match the signed seed-session response, including its type and valid lifetime.
 // The initialization CAS must not be weakened to accept an incomplete fixture.
-const auth = { authenticated: true, session: { accessToken: "isolated-read-test", userId: "U-MANAGER-A", sessionType: "seed", expiresAt: "2099-01-01T00:00:00.000Z" }, permissions: { user: { userId: "U-MANAGER-A", defaultRole: "management" }, actionPermissions: ["master_data.import.plan.create", "statement.preview"] } };
+const auth = { authenticated: true, session: { accessToken: "isolated-read-test", userId: "U-MANAGER-A", sessionType: "seed", expiresAt: "2099-01-01T00:00:00.000Z" }, permissions: { user: { userId: "U-MANAGER-A", defaultRole: "management" }, actionPermissions: ["master_data.import.plan.create", "statement.preview", "order.read", "fulfillment.read", "raw_material.inbound.read", "raw_material.inbound.review"] } };
 const json = value => new Response(JSON.stringify(value), { status: 200 });
 
 test("initialization accepts the complete seed fixture but refuses missing or wrong new-session types without changing state", () => {

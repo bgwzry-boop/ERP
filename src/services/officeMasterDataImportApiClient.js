@@ -896,6 +896,22 @@ export async function updateOfficeMasterDataEmployeeProfile(input = {}, options 
   }
 }
 
+export async function listOfficeFinishedGoodsSpecs({ authState, operatorId, page = 1, pageSize = 50 }, options = {}) {
+  try {
+    const query = new URLSearchParams({ page, pageSize });
+    const response = await requestMasterDataImportApi(`/master-data/finished-goods-specs?${query}`, { ...options, authState, operatorId });
+    const json = await readJson(response);
+    if (!response.ok) return { source: "api_error", blocked: true, error: toApiError(json, response.status, "成品资料读取失败。") };
+    if (json?.page !== page || json?.pageSize !== pageSize || !Array.isArray(json.items)
+      || json.items.some(row => !row?.id || !row.size || !row.category || !row.goodsType || !Array.isArray(row.aliases))) {
+      throw new Error("成品规格或分页信息不完整，请重新读取。");
+    }
+    return { source: "api", items: json.items, page: json.page, pageSize: json.pageSize, total: json.total };
+  } catch (error) {
+    return { source: "api_error", blocked: true, error: { message: error?.message || "成品资料读取失败。" } };
+  }
+}
+
 export async function listOfficeCustomerRecords({ authState, operatorId, page = 1, pageSize = 50 }, options = {}) {
   try {
     const query = new URLSearchParams({ page, pageSize });

@@ -69,7 +69,7 @@ export async function handleStatementReadRoutes({
 
   if (url.pathname === "/api/statements/customers") {
     if (!requirePreviewPermission()) return true;
-    let items = getStatementCustomers(workspace);
+    let items = getStatementCustomers(workspace, permissionContext?.actionPermissions);
     items = filterByKeyword(items, url.searchParams.get("keyword"), ["customerId", "customerName", "statementId"]);
     items = filterByValue(items, url.searchParams.get("status"), "status");
     sendJson(response, 200, paginate(items, url.searchParams));

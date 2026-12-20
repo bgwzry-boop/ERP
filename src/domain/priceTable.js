@@ -26,7 +26,7 @@ const regularBagPrices = new Map([
 ]);
 
 const laminatedBagPrices = new Map([
-  ["30*27*10", { normal: 0.6, metallic: 0.63 }],
+  ["30*37*10", { normal: 0.6, metallic: 0.63 }],
   ["32*25*10", { normal: 0.45, metallic: 0.49 }],
   ["40*30*10", { normal: 0.58, metallic: 0.62 }],
   ["45*35*10", { normal: 0.72, metallic: 0.76 }],

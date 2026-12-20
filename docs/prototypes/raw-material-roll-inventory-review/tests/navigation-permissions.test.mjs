@@ -154,7 +154,9 @@ test("raw-material receiving permission alone never exposes supplier month-end",
   assert(itemIds.includes("roll-inventory"));
   assert(!itemIds.includes("supplier-month-end"));
   assert(!itemIds.includes("raw-material-cost"));
-  assert.deepEqual(getVisibleWorkspaceViews(rawMaterialOnly), ["今天", "订单池", "收货录入", "卷料库存"]);
+  assert(!itemIds.includes("order-pool"), "仅有原料权限不得加载订单跟踪或订单历史");
+  assert.deepEqual(getVisibleWorkspaceViews(rawMaterialOnly), ["今天", "收货录入", "卷料库存"]);
+  assert(visibleItemIds({ ...rawMaterialOnly, actionPermissions: ["order.read"] }).includes("order-pool"));
 });
 
 test("raw-material cost stays in finance and requires its exact view permission", () => {

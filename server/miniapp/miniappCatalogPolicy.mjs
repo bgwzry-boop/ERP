@@ -35,7 +35,7 @@ const REGULAR_SIZES = [
 ];
 
 const LAMINATED_SIZES = [
-  { id: "l30x27x10", label: "30×27×10" },
+  { id: "l30x37x10", label: "30×37×10", orientation: "vertical", styleGroup: "vertical-medium", styleLabel: "竖款中号" },
   { id: "l32x25x10", label: "32×25×10" },
   { id: "l40x30x10", label: "40×30×10" },
   { id: "l45x35x10", label: "45×35×10" },

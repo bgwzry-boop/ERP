@@ -1,3 +1,4 @@
+import { statementWorkspaceLinks } from "./services/statementWorkspaceLinks.mjs";
 import {getStatementFinancialSummary, presentedStatementVariance} from "../src/domain/officeRules.js";
 import { isVoidedStatement } from "../shared/statementPaymentPolicy.js";
 import { loadOfficeSeedWorkspace } from "./seeds/officeSeedLoader.mjs";
@@ -18,10 +19,12 @@ export function getEffectivePermissions(userId, options = {}) {
   return getEffectivePermissionsForUser(userId);
 }
 
-export function getStatementCustomers(workspace) {
+export function getStatementCustomers(workspace, permissions) {
+  const linksFor = statementWorkspaceLinks(workspace, permissions);
   return workspace.statements.map((statement) => {
     const customer = workspace.customers.find(row=>row.id===statement.customerId);
     return {
+      ...linksFor(statement),
       customerId: statement.customerId,
       customerName: customer?.name || "客户资料缺失",
       settlementCycle: customer?.cycle || "",

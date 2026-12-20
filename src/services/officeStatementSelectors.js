@@ -15,6 +15,8 @@ export function normalizeStatementCustomerSummary(item) {
     lastStatementAt: String(item.lastStatementAt ?? item.last_statement_at ?? "").trim(),
     status: String(item.status ?? "current_period").trim(),
     statementId,
+    ...(Array.isArray(item.orderLineIds) ? { orderLineIds: item.orderLineIds.filter(id => typeof id === "string" && id.trim()) } : {}),
+    ...(Array.isArray(item.fulfillmentIds) ? { fulfillmentIds: item.fulfillmentIds.filter(id => typeof id === "string" && id.trim()) } : {}),
     revision: Math.max(1, Number(item.revision ?? 1) || 1),
   };
 }

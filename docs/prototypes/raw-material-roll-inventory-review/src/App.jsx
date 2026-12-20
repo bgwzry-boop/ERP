@@ -28,7 +28,9 @@ import {
   pcNavGroups,
   viewNavMap,
 } from "./navigation.js";
+import { WorkspaceVisit, captureVisit, newVisit, resolveWorkspaceFocus } from "./workspaceReturn.jsx";
 import { BusinessWorkspace } from "./BusinessWorkspaces.jsx";
+import { MaterialSourceDrawer } from "./MaterialSourceDrawer.jsx";
 import { RawMaterialCostWorkspace } from "./RawMaterialCostWorkspace.jsx";
 import { MoldChangeWorkspace } from "./MoldChangeWorkspace.jsx";
 import { RawMaterialStockOperationsDialog } from "./RawMaterialStockOperationsDialog.jsx";
@@ -153,15 +155,16 @@ function Sidebar({ activeNavId, expandedGroups, onNavigate, onToggleGroup, permi
   </aside>;
 }
 
-function Topbar({ navOpen = false, onToggleNav, allowedNavIds, onCreateOrder, createOrderDisabled = false, onSearchSelect, onSearchRequest, permissionContext, searchData, searchPending = false, searchError = "", unhandledTodoCount = null }) {
+function Topbar({ backLabel, onBack, onTodos, navOpen = false, onToggleNav, allowedNavIds, onCreateOrder, createOrderDisabled = false, onSearchSelect, onSearchRequest, permissionContext, searchData, searchPending = false, searchError = "", unhandledTodoCount = null }) {
   const account = permissionContext.user ?? defaultPermissionContext.user;
   const canCreateOrder = hasEffectivePermission(permissionContext, "order.create");
   return <header className="topbar">
     <button aria-controls="erp-main-sidebar" aria-expanded={navOpen} aria-label={navOpen ? "收起菜单" : "打开菜单"} className="nav-drawer-toggle" onClick={onToggleNav} type="button"><MenuOutlined /><span>菜单</span></button>
     <GlobalSearch allowedNavIds={allowedNavIds} data={searchData} onSelect={onSearchSelect} onRequestData={onSearchRequest} pending={searchPending} error={searchError} />
+    {backLabel ? <button className="workspace-back" type="button" aria-label={`返回${backLabel}`} onClick={onBack}><RightOutlined rotate={180} />返回<span className="back-label">{backLabel}</span></button> : null}
     <div className="topbar-actions">
       {canCreateOrder ? <button className="primary top-new-order" disabled={createOrderDisabled} onClick={onCreateOrder} type="button"><PlusOutlined />新建订单</button> : null}
-      <button aria-label={unhandledTodoCount === null ? "查看公共待办" : unhandledTodoCount > 0 ? `通知：${unhandledTodoCount} 条未处理待办` : "通知：没有未处理待办"} className="notification" type="button"><BellOutlined />{unhandledTodoCount > 0 ? <b>{unhandledTodoCount}</b> : null}</button>
+      <button disabled={!allowedNavIds.includes("shared-todos")} onClick={onTodos} aria-label={unhandledTodoCount === null ? "查看公共待办" : unhandledTodoCount > 0 ? `通知：${unhandledTodoCount} 条未处理待办` : "通知：没有未处理待办"} className="notification" type="button"><BellOutlined />{unhandledTodoCount > 0 ? <b>{unhandledTodoCount}</b> : null}</button>
       <div aria-label={`当前账号：${account.displayName}，${account.roleLabel || "按账号权限"}`} className="account" role="status"><span><strong>{account.displayName}</strong><small>{account.roleLabel || "按账号权限"}</small></span></div>
     </div>
   </header>;
@@ -222,20 +225,23 @@ function DistributionRail({ selectedRoll, onOpenSource, onOpenOperations, formal
         <div className="trace-wide"><dt>来源票据</dt><dd>{selectedRoll.source}</dd></div>
         <div className="trace-wide"><dt>供应商</dt><dd title={selectedRoll.supplier}>{selectedRoll.supplier}</dd></div>
       </dl>
-      <button className="text-action" onClick={onOpenSource} type="button">查看来源票据 <RightOutlined /></button></> : <div className="distribution-empty"><strong>暂无可选卷料</strong><span>选中卷料后查看对应的来源票据。</span></div>}
+      <button aria-label="查看来源票据" className="text-action" onClick={onOpenSource} type="button">查看来源票据 <RightOutlined /></button></> : <div className="distribution-empty"><strong>暂无可选卷料</strong><span>选中卷料后查看对应的来源票据。</span></div>}
       {selectedRoll && onOpenOperations ? <button className="text-action" onClick={() => onOpenOperations(selectedRoll)} type="button">领料 / 消耗 <RightOutlined /></button> : null}
     </section>
     {formal?.authState ? <RawMaterialPurchasePanel authState={formal.authState} currentUser={formal.permissionContext?.user} /> : null}
   </aside>;
 }
 
-function RollInventory({ onOpenSource, onOpenOperations, formal, sourceRolls = [] }) {
+const inventoryRowKey = roll => JSON.stringify([roll.source, roll.id]);
+
+function RollInventory({ onOpenOperations, formal, sourceRolls = [] }) {
+  const [source, setSource] = useState(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("可用");
   const [width, setWidth] = useState("全部宽幅");
   const [color, setColor] = useState("全部颜色");
   const [location, setLocation] = useState("全部库位");
-  const [selectedId, setSelectedId] = useState(() => sourceRolls[0]?.id || "");
+  const [selectedKey, setSelectedKey] = useState(() => sourceRolls[0] ? inventoryRowKey(sourceRolls[0]) : "");
   const [activeBucket, setActiveBucket] = useState("");
   const [page, setPage] = useState(1);
 
@@ -276,7 +282,7 @@ function RollInventory({ onOpenSource, onOpenOperations, formal, sourceRolls = [
   const safePage = Math.min(page, pageCount);
   const visibleRolls = matchingRolls.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  const selectedRoll = visibleRolls.find((roll) => roll.id === selectedId) || visibleRolls[0] || null;
+  const selectedRoll = visibleRolls.find((roll) => inventoryRowKey(roll) === selectedKey) || visibleRolls[0] || null;
   const setFilter = (setter) => (value) => { setter(value); setPage(1); setActiveBucket(""); };
   // 2026-11-12 复查：表格和查布按全部可用卷汇总，点格子时下面台账的筛选要跟着改成这一格，
   // 否则旧的宽幅/颜色/库位/搜索还在，格子写着 1 卷、台账却是 0 条。取消时宽幅、颜色回到全部。
@@ -304,19 +310,16 @@ function RollInventory({ onOpenSource, onOpenOperations, formal, sourceRolls = [
       <div className="roll-table" role="table" aria-label="物理卷料台账">
         <div className="roll-row roll-head" role="row"><span aria-sort="ascending" role="columnheader" title="默认按宽幅从小到大排列">规格（宽幅/克重）</span><span role="columnheader" title="括号外是我厂颜色，括号里是送货单上的颜色">颜色</span><span role="columnheader">当前重量</span><span role="columnheader">库位</span><span role="columnheader">状态</span><span role="columnheader">供应商 / 入库日期</span><span role="columnheader">卷码（追溯）</span></div>
         <div className="roll-table-body">
-          {visibleRolls.length ? visibleRolls.map((roll) => <button aria-pressed={selectedRoll?.id === roll.id} className={`roll-row${selectedRoll?.id === roll.id ? " selected" : ""}`} key={roll.id} onClick={() => setSelectedId(roll.id)} role="row" type="button">
-            <span className="roll-spec-cell" role="cell"><strong>{roll.width}</strong><small>{roll.gramWeight}</small></span><span className="roll-color" role="cell"><ColorChip color={roll.swatchColor || roll.color} />{roll.colorLabel ?? roll.color}</span><span className="weight" role="cell">{formatInventoryRollAmount(roll)}</span><span role="cell">{roll.location}</span><span role="cell"><StatusText>{roll.status}</StatusText></span><span className="supplier-cell" role="cell" title={roll.supplier}><b>{compactSupplierName(roll.supplier)}</b><small>{roll.date}</small></span><span className="roll-id" role="cell" title={roll.id}>{compactRollCode(roll.id)}</span>
+          {visibleRolls.length ? visibleRolls.map((roll) => <button aria-pressed={selectedRoll === roll} className={`roll-row${selectedRoll === roll ? " selected" : ""}`} key={inventoryRowKey(roll)} onClick={() => setSelectedKey(inventoryRowKey(roll))} role="row" type="button">
+            <span className="roll-spec-cell" role="cell"><strong>{roll.width}</strong><small>{roll.gramWeight}</small></span><span className="roll-color" role="cell" title={roll.colorLabel ?? roll.color}><ColorChip color={roll.swatchColor || roll.color} /><span>{roll.colorLabel ?? roll.color}</span></span><span className="weight" role="cell">{formatInventoryRollAmount(roll)}</span><span role="cell">{roll.location}</span><span role="cell"><StatusText>{roll.status}</StatusText></span><span className="supplier-cell" role="cell" title={roll.supplier}><b>{compactSupplierName(roll.supplier)}</b><small>{roll.date}</small></span><span className="roll-id" role="cell" title={roll.id}>{compactRollCode(roll.id)}</span>
           </button>) : <EmptyWorkspace error={Boolean(formal.meta.collections?.rawMaterialInbounds?.error)} title={formal.meta.collections?.rawMaterialInbounds?.error ? "卷料读取失败" : formal.meta.collections?.rawMaterialInbounds?.loading ? "正在读取卷料…" : hasActiveFilters ? "没有符合条件的卷料" : "尚无可用卷料"} description={hasActiveFilters ? "调整颜色、宽幅或状态后继续查看。" : "完成核对、打印和贴标入库后，卷料才会出现在这里。"} actionLabel={formal.meta.collections?.rawMaterialInbounds?.error ? "重新读取" : hasActiveFilters ? "清除筛选" : undefined} onAction={formal.meta.collections?.rawMaterialInbounds?.error ? () => void formal.actions.refreshAll() : hasActiveFilters ? resetFilters : undefined} />}
         </div>
       </div>
       <footer className="table-footer"><span>共 {matchingRolls.length} 条</span><div><button type="button">20 条/页 <DownOutlined /></button><button aria-label="上一页" disabled={safePage === 1} onClick={() => setPage(Math.max(1, safePage - 1))} type="button">‹</button>{Array.from({ length: pageCount }, (_, index) => index + 1).map((pageNumber) => <button aria-current={safePage === pageNumber ? "page" : undefined} className={safePage === pageNumber ? "current" : ""} key={pageNumber} onClick={() => setPage(pageNumber)} type="button">{pageNumber}</button>)}<button aria-label="下一页" disabled={safePage === pageCount} onClick={() => setPage(Math.min(pageCount, safePage + 1))} type="button">›</button><span>前往</span><input aria-label="前往页码" max={pageCount} min="1" onChange={(event) => setPage(Math.min(pageCount, Math.max(1, Number(event.target.value) || 1)))} type="number" value={safePage} /><span>页</span></div></footer>
     </section>
-    <DistributionRail onOpenSource={() => onOpenSource(selectedRoll)} onOpenOperations={onOpenOperations} formal={formal} selectedRoll={selectedRoll} />
+    {source ? <MaterialSourceDrawer formal={formal} source={source} onClose={() => setSource(null)} /> : null}
+    <DistributionRail onOpenSource={() => setSource({ inboundId: selectedRoll.source, rollId: selectedRoll.id })} onOpenOperations={onOpenOperations} formal={formal} selectedRoll={selectedRoll} />
   </div>;
-}
-
-function SourceDialog({ roll, onClose }) {
-  return <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}><section aria-labelledby="source-title" aria-modal="true" className="receive-dialog source-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog"><header><div><span>来源追溯</span><h2 id="source-title">{roll.source}</h2></div><button aria-label="关闭" onClick={onClose} type="button">×</button></header><dl><div><dt>当前卷码</dt><dd>{roll.id}</dd></div><div><dt>供应商</dt><dd>{roll.supplier}</dd></div><div><dt>供应商单号</dt><dd>未提供</dd></div><div><dt>OCR 来源</dt><dd>第 1 行 · 第 1 卷</dd></div><div><dt>权威卷料事实</dt><dd>{roll.color} · {roll.spec} · {formatInventoryRollAmount(roll)}</dd></div></dl><p className="source-disclosure">票据与 OCR 原文仅用于追溯；卷料库存以逐卷人工确认后的颜色、规格和重量为准。</p></section></div>;
 }
 
 export function App({ permissionContext = defaultPermissionContext }) {
@@ -356,10 +359,13 @@ export function App({ permissionContext = defaultPermissionContext }) {
   const [receiveBusy, setReceiveBusy] = useState(false);
   const receiveBusyRef = useRef(false);
   const [receiveError, setReceiveError] = useState("");
-  const [sourceRoll, setSourceRoll] = useState(null);
   const [stockOperation, setStockOperation] = useState(null);
   const [colorMappingOpen, setColorMappingOpen] = useState(false);
-  const [workspaceFocus, setWorkspaceFocus] = useState(null);
+  const workspaceIdentity = getAuthWorkspaceIdentity(formal.authState);
+  const [visits, setVisits] = useState(() => ({ current: newVisit(viewNavMap[view]), past: [] }));
+  const ownVisits = visits.owner === workspaceIdentity;
+  const workspaceFocus = ownVisits ? visits.current.focus : null;
+  const previous = ownVisits ? visits.past.at(-1) : null;
   const searchToken = useRef(0);
   const activeView = visibleViews.includes(view) ? view : getDefaultWorkspaceView(permissionContext);
   const activeNavId = viewNavMap[activeView] || "";
@@ -376,7 +382,7 @@ export function App({ permissionContext = defaultPermissionContext }) {
   const currentInventorySummary = useMemo(() => summarizeInventory(currentInventoryRolls), [currentInventoryRolls]);
   useEffect(() => {
     const handleHashChange = () => {
-      if (formal.orderEntryWritePending) { window.history.replaceState(null, "", `#${activeNavId}`); return; }
+      if (formal.inventoryWriteBlocked || formal.orderEntryWritePending) { window.history.replaceState(null, "", `#${activeNavId}`); return; }
       const hashNavId = window.location.hash.replace(/^#/, "");
       const normalized = hashNavId === "spec-inventory" ? "general-prices" : hashNavId;
       if (!authReady) { deepLinkRef.current = normalized; return; }
@@ -396,18 +402,18 @@ export function App({ permissionContext = defaultPermissionContext }) {
     };
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
-  }, [visibleViews, authReady, formal.orderEntryWritePending, formal.orderEntryDirty, activeNavId]);
+  }, [visibleViews, authReady, formal.inventoryWriteBlocked, formal.orderEntryWritePending, formal.orderEntryDirty, activeNavId]);
   // 关闭/刷新页面时浏览器原生确认（无法自定义文案，但不会静默丢）。
   useEffect(() => {
     const onBeforeUnload = (event) => {
-      if (!orderEntryDirtyRef.current || activeNavIdRef.current !== "order-entry") return undefined;
+      if (!formal.inventoryWriteBlocked && (!orderEntryDirtyRef.current || activeNavIdRef.current !== "order-entry")) return undefined;
       event.preventDefault();
       event.returnValue = "";
       return "";
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, []);
+  }, [formal.inventoryWriteBlocked]);
   // 2026-11-07：地址栏写了不认识的页面时，之前只是"不动"，于是 URL 说 A、页面显示 B。
   // 现在把地址改回当前真实页面，地址和内容始终一致。
   useEffect(() => {
@@ -486,9 +492,25 @@ export function App({ permissionContext = defaultPermissionContext }) {
   const commitNavigation = (navId, focus = {}) => {
     const nextView = navViewMap[navId];
     if (!nextView || !visibleViews.includes(nextView)) return false;
-    setWorkspaceFocus(focus.preserveWorkspaceFocus && focus.workspaceFocus?.navId === navId ? focus.workspaceFocus : null);
-    setProductionFocusId(focus.productionTaskId || "");
-    if (navId === "material-receiving" && focus.receiptId) setReceiptFocusId(focus.receiptId);
+    const target = resolveWorkspaceFocus(navId, focus, ++searchToken.current);
+    const returning = Boolean(focus.returning && previous?.navId === navId);
+    const related = ownVisits && navId !== activeNavId && !focus.globalSearch && (target || focus.related);
+    let past = [];
+    if (returning) past = visits.past.slice(0, -1);
+    else if (related && activeNavId !== "order-entry") {
+      captureVisit(visits.current);
+      past = [...visits.past.slice(-7), visits.current];
+    }
+    const current = returning ? previous : newVisit(navId, target);
+    if (focus.openReturn && navId === "roll-inventory") current.openReturn = true;
+    if (focus.returnReceipts && navId === "material-receiving") {
+      formal.actions.setReceiptQuery({ keyword: "", receiptStage: "退货单" });
+      void formal.actions.selectReceipt("");
+    }
+    setVisits({ owner: workspaceIdentity, current, past });
+    setProductionFocusId(navId === "production-tasks" ? current.focus?.recordId || "" : "");
+    if (navId === "material-receiving") setReceiptFocusId(current.focus?.recordId || "");
+    if (navId === "order-entry" && current.focus?.recordId) formal.actions.focusOrderDraft(current.focus.recordId);
     setView(nextView);
     const group = pcNavGroups.find(item => item.items.some(child => child.id === navId));
     if (group) setExpandedGroups(current => new Set([...current, group.id]));
@@ -498,16 +520,17 @@ export function App({ permissionContext = defaultPermissionContext }) {
   };
   commitNavigationRef.current = commitNavigation;
   const navigate = async (navId, focus = {}) => {
-    if (formal.orderEntryWritePending) return;
+    if (formal.inventoryWriteBlocked || formal.orderEntryWritePending) return false;
     setNavOpen(false);
     const normalizedNavId = navId === "spec-inventory" ? "general-prices" : navId;
-    if (!(await requestLeaveOrderEntry(normalizedNavId))) return;
-    commitNavigation(normalizedNavId, focus);
+    if (!(await requestLeaveOrderEntry(normalizedNavId))) return false;
+    return commitNavigation(normalizedNavId, focus);
   };
   const openSearchResult = (result) => {
-    if (!result?.navId || formal.orderEntryWritePending) return;
+    if (!result?.navId || formal.inventoryWriteBlocked || formal.orderEntryWritePending) return;
     searchToken.current += 1;
     navigate(result.navId, {
+      globalSearch: true,
       preserveWorkspaceFocus: true,
       workspaceFocus: {
         token: `${result.kind}:${result.recordId}:${searchToken.current}`,
@@ -525,7 +548,7 @@ export function App({ permissionContext = defaultPermissionContext }) {
     });
   };
   const openNewOrder = async () => {
-    if (await formal.actions.startNewOrderDraft()) navigate("order-entry");
+    if (!formal.inventoryWriteBlocked && await formal.actions.startNewOrderDraft()) navigate("order-entry");
   };
   const openReceive = async () => {
     setReceiveError(""); setReceiveOpen(true); setReceiveBusy(true);
@@ -541,9 +564,8 @@ export function App({ permissionContext = defaultPermissionContext }) {
       const result = await formal.actions.recognizeRawMaterialPages(request);
       if (result.source !== "api" || !result.inbound?.id) return result;
       formal.actions.setReceiptQuery({ keyword: "", receiptStage: receivingReceiptTab(result.inbound) || "全部" });
-      setReceiptFocusId(result.inbound.id);
       setReceiveOpen(false);
-      navigate("material-receiving");
+      navigate("material-receiving", { receiptId: result.inbound.id });
       return result;
     } finally {
       receiveBusyRef.current = false;
@@ -553,7 +575,9 @@ export function App({ permissionContext = defaultPermissionContext }) {
 
   return <><SignedPreviewSessionNotice status={formal.previewSession} /><div className={`app-shell${navOpen ? " nav-open" : ""}`} inert={formal.previewSession.blocked || undefined} data-active-view={activeView} data-user-id={resolvedPermissionContext.user?.userId || ""}>
     {navOpen ? <div aria-hidden="true" className="nav-drawer-backdrop" onClick={() => setNavOpen(false)} /> : null}
-    <Sidebar navOpen={navOpen} activeNavId={activeNavId} expandedGroups={expandedGroups} onNavigate={navigate} onToggleGroup={toggleGroup} permissionContext={resolvedPermissionContext} unhandledTodoCount={unhandledTodoCount} /><Topbar navOpen={navOpen} onToggleNav={() => setNavOpen((open) => !open)} allowedNavIds={allowedNavIds} createOrderDisabled={formal.orderEntryWritePending || formal.orderEntryEditorBlocked} onCreateOrder={openNewOrder} onSearchSelect={openSearchResult} permissionContext={resolvedPermissionContext} onSearchRequest={formal.actions.ensureSearchData} searchData={formal.data} searchPending={formal.meta.search.loading} searchError={formal.meta.search.error} unhandledTodoCount={unhandledTodoCount} />
+    <Sidebar navOpen={navOpen} activeNavId={activeNavId} expandedGroups={expandedGroups} onNavigate={navigate} onToggleGroup={toggleGroup} permissionContext={resolvedPermissionContext} unhandledTodoCount={unhandledTodoCount} /><Topbar
+      backLabel={previous && allowedNavIds.includes(previous.navId) ? pcNavGroups.flatMap(group => group.items).find(item => item.id === previous.navId)?.label : ""}
+      onBack={() => navigate(previous.navId, { returning: true })} onTodos={() => navigate("shared-todos")} navOpen={navOpen} onToggleNav={() => setNavOpen((open) => !open)} allowedNavIds={allowedNavIds} createOrderDisabled={formal.inventoryWriteBlocked || formal.orderEntryWritePending || formal.orderEntryEditorBlocked} onCreateOrder={openNewOrder} onSearchSelect={openSearchResult} permissionContext={resolvedPermissionContext} onSearchRequest={formal.actions.ensureSearchData} searchData={formal.data} searchPending={formal.meta.search.loading} searchError={formal.meta.search.error} unhandledTodoCount={unhandledTodoCount} />
     <main className={`page${isRawMaterialView ? "" : " business-page"}${activeView === "收货录入" ? " receiving-main-page" : ""}`}>
       {activeView !== "收货录入" ? <CollectionFeedback state={{ loading: formal.meta.loading, error: Object.keys(formal.meta.errors).length > 0, hasLoaded: formal.meta.hasLoaded }} label={activeView} onRetry={() => void formal.actions.refreshAll()} /> : null}
       {formal.orderEntryWritePending ? <div className="formal-sync-banner" role="status">本次操作结果正在核对，请先确认结果；结果未明时按原内容重试。</div> : null}
@@ -561,25 +585,24 @@ export function App({ permissionContext = defaultPermissionContext }) {
       {isRawMaterialView && activeView !== "收货录入" ? <header className="workbench-dock">
         <div className="dock-primary">{visibleRawMaterialViews.includes("卷料库存") ? <InventoryStatusCards summary={currentInventorySummary} /> : null}</div>
         <div className="dock-actions">
-          {activeNavId === "roll-inventory" ? <RawMaterialSupplierReturnEntry authState={formal.authState} className="factory-color-entry" onChanged={() => void formal.actions.refreshAll()} /> : null}
+          {activeNavId === "roll-inventory" ? <RawMaterialSupplierReturnEntry initiallyOpen={ownVisits && visits.current.openReturn === true} authState={formal.authState} className="factory-color-entry" onChanged={() => void formal.actions.refreshAll()} /> : null}
           {canManageSupplierColors ? <button className="factory-color-entry" onClick={() => setColorMappingOpen(true)} type="button">厂家颜色资料</button> : null}
           <button className="page-refresh" onClick={() => void formal.actions.refreshAll()} type="button"><ReloadOutlined />刷新</button>
           {isRawMaterialView && activeView !== "收货录入" && visibleRawMaterialViews.includes("收货录入") ? <button className="receive-entry" onClick={openReceive} type="button"><PlusOutlined />收货录入</button> : null}
         </div>
       </header> : null}
       <WorkspaceErrorBoundary workspaceKey={activeNavId}>
-      {activeView !== "收货录入" && (formal.meta.blockingError || formal.meta.pendingInitial) ? <EmptyWorkspace error={formal.meta.blockingError} title={formal.meta.blockingError ? `${activeView}暂时无法读取` : `正在读取${activeView}…`} description={formal.meta.blockingError ? "单据没有被清空。请检查连接后重新读取，也可以先使用其他功能。" : "读取完成后会显示当前记录。"} actionLabel={formal.meta.blockingError ? "重新读取" : undefined} onAction={formal.meta.blockingError ? () => void formal.actions.refreshAll() : undefined} /> : <>
-      {activeView === "卷料库存" ? <RollInventory formal={formal} onOpenOperations={canOperateStock ? setStockOperation : undefined} onOpenSource={setSourceRoll} sourceRolls={currentInventoryRolls} /> : null}
+      {activeView !== "收货录入" && (formal.meta.blockingError || formal.meta.pendingInitial) ? <EmptyWorkspace error={formal.meta.blockingError} title={formal.meta.blockingError ? `${activeView}暂时无法读取` : `正在读取${activeView}…`} description={formal.meta.blockingError ? "单据没有被清空。请检查连接后重新读取，也可以先使用其他功能。" : "读取完成后会显示当前记录。"} actionLabel={formal.meta.blockingError ? "重新读取" : undefined} onAction={formal.meta.blockingError ? () => void formal.actions.refreshAll() : undefined} /> : <WorkspaceVisit visit={visits.current}>
+      {activeView === "卷料库存" ? <RollInventory formal={formal} onOpenOperations={canOperateStock ? setStockOperation : undefined} sourceRolls={currentInventoryRolls} /> : null}
       {activeView === "收货录入" && import.meta.env.DEV && import.meta.env.VITE_ERP_REVIEW_DATA_LABEL ? <p className="workspace-data-snapshot">{import.meta.env.VITE_ERP_REVIEW_DATA_LABEL}</p> : null}
       {activeView === "收货录入" ? <ReceiptWorkspace focusId={receiptFocusId} formal={formal} onOpenReceive={openReceive} onManageColors={canManageSupplierColors ? () => setColorMappingOpen(true) : undefined} /> : null}
       {activeNavId === "raw-material-cost" ? <RawMaterialCostWorkspace formal={formal} /> : null}
-      {activeNavId === "mold-changes" ? <MoldChangeWorkspace formal={formal} /> : null}
+      {activeNavId === "mold-changes" ? <MoldChangeWorkspace formal={formal} focusId={workspaceFocus?.recordId} /> : null}
       {!isRawMaterialView && activeNavId !== "raw-material-cost" && activeNavId !== "mold-changes" ? <BusinessWorkspace formal={formal} navId={activeNavId} onNavigate={navigate} productionFocusId={productionFocusId} workspaceFocus={workspaceFocus} /> : null}
-      </>}
+      </WorkspaceVisit>}
       </WorkspaceErrorBoundary>
     </main>
     {receiveOpen ? <RawMaterialReceiveDialog key={getAuthWorkspaceIdentity(formal.authState)} busy={receiveBusy} error={receiveError} inbounds={formal.data.rawMaterialInbounds} onClose={() => { if (!receiveBusyRef.current) setReceiveOpen(false); }} onRecognize={recognizeReceiptPages} /> : null}
-    {sourceRoll ? <SourceDialog onClose={() => setSourceRoll(null)} roll={sourceRoll} /> : null}
     {stockOperation ? <RawMaterialStockOperationsDialog key={`${stockOperation.source}:${stockOperation.id}`} formal={formal} inboundId={stockOperation.source} rollId={stockOperation.id} onClose={() => setStockOperation(null)} /> : null}
     {colorMappingOpen ? <RawMaterialSupplierColorMappingDialog
       authState={formal.authState}

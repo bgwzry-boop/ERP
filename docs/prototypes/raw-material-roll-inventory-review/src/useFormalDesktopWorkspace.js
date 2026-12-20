@@ -38,6 +38,7 @@ import {
   listOfficeMasterDataEmployeeAccountReviews,
   listOfficeMasterDataMachines,
   listOfficeCustomerRecords,
+  listOfficeFinishedGoodsSpecs,
   updateOfficeMasterDataEmployeeProfile,
 } from "../../../../src/services/officeMasterDataImportApiClient.js";
 import { prepareRawMaterialDeliveryNoteFile } from "../../../../src/services/rawMaterialDeliveryNoteImageClient.js";
@@ -55,8 +56,10 @@ const authOptions = Object.freeze({
 const emptyData = Object.freeze({
   todos: [],
   customers: [],
+  finishedGoodsSpecs: [],
   orderDrafts: [],
   orderLines: [],
+  orderHistory: [],
   inventoryItems: [],
   fulfillments: [],
   statements: [],
@@ -72,8 +75,10 @@ const emptyData = Object.freeze({
 
 const readDefinitions = Object.freeze({
   todos: (authState, params = {}) => listOfficeTodos({ authState, operatorId, status: "all", pageSize: 50, ...params, ...(params.filters || {}), localTodos: [] }, readOptions),
+  finishedGoodsSpecs: (authState, params) => listOfficeFinishedGoodsSpecs({ authState, operatorId, ...params }, readOptions),
   customers: (authState, params) => listOfficeCustomerRecords({ authState, operatorId, ...params }, readOptions),
   orderDrafts: (authState, params = {}) => listOfficeDraftQueue({ authState, operatorId, pageSize: 50, ...params, inventories: [] }, readOptions),
+  orderHistory: (authState, params = {}) => listOfficeOrderLines({ authState, operatorId, pageSize: 50, ...params, includeHistory: true, localOrderLines: [] }, readOptions),
   orderLines: (authState, params = {}) => listOfficeOrderLines({ authState, operatorId, pageSize: 50, includeHistory: false, ...params, localOrderLines: [] }, readOptions),
   inventoryItems: (authState, params = {}) => listOfficeInventoryItems({ authState, operatorId, pageSize: 50, ...params, localInventoryRecords: [] }, readOptions),
   fulfillments: (authState, params = {}) => listOfficeFulfillments({ authState, operatorId, pageSize: 50, ...params, localFulfillments: [] }, readOptions),
@@ -91,10 +96,16 @@ const readDefinitions = Object.freeze({
 
 function readsForView(navId, permissions) {
   const keys = workspaceReadDependencies[navId] || [];
-  if (navId === "customer-records" && !hasEffectivePermission(permissions, "statement.preview")) {
-    return keys.filter(key => key !== "statements");
-  }
-  return keys;
+  return keys.filter(key => {
+    if (navId === "today") {
+      const needed = { orderLines: "order.read", fulfillments: "fulfillment.read", rawMaterialInbounds: "raw_material.inbound.read" };
+      return hasEffectivePermission(permissions, needed[key]);
+    }
+    if (key === "statements" && ["customer-records", "outbound-delivery"].includes(navId)) return hasEffectivePermission(permissions, "statement.preview");
+    if (key === "productionTasks" && ["raw-material-cost", "roll-inventory"].includes(navId)) return hasEffectivePermission(permissions, "production.read");
+    if (key === "rawMaterialInbounds" && navId === "supplier-month-end") return hasEffectivePermission(permissions, "raw_material.inbound.read");
+    return true;
+  });
 }
 
 function resultError(result, label) {
@@ -111,6 +122,8 @@ export function useFormalDesktopWorkspace() {
   const [authState, setAuthState] = useState(null);
   useRuntimeAuthInitialization({ authOptions, authState, serverRequired: false, setAuthState });
   const previewSession = useSignedPreviewSessionRenewal({ authState, authOptions, setAuthState });
+  const [inventoryWriteBlocked, setInventoryWriteBlocked] = useState(false);
+  const [payrollMonth, setPayrollMonth] = useState("");
   const [entryDraftId, focusOrderDraft] = useState("");
   const [entryCreationId, setEntryCreationId] = useState(0);
   const [entryWriteGuard, setEntryWriteGuard] = useState({ pending: false, ownerKey: "", session: "" });
@@ -514,6 +527,7 @@ export function useFormalDesktopWorkspace() {
 
   const actions = useMemo(() => ({
     ...receiptReader.actions,
+    setInventoryWriteBlocked,
     setActiveView,
     readCollection,
     ensureSearchData,
@@ -562,6 +576,8 @@ export function useFormalDesktopWorkspace() {
 
   return {
     actions,
+    inventoryWriteBlocked,
+    payrollMonth, setPayrollMonth,
     entryDraftId,
     orderEntryDirty,
     requestSharedConfirm,

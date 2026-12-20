@@ -1,3 +1,9 @@
+import { inventorySpecId, matchesSpecSearch, specLabel } from "../../../../shared/finishedGoodsSpec.js";
+import { inventoryEditorKey, InventoryWriteContext, useInventoryDrawerGuard } from "./inventoryWriteGuard.jsx";
+import { ReviewDialog } from "./ReviewDialog.jsx";
+import { useReturnState } from "./workspaceReturn.jsx";
+import { WorkflowGuide } from "./WorkflowGuide.jsx";
+import { canVisit, StatementRange, StatementSources, PrintSource, OrderSource } from "./WorkspaceLinks.jsx";
 import { CustomerAddressPanel } from "./CustomerAddressPanel.jsx";
 import { getAuthWorkspaceIdentity } from "../../../../src/app/useSignedPreviewSessionRenewal.js";
 import { isVoidedStatement } from "../../../../shared/statementPaymentPolicy.js";
@@ -5,7 +11,7 @@ import { CustomerProfilePanel } from "./CustomerProfilePanel.jsx";
 import { EmptyWorkspace } from "./WorkspaceFeedback.jsx";
 import { MixedPackageWorkbench } from "../../../../src/features/packing/MixedPackageWorkbench.jsx";
 import OrderPricingEntryWorkspace from "./OrderPricingEntryWorkspace.jsx";
-import { hasEffectivePermission } from "./navigation.js";
+import { getVisiblePcNavGroups, hasEffectivePermission } from "./navigation.js";
 import { SalesPriceWorkspace } from "./SalesPriceWorkspace.jsx";
 import { InventoryHoldsWorkbench } from "./InventoryHoldsWorkbench.jsx";
 import { OrderMutationDialog } from "./OrderMutationDialog.jsx";
@@ -27,9 +33,9 @@ import { DesktopFulfillmentOperations, operationsOwnStockPackingEntry } from "./
 import { isStockOrderType } from "../../../../shared/orderRouting.js";
 import { FinishedInventoryLedger } from "./FinishedInventoryLedger.jsx";
 import { FinishedInventoryCorrectionCreate } from "./FinishedInventoryCorrectionCreate.jsx";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { formatOrderLineText } from "./orderLineText.js";
-import { buildOrderTimeline } from "./orderTimeline.js";
+import { buildOrderTimeline, orderTrackTabMatches } from "./orderTimeline.js";
 import {
   CheckCircleOutlined,
   FileTextOutlined,
@@ -61,9 +67,12 @@ import { FactoryColorLabel } from "./FactoryColor.jsx";
 import { buildEmployeeProfile } from "./employee-profile.js";
 import { completedBusinessWorkspaceIds } from "./workspaceCoverage.js";
 import { optionalFinancialAmount } from "../../../../src/services/officeStatementSelectors.js";
-import { getOrderProgress } from "./orderProgress.js";
-import { SupplierSettlementActionPanel, SupplierStatementUpload } from "./SupplierSettlementActions.jsx";
-import { supplierPaymentTotals } from "./supplier-settlement-model.js";
+import { selectOrder } from "./orderRelations.js";
+import { OrderRelatedRecords } from "./OrderRelatedRecords.jsx";
+import { ProductionMaterials } from "./ProductionMaterials.jsx";
+import { StatementSourceLink } from "./MaterialSourceDrawer.jsx";
+import { SupplierReviewFacts, SupplierSettlementActionPanel, SupplierStatementUpload } from "./SupplierSettlementActions.jsx";
+import { nextSupplierSettlementAction, supplierPaymentTotals } from "./supplier-settlement-model.js";
 
 const OrderPrintGroupCorrectionDialog = lazy(() => import("./OrderPrintGroupCorrectionDialog.jsx").then(module => ({default:module.OrderPrintGroupCorrectionDialog})));
 
@@ -241,6 +250,7 @@ function buildPackingRows(tasks = [], orderLines = [], customerNames = new Map()
   status: packing.status || "待确认",
   details: [
     ["打包任务", task.packingTaskId],
+    ["办理入口", isStockOrderType(line.orderType) ? "发货安排 · 通货实包" : line.orderType ? "发货安排 · 定制逐行打包" : "请先核对订单类型"],
     ["订单明细", task.orderLineId],
     ["客户", customerName(line, customerNames)],
     ["计划数量", `${formatNumber(packing.plannedQty)}个`],
@@ -262,6 +272,7 @@ function buildPrintRows(printJobs = [], printDevices = []) {
   const jobRows = printJobs.map((job) => ({
     id: job.printJobId,
     printJobId: job.printJobId,
+    targetType: job.targetType, targetId: job.targetId,
     cells: ["打印作业", job.documentType || "打印任务", job.jobStatus || "待确认", job.printDeviceSnapshot?.name || job.printDeviceId || "设备待确认", job.jobStatus || "待确认"],
     status: job.jobStatus || "待确认",
     modes: ["全部", "打印作业"],
@@ -275,13 +286,14 @@ const finishedGoodsTypes = ["全部类型", "纯色通货", "印刷通货"];
 
 function classifyFinishedInventory(stock) {
   if (stock.category && stock.goodsType) return stock;
-  const laminated = /覆膜/.test(`${stock.style || ""} ${stock.zone || ""}`);
-  const printed = !/空白袋|纯色/.test(stock.style || "");
+  const laminated = stock.category === "覆膜无纺布袋" || (!stock.category && /覆膜|laminated/i.test(`${stock.style || ""} ${stock.zone || ""}`));
+  const printed = stock.goodsType ? stock.goodsType === "印刷通货"
+    : !/空白袋|纯色|^(?:覆膜袋?|覆膜金银|laminated(?:_plain)?|stock_plain|blank[_-]bag)$/iu.test(stock.style || "");
   return {
     ...stock,
     category: laminated ? "覆膜无纺布袋" : "无纺布袋",
     goodsType: printed ? "印刷通货" : "纯色通货",
-    pattern: printed ? stock.style || "图案待确认" : "—",
+    pattern: printed ? stock.pattern || stock.style || "图案待确认" : "—",
     productName: printed ? "印刷通货袋" : "纯色通货袋",
   };
 }
@@ -399,6 +411,7 @@ function buildStatementRows(items = []) {
   return items.map((statement) => ({
   id: statement.statementId || statement.id,
   statementId: statement.statementId || statement.id,
+  bill: statement,
   cells: [
     `${customerName(statement)} · ${statement.settlementCycle || "账期待确认"}`,
     statementMoney(statement.currentReceivable),
@@ -546,7 +559,8 @@ function buildWorkspaceConfigs(formal) {
     emptyDescription: "还没有客户档案。",
     columns: ["客户", "客户编号", "结算周期", ...(canReadStatements ? [{ label: "账单应收", numeric: true }] : []), "档案状态"],
     rows: buildCustomerRows(data.customers, data.statements, canReadStatements),
-    primaryAction: "查看客户事实",
+    primaryAction: "查该客户订单",
+    hidePrimary: !canVisit(formal, "order-pool"),
     keepPrimaryWithExtra: true,
     source: "客户档案",
   },
@@ -558,6 +572,7 @@ function buildWorkspaceConfigs(formal) {
     primaryCellIndex: 1,
     rows: buildPeopleMachineRows(data.employeeAccountReviews, data.machines),
     primaryAction: "查看考勤与工资",
+    hidePrimary: !canVisit(formal, "payroll-attendance"),
     profileMaintenance: true,
     accountPreparation: true,
     onConfirmEmployeeIdentity: formal.actions.confirmEmployeeIdentity,
@@ -579,10 +594,10 @@ function buildWorkspaceConfigs(formal) {
 };
 
 function GenericWorkspace({ config, onNavigate, detailExtra, focus = null }) {
-  const [query, setQuery] = useState(focus?.query || "");
-  const [status, setStatus] = useState("全部状态");
-  const [mode, setMode] = useState(config.modes?.[0] || "全部");
-  const [selectedId, setSelectedId] = useState(focus?.recordId || config.rows[0]?.id || "");
+  const [query, setQuery] = useReturnState("GenericWorkspace.query", focus?.query || "");
+  const [status, setStatus] = useReturnState("GenericWorkspace.status", "全部状态");
+  const [mode, setMode] = useReturnState("GenericWorkspace.mode", config.modes?.[0] || "全部");
+  const [selectedId, setSelectedId] = useReturnState("GenericWorkspace.selectedId", focus?.recordId || config.rows[0]?.id || "");
   const [notice, setNotice] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileError, setProfileError] = useState("");
@@ -594,12 +609,12 @@ function GenericWorkspace({ config, onNavigate, detailExtra, focus = null }) {
     const queryMatch = !query.trim() || [...row.cells, row.id, ...(row.searchValues || [])].join(" ").toLowerCase().includes(query.trim().toLowerCase());
     return modeMatch && statusMatch && queryMatch;
   }), [config.rows, mode, query, status]);
-  const selected = rows.find((row) => row.id === selectedId) || rows[0] || null;
+  const selected = selectedId ? rows.find((row) => row.id === selectedId) : rows[0];
   const gridTemplateColumns = config.gridTemplateColumns || `minmax(170px, 1.45fr) repeat(${Math.max(0, config.columns.length - 1)}, minmax(92px, 1fr))`;
 
   function runPrimary() {
     if (config.onPrimary) config.onPrimary(selected);
-    else if (selected?.target) onNavigate(selected.target);
+    else if (selected?.target) onNavigate(selected.target, { recordId: selected.id });
     else setNotice("当前页面仅展示这条记录，尚未接入后续操作。");
   }
 
@@ -631,6 +646,9 @@ function GenericWorkspace({ config, onNavigate, detailExtra, focus = null }) {
       <header className="business-panel-heading"><h1>{config.title}</h1>{config.showStatusTone ? <StatusToneLegendRow /> : null}<WorkbenchHeadingActions countLabel={`${rows.length} / ${config.rows.length} 条`} onRefresh={config.onRefresh} extra={config.headingExtra} /></header>
       {config.modes ? <div aria-label={`${config.title}区域`} className="business-subtabs" role="tablist">{config.modes.map((item) => <button aria-selected={mode === item} key={item} onClick={() => { setMode(item); setSelectedId(""); }} role="tab" type="button">{item}</button>)}</div> : null}
       <div className="business-filter-row"><label><SearchOutlined /><input aria-label={`${config.title}搜索`} onChange={(event) => { setQuery(event.target.value); setSelectedId(""); }} placeholder={config.searchPlaceholder || "搜索当前工作台"} value={query} /></label><select aria-label={`${config.title}状态`} onChange={(event) => { setStatus(event.target.value); setSelectedId(""); }} value={status}><option>全部状态</option>{statuses.map((item) => <option key={item}>{item}</option>)}</select><button disabled={!query && status === "全部状态" && mode === (config.modes?.[0] || "全部")} onClick={reset} type="button"><ReloadOutlined />重置</button></div>
+      {config.scope ? <div className="linked-scope">{config.scope}</div> : null}
+      {config.summary?.(rows)}
+      {selectedId && !selected ? <div className="linked-scope" role="alert">未找到指定记录 {selectedId}，请核对编号或返回来源页。</div> : null}
       {/* 2026-11-07：表头与表体放进同一个横向滚动容器，窄屏才能一起滚、列不裁切 */}
       <div className="business-table-scroll">
       <div className="business-table" role="table" aria-label={`${config.title}列表`}>
@@ -650,12 +668,12 @@ function GenericWorkspace({ config, onNavigate, detailExtra, focus = null }) {
         {detailExtra?.(selected)}
         {notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}
       </div>
-      <footer>{detailExtra && !config.keepPrimaryWithExtra ? null : <button className="primary" disabled={!selected || (config.canRunPrimary && !config.canRunPrimary(selected))} onClick={runPrimary} type="button">{config.primaryAction}</button>}{config.profileMaintenance ? <button className="secondary-button" disabled={!selected?.employeeReview} onClick={() => { setProfileError(""); setProfileOpen(true); }} type="button">维护员工档案</button> : null}{config.accountPreparation ? <button className="secondary-button" disabled={!selected?.employeeReview} onClick={() => setAccountOpen(true)} type="button">准备员工账号</button> : null}</footer>
+      <footer>{config.extraAction?.(selected)}{config.hidePrimary || (detailExtra && !config.keepPrimaryWithExtra) ? null : <button className="primary" disabled={!selected || (config.canRunPrimary && !config.canRunPrimary(selected))} onClick={runPrimary} type="button">{config.primaryAction}</button>}{config.profileMaintenance ? <button className="secondary-button" disabled={!selected?.employeeReview} onClick={() => { setProfileError(""); setProfileOpen(true); }} type="button">维护员工档案</button> : null}{config.accountPreparation ? <button className="secondary-button" disabled={!selected?.employeeReview} onClick={() => setAccountOpen(true)} type="button">准备员工账号</button> : null}</footer>
     </aside>
   </div>{profileOpen && selected?.employeeReview ? <div className="dialog-backdrop employee-profile-dialog-backdrop" onMouseDown={() => setProfileOpen(false)} role="presentation"><section aria-labelledby="employee-profile-dialog-title" aria-modal="true" className="receive-dialog employee-profile-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog"><header><div><span>员工资料</span><h2 id="employee-profile-dialog-title">维护 {selected.employeeReview.name}</h2></div><button aria-label="关闭" onClick={() => setProfileOpen(false)} type="button">×</button></header><div className="employee-profile-dialog-body"><EmployeeProfileEditor actionState={{ disabled: false, title: "" }} onSave={saveEmployeeProfile} review={selected.employeeReview} />{profileError ? <p className="employee-profile-dialog-error" role="alert">{profileError}</p> : null}</div></section></div> : null}{accountOpen && selected?.employeeReview ? <EmployeeAccountPreparationDialog onClose={() => setAccountOpen(false)} onConfirmIdentity={config.onConfirmEmployeeIdentity} onEnableAccount={config.onEnableEmployeeAccount} onIssuePassword={config.onIssueEmployeePassword} review={selected.employeeReview} /> : null}</>;
 }
 
-function FinanceOperationsWorkspace({ formal, navId, onNavigate }) {
+function FinanceOperationsWorkspace({ formal, navId, onNavigate, focus }) {
   const [openedId, setOpenedId] = useState("");
   const isStatement = navId === "customer-statements";
   const identity = row => isStatement ? row?.statementId : row?.printJobId;
@@ -669,8 +687,21 @@ function FinanceOperationsWorkspace({ formal, navId, onNavigate }) {
     // 负责人 2026-11-04：单据抬头不常改，收成标题栏里的一个按钮，点开弹窗修改。
     headingExtra: navId === "print-devices" ? <CompanyPrintProfileButton formal={formal} /> : null,
   };
+  if (isStatement) {
+    if (focus?.customerId || focus?.batchId) {
+      config.rows = config.rows.filter(({ bill }) =>
+        (!focus.customerId || focus.customerId === bill.customerId)
+        && (!focus.batchId || bill.fulfillmentIds?.includes(focus.batchId)));
+      config.scope = focus.batchId ? `仅显示发货批次 ${focus.batchId} 关联的账单` : `客户编号 · ${focus.customerId}`;
+      config.emptyDescription = focus.batchId ? "未查到与本批次直接关联的账单，请核对实际出库与对账记录。" : "这位客户暂无对账记录。";
+    }
+    config.summary = rows => <StatementRange rows={rows} formatMoney={statementMoney} />;
+  }
+  config.keepPrimaryWithExtra = true;
   const Dialog = isStatement ? StatementDetailDialog : PrintJobDetailDialog;
-  return <><GenericWorkspace config={config} onNavigate={onNavigate} />{openedId ? <Dialog statementId={isStatement ? openedId : undefined} printJobId={isStatement ? undefined : openedId} authState={formal.authState} onClose={() => setOpenedId("")} onUpdated={() => formal.actions.refreshAll()} /> : null}</>;
+  return <><GenericWorkspace config={config} focus={focus} onNavigate={onNavigate} detailExtra={row => isStatement
+    ? <StatementSources row={row} formal={formal} onNavigate={onNavigate} />
+    : <PrintSource row={row} formal={formal} onNavigate={onNavigate} />} />{openedId ? <Dialog statementId={isStatement ? openedId : undefined} printJobId={isStatement ? undefined : openedId} authState={formal.authState} onClose={() => setOpenedId("")} onUpdated={() => formal.actions.refreshAll()} /> : null}</>;
 }
 
 function PeopleMachinesWorkspace({ formal, onNavigate }) {
@@ -706,25 +737,29 @@ function PhysicalPackagesPanel({formal,fulfillmentId,orderLineId}) {
 function groupByCustomer(rows) {
   const groups = new Map();
   for (const record of rows) {
-    const key = record.customer || "客户待确认";
+    const key = record.customerId ? "customer:" + record.customerId : "batch:" + record.id;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(record);
   }
-  return [...groups.entries()].map(([customer, items]) => {
+  const names = new Map();
+  for (const [first] of groups.values()) names.set(first.customer, (names.get(first.customer) || 0) + 1);
+  return [...groups.entries()].map(([key, items]) => {
+    const first = items[0];
+    const customer = names.get(first.customer) > 1 ? `${first.customer} · ${first.customerId || first.id}` : first.customer;
     const counts = new Map();
     for (const item of items) counts.set(item.status, (counts.get(item.status) || 0) + 1);
-    return { customer, rows: items, summary: [...counts.entries()].map(([state, count]) => count > 1 ? `${state} ${count}` : state).join(" · ") };
+    return { key, customer, rows: items, summary: [...counts.entries()].map(([state, count]) => count > 1 ? `${state} ${count}` : state).join(" · ") };
   });
 }
 
 function FulfillmentWorkspace({ formal, onNavigate, focus = null }) {
   const records = useMemo(
-    () => buildFulfillmentRows(formal.data.fulfillments, formal.data.orderLines),
-    [formal.data.fulfillments, formal.data.orderLines],
+    () => buildFulfillmentRows(formal.data.fulfillments, formal.data.orderLines).filter(row => !focus?.orderLineId || row.orderLineId === focus.orderLineId),
+    [formal.data.fulfillments, formal.data.orderLines, focus?.orderLineId],
   );
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("全部状态");
-  const [selectedId, setSelectedId] = useState(focus?.recordId || records[0]?.id || "");
+  const [query, setQuery] = useReturnState("FulfillmentWorkspace.query", "");
+  const [status, setStatus] = useReturnState("FulfillmentWorkspace.status", "全部状态");
+  const [selectedId, setSelectedId] = useReturnState("FulfillmentWorkspace.selectedId", focus?.recordId || records[0]?.id || "");
   const [notice, setNotice] = useState("");
   const statuses = useMemo(() => [...new Set(records.map((record) => record.status).filter(Boolean))], [records]);
   const rows = useMemo(() => records.filter((record) => {
@@ -735,7 +770,7 @@ function FulfillmentWorkspace({ formal, onNavigate, focus = null }) {
       .includes(query.trim().toLowerCase());
     return statusMatch && queryMatch;
   }), [query, records, status]);
-  const selected = rows.find((record) => record.id === selectedId) || rows[0] || null;
+  const selected = selectedId ? rows.find((record) => record.id === selectedId) : rows[0];
   // 负责人 2026-11-08：按客户分块（同一客户的货合一张送货单）；列宽固定、不换行。
   const gridTemplateColumns = "minmax(0, 1fr) 72px 132px 96px";
   const reset = () => { setQuery(""); setStatus("全部状态"); setSelectedId(records[0]?.id || ""); setNotice(""); };
@@ -747,16 +782,19 @@ function FulfillmentWorkspace({ formal, onNavigate, focus = null }) {
     <section className="business-list-panel">
       <header className="business-panel-heading"><h1>发货安排</h1><StatusToneLegendRow /><WorkbenchHeadingActions countLabel={`${rows.length} / ${records.length} 条`} onRefresh={formal.actions.refreshAll} /></header>
       <div className="business-filter-row"><label><SearchOutlined /><input aria-label="出库交付搜索" onChange={(event) => { setQuery(event.target.value); setSelectedId(""); setNotice(""); }} placeholder="搜索客户 / 印刷内容 / 尺寸 / 交付方式" value={query} /></label><select aria-label="出库交付状态" onChange={(event) => { setStatus(event.target.value); setSelectedId(""); setNotice(""); }} value={status}><option>全部状态</option>{statuses.map((item) => <option key={item}>{item}</option>)}</select><button disabled={!query && status === "全部状态"} onClick={reset} type="button"><ReloadOutlined />重置</button></div>
+      {focus?.orderLineId ? <div className="linked-scope">订单明细 · {focus.orderLineId} · {records.length} 个发货批次</div> : null}
+      {selectedId && !selected ? <div role="alert" className="linked-scope">未找到发货批次 {selectedId}，请返回核对原单。</div> : null}
       <div aria-label="出库交付列表" className="business-table" role="table">
         <div className="business-row business-head" role="row" style={{ gridTemplateColumns }}><span role="columnheader">订单</span><span role="columnheader">方式</span><span role="columnheader">本次 / 包装</span><span role="columnheader">状态</span></div>
-        <div className="business-table-body">{rows.length ? groupByCustomer(rows).map((group) => <div className="ship-group" key={group.customer}><div className="ship-group-head" aria-hidden="true"><strong>{group.customer}</strong><span>{group.rows.length} 样货 · {group.summary}</span></div>{group.rows.map((record) => <button aria-pressed={selected?.id === record.id} className={`business-row ship-row${selected?.id === record.id ? " selected" : ""}`} key={record.id} onClick={() => { setSelectedId(record.id); setNotice(""); }} role="row" style={{ gridTemplateColumns }} type="button"><span className="business-primary-cell" role="cell" title={record.orderText}>{record.orderText}<small>{record.orderLineId || record.id}</small></span><span role="cell">{record.method}</span><span role="cell">{quantityText(record.currentQty)} / {record.packageLabel}</span><span role="cell"><StateText>{record.status}</StateText></span></button>)}</div>) : <div className="business-empty"><SearchOutlined /><strong>没有匹配的交付任务</strong><span>调整关键词或状态后重试。</span></div>}</div>
+        <div className="business-table-body">{rows.length ? groupByCustomer(rows).map((group) => <div className="ship-group" key={group.key}><div className="ship-group-head" aria-hidden="true"><strong>{group.customer}</strong><span>{group.rows.length} 样货 · {group.summary}</span></div>{group.rows.map((record) => <button aria-pressed={selected?.id === record.id} className={`business-row ship-row${selected?.id === record.id ? " selected" : ""}`} key={record.id} onClick={() => { setSelectedId(record.id); setNotice(""); }} role="row" style={{ gridTemplateColumns }} type="button"><span className="business-primary-cell" role="cell" title={record.orderText}>{record.orderText}<small>{record.orderLineId || record.id}</small></span><span role="cell">{record.method}</span><span role="cell">{quantityText(record.currentQty)} / {record.packageLabel}</span><span role="cell"><StateText>{record.status}</StateText></span></button>)}</div>) : <div className="business-empty"><SearchOutlined /><strong>没有匹配的交付任务</strong><span>调整关键词或状态后重试。</span></div>}</div>
       </div>
     </section>
     <aside className="business-detail-panel fulfillment-detail">
       <header><span>{selected ? `${selected.customer} · ${selected.orderLineId || selected.id}` : "当前选中 · 出库交付"}</span><h2>{selected?.productTitle || "暂无交付任务"}</h2>{selected && selected.goods !== selected.productTitle ? <p className="business-detail-subtitle">{selected.goods}</p> : null}{selected ? <StateText>{selected.status}</StateText> : null}</header>
       <div className="business-detail-scroll">{selected ? <>
         <section className="fulfillment-summary-qty" aria-label="交付数量"><dl className="fulfillment-progress-facts"><div><dt>订货数量</dt><dd>{quantityText(selected.orderedQty)}</dd></div><div><dt>累计实出</dt><dd>{quantityText(selected.shippedBeforeQty)}</dd></div><div className="current"><dt>{selected.currentQtyLabel}</dt><dd>{quantityText(selected.currentQty)}</dd></div><div><dt>剩余未实出</dt><dd>{quantityText(selected.remainingQty)}</dd></div></dl>{selected.batchProgress ? <p className="fulfillment-batch-progress">{selected.batchProgress}</p> : null}</section>
-        <div className="fulfillment-primary-actions">{canOpenStatement ? <button className="primary" type="button" onClick={() => onNavigate?.("customer-statements")}>打开对账收款</button> : <p>请由财务或办公室核对正式账单。</p>}</div>
+        <OrderSource row={selected} formal={formal} onNavigate={onNavigate} />
+        <div className="fulfillment-primary-actions">{canOpenStatement ? <button className="primary" type="button" onClick={() => onNavigate?.("customer-statements", { batchId: selected.id, customerId: selected.customerId })}>打开对账收款</button> : <p>请由财务或办公室核对正式账单。</p>}</div>
         {selected.status === "送货异常" ? <DriverExceptionResolutionPanel authState={{...formal.authState,permissions:formal.permissionContext}} fulfillmentId={selected.id} onResolved={()=>void formal.actions.refreshAll()} /> : null}
         <DesktopFulfillmentOperations fulfillment={formal.data.fulfillments.find(item => (item.id || item.fulfillmentId) === selected.id)} formal={formal} />
         <PhysicalPackagesPanel key={`${selected.id}:${getAuthWorkspaceIdentity(formal.authState)}`} formal={formal} fulfillmentId={selected.id}/>
@@ -787,7 +825,8 @@ function supplierSettlementState(record = {}) {
   const paymentConfirmed = record.paymentStatus === "已确认付款" || (Boolean(record.supplierPaymentConfirmationId) && !record.paymentStatus);
   const partiallyPaid = record.paymentStatus === "部分付款";
   const completedCount = paymentConfirmed ? 4 : paymentRegistered ? 3 : payableReady ? 2 : statementConfirmed ? 1 : 0;
-  const label = paymentConfirmed ? "已付款" : partiallyPaid ? "部分付款" : paymentRegistered ? "付款待确认" : payableReady ? "待付款登记" : statementConfirmed ? "待生成应付" : "待对账确认";
+  const hasDifference = nextSupplierSettlementAction(record)?.key === "blocked-difference";
+  const label = hasDifference ? "有差异待核实" : paymentConfirmed ? "已付款" : partiallyPaid ? "部分付款" : paymentRegistered ? "付款待确认" : payableReady ? "待付款登记" : statementConfirmed ? "待生成应付" : "待对账确认";
   return { completedCount, label };
 }
 
@@ -799,15 +838,27 @@ function SettlementFlow({ completedCount }) {
   })}</ol>;
 }
 
+function describeSupplierMatch(record) {
+  const { matchedRowCount, candidateRowCount, unmatchedRowCount } = record.summary || {};
+  if ([matchedRowCount, candidateRowCount, unmatchedRowCount].every(Number.isSafeInteger)) {
+    return `匹配 ${matchedRowCount} / 待核 ${candidateRowCount + unmatchedRowCount}`;
+  }
+  if (!record.rows?.length) return "匹配待核实";
+  const pending = record.rows.filter(row => row.matchingStatus !== "matched" && !row.sourceReturnInboundId).length;
+  return `匹配 ${record.rows.length - pending} / 待核 ${pending}`;
+}
+
 const supplierPaymentRecordsPresent = (record) => Boolean(record.supplierPaymentRecord) || (Array.isArray(record.supplierPaymentRecords) && record.supplierPaymentRecords.length > 0);
 
 function SupplierSettlementWorkspace({ formal }) {
+  const reviewDetails = useRef(null);
   const records = useMemo(() => formal.data.supplierStatementReviews.map((record) => ({
     ...record,
     id: record.reviewId || record.id,
     supplierName: record.supplierName || "供应商待确认",
     period: supplierSettlementPeriod(record),
     settlementState: supplierSettlementState(record),
+    matchLabel: describeSupplierMatch(record),
     payableAmount: optionalNumber(record.supplierPayableDraft?.payableAmount ?? record.payableAmount),
     paidAmount: supplierPaymentRecordsPresent(record) ? supplierPaymentTotals(record).paid : null,
   })), [formal.data.supplierStatementReviews]);
@@ -825,7 +876,7 @@ function SupplierSettlementWorkspace({ formal }) {
     return statusMatch && queryMatch;
   }), [query, records, status]);
   const selected = rows.find((record) => record.id === selectedId) || rows[0] || null;
-  const gridTemplateColumns = "minmax(132px, 1.15fr) minmax(92px, .8fr) minmax(132px, 1.1fr) minmax(92px, .8fr) minmax(98px, .82fr)";
+  const gridTemplateColumns = "minmax(110px, 1.15fr) minmax(84px, .9fr) minmax(112px, 1.1fr) minmax(84px, .8fr) minmax(106px, .9fr)";
   const reset = () => { setQuery(""); setStatus("全部阶段"); setSelectedId(records[0]?.id || ""); setNotice(""); };
 
   return <div className="business-workbench supplier-settlement-workbench">
@@ -835,19 +886,28 @@ function SupplierSettlementWorkspace({ formal }) {
       <div className="business-filter-row"><label><SearchOutlined /><input aria-label="供应商月结搜索" onChange={(event) => { setQuery(event.target.value); setSelectedId(""); setNotice(""); }} placeholder="搜索供应商 / 月份 / 文件 / 复核单" value={query} /></label><select aria-label="供应商月结阶段" onChange={(event) => { setStatus(event.target.value); setSelectedId(""); setNotice(""); }} value={status}><option>全部阶段</option>{statuses.map((item) => <option key={item}>{item}</option>)}</select><button disabled={!query && status === "全部阶段"} onClick={reset} type="button"><ReloadOutlined />重置</button></div>
       <div aria-label="供应商月结列表" className="business-table" role="table">
         <div className="business-row business-head" role="row" style={{ gridTemplateColumns }}><span role="columnheader">供应商</span><span role="columnheader">对账期间</span><span role="columnheader">匹配结果</span><span role="columnheader">应付金额</span><span role="columnheader">结算阶段</span></div>
-        <div className="business-table-body">{rows.length ? rows.map((record) => { const summary = record.summary || {}; return <button aria-pressed={selected?.id === record.id} className={`business-row${selected?.id === record.id ? " selected" : ""}`} key={record.id} onClick={() => { setSelectedId(record.id); setNotice(""); }} role="row" style={{ gridTemplateColumns }} type="button"><span className="business-primary-cell" role="cell">{record.supplierName}<small>{record.fileName || record.id}</small></span><span role="cell">{record.period}</span><span role="cell">匹配 {summary.matchedRowCount || 0} / 差异 {(summary.unmatchedRowCount || 0) + (summary.candidateRowCount || 0)}</span><span role="cell">{moneyText(record.payableAmount)}</span><span role="cell"><StateText>{record.settlementState.label}</StateText></span></button>; }) : <div className="business-empty"><SearchOutlined /><strong>没有匹配的供应商结算</strong><span>{records.length ? "调整关键词或结算阶段后重试。" : "服务器暂无供应商月结复核草稿。"}</span></div>}</div>
+        <div className="business-table-body">{rows.length ? rows.map((record) => { return <button aria-pressed={selected?.id === record.id} className={`business-row${selected?.id === record.id ? " selected" : ""}`} key={record.id} onClick={() => { setSelectedId(record.id); setNotice(""); }} role="row" style={{ gridTemplateColumns }} type="button"><span className="business-primary-cell" role="cell">{record.supplierName}<small>{record.fileName || record.id}</small></span><span role="cell">{record.period}</span><span role="cell">{record.matchLabel}</span><span role="cell">{moneyText(record.payableAmount)}</span><span role="cell"><StateText>{record.settlementState.label}</StateText></span></button>; }) : <div className="business-empty"><SearchOutlined /><strong>没有匹配的供应商结算</strong><span>{records.length ? "调整关键词或结算阶段后重试。" : "服务器暂无供应商月结复核草稿。"}</span></div>}</div>
       </div>
     </section>
     <aside className="business-detail-panel supplier-settlement-detail">
       <header><span>{selected?.id || "当前选中 · 供应商月结"}</span><h2>{selected?.supplierName || "暂无月结复核"}</h2>{selected ? <StateText>{selected.settlementState.label}</StateText> : null}</header>
       <div className="business-detail-scroll">{selected ? <>
         <section className="business-detail-section"><h3>结算进度</h3><SettlementFlow completedCount={selected.settlementState.completedCount} /></section>
-        <section className="business-detail-section"><h3>对账事实</h3><dl className="business-facts"><div><dt>对账期间</dt><dd>{selected.period}</dd></div><div><dt>对账文件</dt><dd>{selected.fileName || "待确认"}</dd></div><div><dt>匹配结果</dt><dd>{selected.summaryText || `匹配 ${selected.summary?.matchedRowCount || 0}，差异 ${(selected.summary?.unmatchedRowCount || 0) + (selected.summary?.candidateRowCount || 0)}`}</dd></div><div><dt>当前状态</dt><dd>{selected.status || selected.reviewStatus || "待复核"}</dd></div></dl></section>
-        <section className="business-detail-section"><h3>应付与付款</h3><dl className="business-facts"><div><dt>应付草稿</dt><dd>{selected.supplierPayableId || "尚未生成"}</dd></div><div><dt>应付金额</dt><dd>{moneyText(selected.payableAmount)}</dd></div><div><dt>已付合计</dt><dd>{moneyText(selected.paidAmount)}</dd></div><div><dt>付款凭证</dt><dd>{selected.supplierPaymentRecord?.paymentReferenceNo || selected.supplierPaymentRecord?.paymentVoucherNo || "尚未登记"}</dd></div></dl><div className="business-boundary"><InfoCircleOutlined /><div><strong>{selected.demoReadOnly ? "本地评审只读样例" : "一张月结单对应一个结算对象"}</strong><p>{selected.demoReadOnly ? "用于核对完整结算链路的显示效果；不会执行对账、应付或付款写入。" : "对账确认、生成应付、付款登记和付款确认是四个独立阶段；本页只展示服务器已有证据，不代替财务操作。"}</p></div></div></section>
-        {formal.actions.confirmSupplierPayment ? <SupplierSettlementActionPanel key={`${formal.operatorId}:${selected.id}`} formal={formal} onNotice={setNotice} record={selected} /> : null}
+        <section className="business-detail-section"><h3>对账事实</h3><dl className="business-facts"><div><dt>对账期间</dt><dd>{selected.period}</dd></div><div><dt>对账文件</dt><dd>{selected.fileName || "待确认"}</dd></div><div><dt>匹配结果</dt><dd>{selected.summaryText || selected.matchLabel}</dd></div><div><dt>当前状态</dt><dd>{selected.status || selected.reviewStatus || "待复核"}</dd></div></dl></section>
+        <section className="business-detail-section"><h3>应付与付款</h3><dl className="business-facts"><div><dt>应付草稿</dt><dd>{selected.supplierPayableId || "尚未生成"}</dd></div><div><dt>应付金额</dt><dd>{moneyText(selected.payableAmount)}</dd></div><div><dt>已付合计</dt><dd>{moneyText(selected.paidAmount)}</dd></div><div><dt>付款凭证</dt><dd>{selected.supplierPaymentRecord?.paymentReferenceNo || selected.supplierPaymentRecord?.paymentVoucherNo || "尚未登记"}</dd></div></dl><div className="business-boundary"><InfoCircleOutlined /><div><strong>{selected.demoReadOnly ? "本地评审只读样例" : "一张月结单对应一个结算对象"}</strong><p>{selected.demoReadOnly ? "用于核对完整结算链路的显示效果；不会执行对账、应付或付款写入。" : "先核对明细和扣项，再确认对账、生成应付并登记付款。查阅原单不会改变结算结果。"}</p></div></div></section>
+        <section className="business-detail-section supplier-source-review">
+          <SupplierReviewFacts key={selected.id} detailsRef={reviewDetails} record={selected}
+            renderSource={row => <StatementSourceLink formal={formal} row={row} />} />
+        </section>
+        {formal.actions.confirmSupplierPayment && !selected.demoReadOnly ? <SupplierSettlementActionPanel showReviewFacts={false} key={`${formal.operatorId}:${selected.id}`} formal={formal} onNotice={setNotice} record={selected} /> : null}
         {notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}
       </> : <div className="business-empty"><FileTextOutlined /><strong>暂无月结复核草稿</strong><small>点「上传月结 Excel」开始对账。</small></div>}</div>
-      <footer><button className="primary" disabled={!selected} onClick={() => setNotice(selected.summaryText || "当前结算对象暂无额外差异摘要。") } type="button">查看差异摘要</button></footer>
+      <footer><button className="primary" disabled={!selected} onClick={() => {
+        if (!reviewDetails.current) return;
+        reviewDetails.current.open = true;
+        reviewDetails.current.querySelector("summary")?.focus();
+        reviewDetails.current.scrollIntoView({ block: "start" });
+      }} type="button">查看差异明细</button></footer>
     </aside>
   </div>;
 }
@@ -909,81 +969,144 @@ function FinishedGoodsTypeFilters({ category, goodsType, onGoodsTypeChange }) {
 }
 
 function filterFinishedGoods(records, category, goodsType, query) {
-  const normalized = query.trim().toLowerCase();
   return records.filter((record) => {
     const categoryMatch = category === "全部成品" || record.category === category;
     const typeMatch = goodsType === "全部类型" || record.goodsType === goodsType;
-    const queryMatch = !normalized || Object.values(record).join(" ").toLowerCase().includes(normalized);
+    const queryMatch = matchesSpecSearch(query, [record.category, record.goodsType, record.size, record.sizeName, record.aliases, record.seriesScope, record.handleScope, record.colorScope, record.patternRule, record.color, record.handle, record.pattern, record.style, record.zone, record.id]);
     return categoryMatch && typeMatch && queryMatch;
   });
 }
 
-function FinishedGoodsInventoryWorkspace({ category, formal, onNavigate, title }) {
-  const [goodsType, setGoodsType] = useState("全部类型");
-  const [query, setQuery] = useState("");
-  const finishedGoodsInventoryRecords = useMemo(() => buildFinishedGoodsInventoryRecords(formal.data.inventoryItems), [formal.data.inventoryItems]);
-  const categoryRecords = useMemo(() => finishedGoodsInventoryRecords.filter((record) => record.category === category), [category, finishedGoodsInventoryRecords]);
-  const [selectedId, setSelectedId] = useState(categoryRecords[0]?.id || "");
-  const [notice, setNotice] = useState("");
-  const [operationsOpen, setOperationsOpen] = useState(false);
-  const [holdsOpen,setHoldsOpen]=useState(false);
-  const rows = useMemo(() => filterFinishedGoods(finishedGoodsInventoryRecords, category, goodsType, query), [finishedGoodsInventoryRecords, category, goodsType, query]);
-  const selected = rows.find((row) => row.id === selectedId) || rows[0] || null;
+function FinishedGoodsInventoryWorkspace({ category, formal, onNavigate, title, focus }) {
+  const [goodsType, setGoodsType] = useReturnState("inventory.type", "全部类型");
+  const [query, setQuery] = useReturnState("inventory.query", "");
+  const [specId, setSpecId] = useReturnState("inventory.spec", focus?.specId || "");
+  const [selectedId, setSelectedId] = useReturnState("inventory.id", focus?.recordId || "");
+  const [open, setOpen] = useReturnState("inventory.open", Boolean(focus?.recordId));
+  const [operationsOpen, setOperationsOpen] = useReturnState("inventory.operations", false);
+  const [ledgerPage, setLedgerPage] = useReturnState("inventory.ledgerPage", 1);
+  const [holdsOpen, setHoldsOpen] = useState(false);
+  const categoryRecords = useMemo(() => buildFinishedGoodsInventoryRecords(formal.data.inventoryItems)
+    .filter(record => record.category === category), [formal.data.inventoryItems, category]);
+  const rows = useMemo(() => filterFinishedGoods(categoryRecords, category, goodsType, query)
+    .filter(record => !specId || inventorySpecId(record) === specId), [categoryRecords, category, goodsType, query, specId]);
+  const guard = useInventoryDrawerGuard(formal.actions.setInventoryWriteBlocked, {
+    key: inventoryEditorKey(selectedId, formal.authState),
+    selected: rows.find(row => row.id === selectedId),
+    authoritativeItem: formal.data.inventoryItems.find(item => item.id === selectedId),
+  });
+  const { selected, authoritativeItem } = guard.snapshot;
   const selectedException = getFinishedInventoryException(selected);
-  const reset = () => { setGoodsType("全部类型"); setQuery(""); setSelectedId(categoryRecords[0]?.id || ""); setNotice(""); };
-  const selectType = (value) => { setGoodsType(value); setSelectedId(""); setNotice(""); };
-
-  const authoritativeItem = formal.data.inventoryItems.find(item => item.id === selected?.id || item.inventoryItemId === selected?.id);
-  return <div className="business-workbench finished-goods-workbench">
+  const selectedSpecId = selected && inventorySpecId(selected);
+  const close = () => { if (guard.blocked) return; setOpen(false); setHoldsOpen(false); setOperationsOpen(false); setLedgerPage(1); };
+  const reset = () => { setGoodsType("全部类型"); setQuery(""); setSpecId(""); setSelectedId(""); close(); };
+  const filtered = Boolean(query || specId || goodsType !== "全部类型");
+  return <div className="business-workbench finished-goods-workbench finished-inventory-wide">
     <section className="business-list-panel">
       <header className="business-panel-heading"><h1>{title}</h1><WorkbenchHeadingActions countLabel={`${rows.length} / ${categoryRecords.length} 条`} onRefresh={formal.actions.refreshAll} /></header>
-      <FinishedGoodsTypeFilters category={category} goodsType={goodsType} onGoodsTypeChange={selectType} />
-      <div className="finished-goods-search"><label><SearchOutlined /><input aria-label={`${title}搜索`} onChange={(event) => { setQuery(event.target.value); setSelectedId(""); }} placeholder="搜索类型 / 规格 / 颜色 / 图案 / 库位" value={query} /></label><button disabled={!query && goodsType === "全部类型"} onClick={reset} type="button"><ReloadOutlined />重置</button></div>
-      {/* 2026-11-07：成品库存表头与表体共用横向滚动容器，1181 窄屏不再被外层裁掉右侧数字 */}
-      <div className="finished-goods-table-scroll">
-      <div className="finished-goods-table" role="table" aria-label="成品库存列表">
-        <div className="finished-inventory-row head" role="row"><span>通货类型</span><span>规格（cm）</span><span>颜色 / 图案</span><span>库位</span><span>在库</span><span>库存结构</span></div>
-        <div className="business-table-body">{rows.length ? rows.map((row) => <button aria-pressed={selected?.id === row.id} className={`finished-inventory-row${selected?.id === row.id ? " selected" : ""}`} key={row.id} onClick={() => { setSelectedId(row.id); setNotice(""); }} role="row" type="button"><span><SemanticOrderTag kind="business" value={row.goodsType} /></span><span className="finished-inventory-spec"><strong>{row.size}</strong></span><span className="finished-inventory-attributes"><FactoryColorLabel color={row.color} /><span>· {row.handle}{row.pattern !== "—" ? ` · ${row.pattern}` : ""}</span></span><span className="finished-inventory-location">{row.zone}</span><strong className="finished-inventory-total">{formatNumber(row.inStock)}</strong><InventoryAllocation stock={row} /></button>) : <div className="business-empty"><SearchOutlined /><strong>{categoryRecords.length ? "没有匹配的成品库存" : `还没有${title.replace("库存", "")}库存记录`}</strong><span>{categoryRecords.length ? "切换通货类型或调整搜索条件后重试。" : "收货或生产入库后，成品会出现在这里。"}</span></div>}</div>
+      <FinishedGoodsTypeFilters category={category} goodsType={goodsType} onGoodsTypeChange={value => { setGoodsType(value); setSelectedId(""); }} />
+      <div className="finished-goods-search">
+        <label><SearchOutlined /><input aria-label={`${title}搜索`} onChange={event => { setQuery(event.target.value); setSelectedId(""); }} placeholder="搜索规格、颜色、图案或库位" value={query} /></label>
+        <button disabled={!filtered} onClick={reset} type="button"><ReloadOutlined />重置</button>
       </div>
+      {specId ? <div className="finished-spec-filter">当前规格&emsp;{specLabel(specId)}<button type="button" onClick={() => setSpecId("")}>取消规格筛选</button></div> : null}
+      {open && !selected ? <div className="finished-spec-filter" role="alert">原库存项已失效或不可见。<button type="button" onClick={close}>关闭提示</button></div> : null}
+      <div className="finished-goods-table-scroll">
+        <div className="finished-goods-table" role="table" aria-label="成品库存列表">
+          <div className="finished-inventory-row head" role="row"><span>通货类型</span><span>规格（cm）</span><span>颜色 / 提手 / 图案</span><span>库位</span><span>在库（个）</span><span>库存结构（个）</span></div>
+          <div className="business-table-body">{rows.length ? rows.map(row =>
+            <button aria-pressed={selectedId === row.id} aria-haspopup="dialog" className={`finished-inventory-row${selectedId === row.id ? " selected" : ""}`} key={row.id} onClick={() => { setSelectedId(row.id); setOpen(true); }} role="row" type="button">
+              <span><SemanticOrderTag kind="business" value={row.goodsType} /></span>
+              <span className="finished-inventory-spec"><strong>{row.size}</strong></span>
+              <span className="finished-inventory-attributes"><FactoryColorLabel color={row.color} /><span>· {row.handle}{row.pattern && row.pattern !== "—" ? ` · ${row.pattern}` : ""}</span></span>
+              <span className="finished-inventory-location">{row.zone || "未记录"}</span>
+              <strong className="finished-inventory-total">{formatNumber(row.inStock)}</strong>
+              <InventoryAllocation stock={row} />
+            </button>) : <EmptyWorkspace title={filtered ? "没有匹配的成品库存" : `还没有${title}记录`} description={filtered ? "调整搜索条件或重置筛选后再查。" : "成品入库后会显示在这里。"} actionLabel={filtered ? "重置筛选" : undefined} onAction={reset} />}</div>
+        </div>
       </div>
     </section>
-    <aside className="business-detail-panel finished-goods-detail finished-inventory-detail">
-      <header>{selected ? <div className="finished-inventory-detail-meta"><SemanticOrderTag kind="business" value={selected.goodsType} /><span className="finished-inventory-trust"><CheckCircleOutlined />{selected.trust}</span></div> : null}<h2 className="finished-inventory-detail-title">{selected ? <><strong>{selected.size}</strong><span>·</span><FactoryColorLabel color={selected.color} /></> : "暂无库存项"}</h2>{selectedException ? <StateText>{selectedException}</StateText> : null}</header>
-      <div className="business-detail-scroll">{selected ? <><dl className="business-facts finished-inventory-context-facts"><div><dt>实际库位</dt><dd>{selected.zone}</dd></div><div><dt>提手</dt><dd>{selected.handle}</dd></div>{selected.pattern !== "—" ? <div><dt>现货图案</dt><dd>{selected.pattern}</dd></div> : null}</dl><section className="finished-inventory-stock-section"><h3>库存结构</h3><InventoryAllocation stock={selected} variant="detail" /></section>{holdsOpen && authoritativeItem ? <InventoryHoldsWorkbench item={authoritativeItem} formal={formal} onNavigate={onNavigate}/> : null}{operationsOpen && authoritativeItem ? <>
-        <FinishedInventoryLedger key={`${selected.id}:${formal.meta.lastSyncedAt}`} authState={formal.authState} inventoryItemId={selected.id} />
-        <FinishedInventoryCorrectionCreate item={authoritativeItem} authState={formal.authState} onConfirmed={formal.actions.refreshAll} />
-      </> : null}</> : <div className="business-empty"><FileTextOutlined /><strong>暂无成品库存</strong></div>}{notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}</div>
-      <footer><button className="secondary-button" disabled={!selected} onClick={()=>setHoldsOpen(value=>!value)} type="button">{holdsOpen?"收起留货与转单":"留货与转单"}</button><button className="primary" disabled={!selected} onClick={() => setOperationsOpen(value => !value)} type="button">{operationsOpen ? "收起流水与盘点" : "库存流水与盘点"}</button><button className="secondary-button" onClick={() => onNavigate("general-prices")} type="button">查看成品资料</button></footer>
-    </aside>
+    {open && selected && authoritativeItem ? <InventoryWriteContext.Provider value={guard}>
+      <ReviewDialog className="finished-stock-drawer" labelledBy="stock-drawer-title" inventoryWriteBlocked={guard.blocked} onClose={close}>
+      <div className="business-detail-panel finished-goods-detail finished-inventory-detail">
+        <header>
+          <div className="finished-inventory-detail-meta"><SemanticOrderTag kind="business" value={selected.goodsType} /><span className="finished-inventory-trust"><CheckCircleOutlined />{selected.trust}</span>{selectedException ? <StateText>{selectedException}</StateText> : null}</div>
+          <h2 className="finished-inventory-detail-title" id="stock-drawer-title"><strong>{selected.size}</strong><span>·</span><FactoryColorLabel color={selected.color} /></h2>
+          <button type="button" className="secondary-button stock-drawer-close" disabled={guard.blocked} onClick={close}>关闭</button>
+        </header>
+        <div className="business-detail-scroll">
+          <dl className="business-facts finished-inventory-context-facts">
+            <div><dt>实际库位</dt><dd>{selected.zone || "未记录"}</dd></div><div><dt>提手</dt><dd>{selected.handle || "未记录"}</dd></div>
+            {selected.pattern && selected.pattern !== "—" ? <div><dt>现货图案</dt><dd>{selected.pattern}</dd></div> : null}
+            <div><dt>库存编号</dt><dd>{selected.id}</dd></div>
+          </dl>
+          <section className="finished-inventory-stock-section"><h3>库存结构</h3><InventoryAllocation stock={selected} variant="detail" /></section>
+          {guard.blocked ? <p role="status">当前显示提交时的库存，请核对原操作结果后再关闭。</p> : null}
+          {holdsOpen ? <InventoryHoldsWorkbench item={authoritativeItem} formal={formal} onNavigate={onNavigate}/> : null}
+          {operationsOpen ? <>
+            <FinishedInventoryLedger key={`${selected.id}:${formal.meta.lastSyncedAt}`} authState={formal.authState} inventoryItemId={selected.id}
+              initialPage={ledgerPage} onPageChange={setLedgerPage} onNavigate={guard.blocked ? undefined : onNavigate} />
+            <FinishedInventoryCorrectionCreate item={authoritativeItem} authState={formal.authState} onConfirmed={formal.actions.refreshAll} />
+          </> : null}
+        </div>
+        <footer>
+          <button className="primary" disabled={guard.blocked} aria-expanded={operationsOpen} onClick={() => setOperationsOpen(value => !value)} type="button">{operationsOpen ? "收起流水与盘点" : "库存流水与盘点"}</button>
+          <button className="secondary-button" disabled={guard.blocked} aria-expanded={holdsOpen} onClick={() => setHoldsOpen(value => !value)} type="button">{holdsOpen ? "收起留货与转单" : "留货与转单"}</button>
+          {canVisit(formal, "general-prices") && selectedSpecId ? <button className="secondary-button" disabled={guard.blocked} onClick={() => onNavigate("general-prices", { specId: selectedSpecId })} type="button">查看成品资料</button> : null}
+        </footer>
+      </div>
+      </ReviewDialog>
+    </InventoryWriteContext.Provider> : null}
   </div>;
 }
 
-function FinishedGoodsMasterWorkspace({ formal, onNavigate }) {
-  const finishedGoodsMasterRecords = [];
-  const [category, setCategory] = useState("全部成品");
-  const [goodsType, setGoodsType] = useState("全部类型");
-  const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState(finishedGoodsMasterRecords[0]?.id || "");
-  const rows = useMemo(() => filterFinishedGoods(finishedGoodsMasterRecords, category, goodsType, query), [category, goodsType, query]);
-  const selected = rows.find((row) => row.id === selectedId) || rows[0] || null;
-  const reset = () => { setCategory("全部成品"); setGoodsType("全部类型"); setQuery(""); setSelectedId(finishedGoodsMasterRecords[0]?.id || ""); };
-  const selectCategory = (value) => { setCategory(value); setSelectedId(""); };
-  const selectType = (value) => { setGoodsType(value); setSelectedId(""); };
-
+function FinishedGoodsMasterWorkspace({ formal, onNavigate, focus }) {
+  const records = formal.data.finishedGoodsSpecs || [];
+  const [category, setCategory] = useReturnState("catalog.category", "全部成品");
+  const [goodsType, setGoodsType] = useReturnState("catalog.type", "全部类型");
+  const [query, setQuery] = useReturnState("catalog.query", "");
+  const [selectedId, setSelectedId] = useReturnState("catalog.id", focus?.specId || "");
+  const rows = useMemo(() => filterFinishedGoods(records, category, goodsType, query), [records, category, goodsType, query]);
+  const selected = selectedId ? rows.find(row => row.id === selectedId) : rows[0];
+  const reset = () => { setCategory("全部成品"); setGoodsType("全部类型"); setQuery(""); setSelectedId(""); };
+  const inventoryTarget = selected?.category === "覆膜无纺布袋" ? "laminated-inventory" : "inventory-query";
+  const filtered = Boolean(query || category !== "全部成品" || goodsType !== "全部类型");
   return <div className="business-workbench finished-goods-workbench finished-master-workbench">
     <section className="business-list-panel">
-      <header className="business-panel-heading"><h1>成品资料</h1><WorkbenchHeadingActions countLabel={`${rows.length} / ${finishedGoodsMasterRecords.length} 条`} onRefresh={formal.actions.refreshAll} /></header>
-      <FinishedGoodsClassificationFilters category={category} goodsType={goodsType} onCategoryChange={selectCategory} onGoodsTypeChange={selectType} />
-      <div className="finished-goods-search"><label><SearchOutlined /><input aria-label="成品资料搜索" onChange={(event) => { setQuery(event.target.value); setSelectedId(""); }} placeholder="搜索袋类 / 类型 / 商品 / 图案 / 规格 / 系列 / 颜色" value={query} /></label><button disabled={!query && category === "全部成品" && goodsType === "全部类型"} onClick={reset} type="button"><ReloadOutlined />重置</button></div>
+      <header className="business-panel-heading"><h1>成品资料</h1><WorkbenchHeadingActions countLabel={`${rows.length} / ${records.length} 条`} onRefresh={formal.actions.refreshAll} /></header>
+      <FinishedGoodsClassificationFilters category={category} goodsType={goodsType} onCategoryChange={value => { setCategory(value); setSelectedId(""); }} onGoodsTypeChange={value => { setGoodsType(value); setSelectedId(""); }} />
+      <div className="finished-goods-search">
+        <label><SearchOutlined /><input aria-label="成品资料搜索" onChange={event => { setQuery(event.target.value); setSelectedId(""); }} placeholder="搜索袋类、系列、图案、规格或别名" value={query} /></label>
+        <button disabled={!filtered} onClick={reset} type="button"><ReloadOutlined />重置</button>
+      </div>
       <div className="finished-goods-table" role="table" aria-label="成品资料列表">
-        <div className="finished-master-row head" role="row"><span>成品大类</span><span>通货类型</span><span>标准规格</span><span>袋子系列</span><span>提手</span></div>
-        <div className="business-table-body">{rows.length ? rows.map((row) => <button aria-pressed={selected?.id === row.id} className={`finished-master-row${selected?.id === row.id ? " selected" : ""}`} key={row.id} onClick={() => { setSelectedId(row.id); }} role="row" type="button"><strong>{row.category}</strong><span className="finished-master-product"><SemanticOrderTag kind="business" value={row.goodsType} /></span><strong>{row.size}</strong><span className="finished-master-scope"><strong>{row.goodsType === "印刷通货" ? row.pattern : row.seriesScope || "—"}</strong></span><span>{row.handleScope}</span></button>) : <div className="business-empty"><SearchOutlined /><strong>成品规格目录尚未接入</strong></div>}</div>
+        <div className="finished-master-row head" role="row"><span>成品大类</span><span>通货类型</span><span>袋子系列</span><span>标准规格（cm）</span><span>提手</span></div>
+        <div className="business-table-body">{rows.length ? rows.map(row => <button aria-pressed={selected?.id === row.id} className={`finished-master-row${selected?.id === row.id ? " selected" : ""}`} key={row.id} onClick={() => setSelectedId(row.id)} role="row" type="button">
+          <strong>{row.category}</strong>
+          <span className="finished-master-product"><SemanticOrderTag kind="business" value={row.goodsType} /></span>
+          <span className="finished-master-scope">{row.seriesScope || "—"}</span>
+          <strong>{row.size}</strong><span>{row.handleScope || "未记录"}</span>
+        </button>) : <EmptyWorkspace title={filtered ? "没有匹配的成品规格" : "暂无标准成品规格"} actionLabel={filtered ? "重置筛选" : undefined} onAction={reset} />}</div>
       </div>
     </section>
     <aside className="business-detail-panel finished-goods-detail finished-master-detail">
-      <header><span>成品资料</span><h2>{selected ? `${selected.pattern !== "—" ? selected.pattern : selected.goodsType} · ${selected.size}` : "暂无成品"}</h2></header>
-      <div className="business-detail-scroll">{selected ? <><h3>成品定义</h3><dl className="business-facts"><div><dt>成品大类</dt><dd>{selected.category}</dd></div><div><dt>通货类型</dt><dd><SemanticOrderTag kind="business" value={selected.goodsType} /></dd></div>{selected.seriesScope || selected.pattern !== "—" ? <div><dt>袋子系列</dt><dd>{selected.seriesScope || selected.pattern}</dd></div> : null}<div><dt>标准规格</dt><dd>{selected.size}</dd></div><div><dt>匹配别名</dt><dd>{selected.aliases}</dd></div>{selected.goodsType === "印刷通货" ? <div><dt>现货颜色</dt><dd>{selected.colorScope}</dd></div> : null}<div><dt>提手范围</dt><dd>{selected.handleScope}</dd></div>{selected.goodsType === "印刷通货" ? <div><dt>图案规则</dt><dd>{selected.patternRule}</dd></div> : null}</dl></> : <div className="business-empty"><FileTextOutlined /><strong>暂无现货成品资料</strong></div>}<section className="business-boundary"><InfoCircleOutlined /><div><strong>资料范围</strong><p>本页用于查看标准成品规格。</p></div></section></div>
-      <footer>{hasEffectivePermission(formal.permissionContext || {}, "order.read") ? <button className="primary" onClick={() => onNavigate("sales-prices")} type="button">查看销售价格</button> : null}<button className="secondary-button" onClick={() => onNavigate(selected?.category === "覆膜无纺布袋" ? "laminated-inventory" : "inventory-query")} type="button">查看对应库存</button></footer>
+      <header><span>成品资料</span><h2>{selected ? `${selected.goodsType === "印刷通货" ? selected.seriesScope : selected.goodsType} · ${selected.size}` : "未选中规格"}</h2></header>
+      <div className="business-detail-scroll">{selected ? <>
+        <h3>成品定义</h3><dl className="business-facts">
+          <div><dt>成品大类</dt><dd>{selected.category}</dd></div>
+          <div><dt>通货类型</dt><dd><SemanticOrderTag kind="business" value={selected.goodsType} /></dd></div>
+          {selected.seriesScope ? <div><dt>袋子系列</dt><dd>{selected.seriesScope}</dd></div> : null}
+          <div><dt>标准规格（cm）</dt><dd>{selected.size}</dd></div>
+          {selected.sizeName ? <div><dt>款式</dt><dd>{selected.sizeName}</dd></div> : null}
+          <div><dt>匹配别名</dt><dd>{selected.aliases.join(" / ") || "—"}</dd></div>
+          {selected.goodsType === "印刷通货" ? <div><dt>现货颜色</dt><dd>{selected.colorScope || "未记录"}</dd></div> : null}
+          <div><dt>提手范围</dt><dd>{selected.handleScope || "未记录"}</dd></div>
+          {selected.goodsType === "印刷通货" ? <div><dt>图案规则</dt><dd>{selected.patternRule || "未记录"}</dd></div> : null}
+        </dl></> : <EmptyWorkspace title={selectedId ? "对应规格已失效或未收录" : "尚未选中成品规格"} description={selectedId ? "请核实袋类、系列及尺寸。" : undefined} />}</div>
+      {selected ? <footer>
+        {canVisit(formal, "sales-prices") ? <button className="primary" onClick={() => onNavigate("sales-prices", { specId: selected.id })} type="button">查看销售价格</button> : null}
+        {canVisit(formal, inventoryTarget) ? <button className="secondary-button" onClick={() => onNavigate(inventoryTarget, { specId: selected.id })} type="button">查看对应库存</button> : null}
+      </footer> : null}
     </aside>
   </div>;
 }
@@ -1003,15 +1126,18 @@ function todoArea(todo) {
 
 // 负责人 2026-11-08：工作台「今天」。分类按钮 + 一件事一行（客户 ｜ 订单 ｜ 卡在哪 ｜ 按钮），急的在上面。
 export function TodayWorkspace({ formal, onNavigate }) {
+  const visibleIds = useMemo(() => new Set(getVisiblePcNavGroups(formal.permissionContext || {})
+    .flatMap(group => group.items.map(item => item.id))), [formal.permissionContext]);
+  const groups = TODAY_GROUPS.filter(group => visibleIds.has({ shortage: "order-pool", note: "outbound-delivery", receiving: "material-receiving" }[group.key]));
   const items = useMemo(() => buildTodayItems({
     orderLines: formal.data.orderLines,
     fulfillments: formal.data.fulfillments,
     rawMaterialInbounds: formal.data.rawMaterialInbounds,
     customers: formal.data.customers,
-  }), [formal.data.orderLines, formal.data.fulfillments, formal.data.rawMaterialInbounds, formal.data.customers]);
-  const [group, setGroup] = useState("all");
+  }).filter(item => visibleIds.has(item.action.navId)), [formal.data.orderLines, formal.data.fulfillments, formal.data.rawMaterialInbounds, formal.data.customers, visibleIds]);
+  const [group, setGroup] = useReturnState("TodayWorkspace.group", "all");
   const visible = group === "all" ? items : items.filter((item) => item.group === group);
-  const counts = new Map(TODAY_GROUPS.map((entry) => [entry.key, items.filter((item) => item.group === entry.key).length]));
+  const counts = new Map(groups.map((entry) => [entry.key, items.filter((item) => item.group === entry.key).length]));
   const today = new Date();
   const dateLabel = `${today.getMonth() + 1}月${today.getDate()}日 · 星期${"日一二三四五六"[today.getDay()]}`;
   const go = (item) => {
@@ -1026,11 +1152,12 @@ export function TodayWorkspace({ formal, onNavigate }) {
   return <div className="today-workbench">
     <header className="today-head">
       <div><span>{dateLabel}</span><h1>{failed ? "今天的事没读出来，请点刷新重试" : loading ? "正在读取今天的事…" : items.length ? <>今天要办 <b>{items.length}</b> 件事</> : "今天没有要办的事"}</h1></div>
-      <div className="today-head-actions"><WorkbenchHeadingActions countLabel="" onRefresh={formal.actions.refreshAll} /><button className="primary" onClick={() => onNavigate("order-entry")} type="button"><PlusOutlined />开单</button></div>
+      <div className="today-head-actions"><WorkbenchHeadingActions countLabel="" onRefresh={formal.actions.refreshAll} />{visibleIds.has("order-entry") ? <button className="primary" onClick={() => onNavigate("order-entry")} type="button"><PlusOutlined />开单</button> : null}</div>
     </header>
+    <WorkflowGuide key={formal.permissionContext?.user?.userId} permissionContext={formal.permissionContext} onNavigate={onNavigate} />
     <div aria-label="要办的事分类" className="today-segs" role="tablist">
       <button aria-selected={group === "all"} onClick={() => setGroup("all")} role="tab" type="button">全部要办<b>{items.length}</b></button>
-      {TODAY_GROUPS.map((entry) => <button aria-selected={group === entry.key} data-tone={entry.tone} key={entry.key} onClick={() => setGroup(entry.key)} role="tab" type="button"><i aria-hidden="true" />{entry.label}<b>{counts.get(entry.key)}</b></button>)}
+      {groups.map((entry) => <button aria-selected={group === entry.key} data-tone={entry.tone} key={entry.key} onClick={() => setGroup(entry.key)} role="tab" type="button"><i aria-hidden="true" />{entry.label}<b>{counts.get(entry.key)}</b></button>)}
     </div>
     <section aria-label="今天要办的事" className="today-list">
       {visible.length ? TODAY_GROUPS.filter((entry) => visible.some((item) => item.group === entry.key)).map((entry) => <div className="today-group" key={entry.key}>
@@ -1039,7 +1166,7 @@ export function TodayWorkspace({ formal, onNavigate }) {
           <strong title={item.title}>{item.title}</strong>
           <span className="today-text" title={item.text}>{item.text}</span>
           <span className="today-note">{item.note}</span>
-          <button onClick={() => void go(item)} type="button">{item.action.label}</button>
+          <button data-return-trigger={item.id} onClick={() => void go(item)} type="button">{item.action.label}</button>
         </div>)}
       </div>) : <div className="business-empty"><CheckCircleOutlined /><strong>{failed ? "读取失败" : loading ? "正在读取" : "这一类没有要办的事"}</strong><span>{failed ? "订单、出库或收货数据没读出来，点右上角刷新再试。" : loading ? "订单、出库和收货读取完后会列在这里。" : "办完的事会从这里消失。"}</span></div>}
     </section>
@@ -1048,11 +1175,11 @@ export function TodayWorkspace({ formal, onNavigate }) {
 
 export function TodoWorkspace({ formal, onNavigate }) {
   const sortedTodos = useMemo(() => sortTodos(formal.data.todos), [formal.data.todos]);
-  const [view, setView] = useState("未处理");
-  const [query, setQuery] = useState("");
-  const [area, setArea] = useState("全部业务");
-  const [selectedId, setSelectedId] = useState(sortedTodos[0]?.id || "");
-  const [detailTab, setDetailTab] = useState("处理");
+  const [view, setView] = useReturnState("TodoWorkspace.view", "未处理");
+  const [query, setQuery] = useReturnState("TodoWorkspace.query", "");
+  const [area, setArea] = useReturnState("TodoWorkspace.area", "全部业务");
+  const [selectedId, setSelectedId] = useReturnState("TodoWorkspace.selectedId", sortedTodos[0]?.id || "");
+  const [detailTab, setDetailTab] = useReturnState("TodoWorkspace.detailTab", "处理");
   const [notice, setNotice] = useState("");
   const areaMatched = sortedTodos.filter((todo) => area === "全部业务" || todoArea(todo) === area);
   const queryMatched = areaMatched.filter((todo) => !query.trim() || [todo.type, todo.customerName || customerName(todo.customerId), todo.ref, todo.summary, todo.impact].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
@@ -1083,54 +1210,117 @@ export function TodoWorkspace({ formal, onNavigate }) {
 
 // 负责人 2026-11-08：订单跟踪按「情况」分：缺货缺料、待排产、丝印中、制袋中、待发货。
 const ORDER_TRACK_TABS = Object.freeze(["全部订单", "缺货缺料", "待排产", "丝印中", "制袋中", "待发货"]);
-function orderTrackTabMatches(tab, order) {
-  const status = String(order.status || "");
-  if (tab === "全部订单") return true;
-  if (tab === "缺货缺料") return (order.risk && order.risk !== "—") || /缺货|缺料/.test(status);
-  if (tab === "待排产") return /待排产|待生产|待确认|已下单/.test(status);
-  if (tab === "丝印中") return /丝印|印刷中/.test(status);
-  if (tab === "制袋中") return /制袋|生产中|打包/.test(status);
-  if (tab === "待发货") return /待出库|已备货|待发货|待自提/.test(status);
-  return true;
-}
-
 function OrderTimeline({ timeline }) {
   return <ol className="track-timeline" aria-label="工序进度">{timeline.steps.map((step, index) => <li className={`track-step ${step.state}`} key={step.label} aria-current={step.state === "current" || step.state === "blocked" ? "step" : undefined}><span className="track-rail" aria-hidden="true"><i>{step.state === "done" ? "✓" : step.state === "blocked" ? "!" : index + 1}</i>{index < timeline.steps.length - 1 ? <em /> : null}</span><span className="track-body"><strong>{step.label}</strong>{step.note ? <small>{step.note}</small> : null}</span></li>)}</ol>;
 }
 
 function OrderPoolWorkspace({ formal, onNavigate, focus = null }) {
-  const [mutationId,setMutationId]=useState("");
-  const [groupCorrectionId,setGroupCorrectionId]=useState("");
+  const [mutationId, setMutationId] = useState("");
+  const [groupCorrectionId, setGroupCorrectionId] = useState("");
+  const [customerId, setCustomerId] = useReturnState("order.customer", focus?.customerId || "");
+  const [query, setQuery] = useReturnState("order.query", focus?.query || "");
+  const [tab, setTab] = useReturnState("order.tab", "全部订单");
+  const [selectedId, setSelectedId] = useReturnState("order.selected", focus?.recordId || "");
+  const [showRecords, setShowRecords] = useReturnState("order.related", false);
+  const [showFacts, setShowFacts] = useReturnState("order.facts", false);
   const machineLabels = useMemo(() => buildMachineLabels(formal.data.machines), [formal.data.machines]);
-  const officeOrders = useMemo(() => formal.data.orderLines.map((line) => ({
+  const [includeHistory, setIncludeHistory] = useReturnState("order.history", Boolean(focus?.customerId || focus?.recordId));
+  const { readCollection } = formal.actions;
+  const currentState = formal.meta?.collections?.orderLines;
+  const syncedAt = currentState?.lastSyncedAt;
+  const token = formal.authState?.session?.accessToken;
+  useEffect(() => {
+    if (includeHistory && token) void readCollection("orderHistory", undefined, { reusePending: true });
+  }, [readCollection, includeHistory, syncedAt, token]);
+  const history = includeHistory && Array.isArray(formal.data.orderHistory);
+  const source = history ? formal.data.orderHistory : formal.data.orderLines;
+  const orderState = history ? formal.meta?.collections?.orderHistory : currentState;
+  const officeOrders = useMemo(() => source.filter(line => !customerId || line.customerId === customerId).map(line => ({
     ...line,
     customer: line.customerName || customerName(line.customerId),
     business: businessTypeFor(line),
     requirement: requirementFor(line),
     risk: riskFor(line),
     machine: line.machineId ? (machineLabels.get(line.machineId) || line.machineId) : "机台待确认",
-  })), [formal.data.orderLines, machineLabels]);
-  const [query, setQuery] = useState(focus?.query || "");
-  const [tab, setTab] = useState("全部订单");
-  const [selectedId, setSelectedId] = useState(focus?.recordId || officeOrders[0]?.id || "");
-  const [notice, setNotice] = useState("");
-  const rows = officeOrders.filter((order) => {
-    const queryMatch = !query.trim() || Object.values(order).flat().join(" ").toLowerCase().includes(query.trim().toLowerCase());
-    const tabMatch = orderTrackTabMatches(tab, order);
-    return queryMatch && tabMatch;
-  });
-  const selected = rows.find((order) => order.id === selectedId) || rows[0] || officeOrders[0];
+  })), [source, customerId, machineLabels]);
+  const keyword = query.trim().toLowerCase();
+  const matches = officeOrders.filter(order => !keyword || Object.values(order).flat().join(" ").toLowerCase().includes(keyword));
+  const rows = matches.filter(order => orderTrackTabMatches(tab, order));
+  const selected = selectOrder(rows, selectedId);
+  useEffect(() => {
+    if (!selectedId && selected) setSelectedId(selected.id);
+  }, [selectedId, selected, setSelectedId]);
   const timeline = useMemo(() => buildOrderTimeline(selected || {}), [selected]);
-  // 2026-11-08：整列都没有风险时隐藏"风险"列，避免一排"—"占宽
-  // 2026-11-08：按全部订单判断风险列是否存在，避免搜索后列数跳动
-  const hasRisk = officeOrders.some((order) => order.risk && order.risk !== "—");
+  const hasRisk = officeOrders.some(order => order.risk && order.risk !== "—");
+  const pending = currentState?.loading || orderState?.loading || orderState?.status === "unloaded" || (history && !orderState);
+  const stale = currentState?.stale || currentState?.error || orderState?.stale || orderState?.error;
+  const emptyText = pending ? "正在读取订单…" : stale ? "订单读取失败，请刷新重试"
+    : selectedId ? `未找到订单明细 ${selectedId}，请核对编号或权限`
+    : keyword || tab !== "全部订单" ? "没有符合条件的订单"
+    : customerId ? "未查到该客户的订单" : "服务器暂无订单";
+  const choose = id => { setSelectedId(id); setShowRecords(false); setShowFacts(false); };
   return <div className="business-workbench order-pool-workbench source-grounded-workbench">
     <section className="business-list-panel">
       <header className="business-panel-heading"><h1>订单跟踪</h1><StatusToneLegendRow /><WorkbenchHeadingActions countLabel={`${rows.length} / ${officeOrders.length} 条`} onRefresh={formal.actions.refreshAll} /></header>
-      <div className="order-pool-tools"><div className="business-subtabs" role="tablist">{ORDER_TRACK_TABS.map((item) => <button aria-selected={tab === item} key={item} onClick={() => setTab(item)} role="tab" type="button">{item}<b>{officeOrders.filter((order) => orderTrackTabMatches(item, order)).length}</b></button>)}</div><label><SearchOutlined /><input aria-label="订单池搜索" onChange={(event) => setQuery(event.target.value)} placeholder="客户 / 印刷内容 / 尺寸 / 订单号" value={query} /></label></div>
-      <div className={`track-ledger${hasRisk ? " with-risk" : ""}`} role="table" aria-label="订单池明细"><div className="track-row head" role="row"><span>客户</span><span>订单</span><span>情况</span><span>要求发货</span>{hasRisk ? <span>卡在哪</span> : null}</div><div className="business-table-body">{rows.length ? rows.map((order) => <button aria-pressed={selected?.id === order.id} className={`track-row${selected?.id === order.id ? " selected" : ""}`} key={order.id} onClick={() => { setSelectedId(order.id); setNotice(""); }} type="button"><strong title={order.customer}>{order.customer}</strong><span className="track-order" title={formatOrderLineText(order)}>{formatOrderLineText(order)}</span><span className="track-state"><StateText>{order.status}</StateText></span><span className="track-due">{order.latest && order.latest !== "待确认" ? order.latest : "未定"}</span>{hasRisk ? <span className="track-risk">{order.risk === "—" ? "" : order.risk}</span> : null}</button>) : <div className="business-empty"><FileTextOutlined /><strong>服务器暂无订单</strong><span>刷新后仍为空时，请先在「开单」中创建订单。</span></div>}</div></div>
+      {history && <div className="order-scope">
+        <span>{customerId ? `仅查看客户 ${officeOrders[0]?.customerName || ""}（${customerId}）· ` : ""}含历史订单</span>
+        <button type="button" onClick={() => { setCustomerId(""); setIncludeHistory(false); setQuery(""); setTab("全部订单"); choose(""); }}>返回日常订单</button>
+        {stale && <span role="alert">历史订单读取失败，刷新后再操作。</span>}
+      </div>}
+      <div className="order-pool-tools">
+        <div className="business-subtabs" role="tablist">{ORDER_TRACK_TABS.map(item =>
+          <button aria-selected={tab === item} key={item} onClick={() => { setTab(item); choose(""); }} role="tab" type="button">
+            {item}<b>{matches.filter(order => orderTrackTabMatches(item, order)).length}</b>
+          </button>)}</div>
+        <label><SearchOutlined /><input aria-label="订单池搜索" onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="客户 / 印刷内容 / 尺寸 / 订单号" value={query} /></label>
+      </div>
+      <div className={`track-ledger${hasRisk ? " with-risk" : ""}`} role="table" aria-label="订单池明细">
+        <div className="track-row head" role="row"><span>客户</span><span>订单</span><span>情况</span><span>要求发货</span>{hasRisk ? <span>卡在哪</span> : null}</div>
+        <div className="business-table-body">{rows.length ? rows.map(order =>
+          <button aria-pressed={selected?.id === order.id} className={`track-row${selected?.id === order.id ? " selected" : ""}`} key={order.id} onClick={() => choose(order.id)} type="button">
+            <strong title={order.customer}>{order.customer}</strong>
+            <span className="track-order" title={formatOrderLineText(order)}>{formatOrderLineText(order)}</span>
+            <span className="track-state"><StateText>{order.status}</StateText></span>
+            <span className="track-due">{order.latest && order.latest !== "待确认" ? order.latest : "未定"}</span>
+            {hasRisk ? <span className="track-risk">{order.risk === "—" ? "" : order.risk}</span> : null}
+          </button>) : <div role="status" className="business-empty"><FileTextOutlined /><strong>{emptyText}</strong></div>}</div>
+      </div>
     </section>
-    <aside className="business-detail-panel order-detail-panel track-detail"><header><strong>{selected ? selected.customer : "订单跟踪"}</strong><span>{selected ? `工序进度 · ${selected.orderNo || selected.id} · 第 ${timeline.position} / ${timeline.total} 步` : "选中左边一单看进度"}</span></header><div className="business-detail-scroll">{selected ? <><OrderTimeline timeline={timeline} /><details className="track-more"><summary>更多信息</summary><dl className="business-facts"><div><dt>完整订单明细号</dt><dd>{selected.id}</dd></div><div><dt>交付方式</dt><dd>{selected.fulfillment}</dd></div><div><dt>机台</dt><dd>{selected.machine}</dd></div><div><dt>库存状态</dt><dd>{selected.inventory}</dd></div><div><dt>金额</dt><dd>{money(selected.amount)}</dd></div></dl></details></> : <div className="business-empty"><FileTextOutlined /><strong>服务器暂无订单</strong></div>}{notice ? <div className="business-notice"><CheckCircleOutlined />{notice}</div> : null}</div><footer><button className="primary" disabled={!selected} onClick={() => selected && onNavigate(getOrderProgress(selected.status).target)} type="button">{selected ? getOrderProgress(selected.status).action : "进入生产任务"}</button><button className="secondary-button" disabled={!selected || Boolean(mutationId) || Boolean(groupCorrectionId) || formal.orderEntryWritePending || !["order.quantity.adjust","order.void"].some(p=>formal.permissionContext?.actionPermissions?.includes(p))} onClick={()=>selected.printingPriceGroup?.memberCount>1?setGroupCorrectionId(selected.id):setMutationId(selected.id)} type="button">{selected?.printingPriceGroup?.memberCount>1?"整组印刷更正":"修改数量 / 作废"}</button><button className="secondary-button" onClick={() => void formal.actions.refreshAll()} type="button">刷新服务器数据</button></footer></aside>{mutationId?<OrderMutationDialog orderLineId={mutationId} authState={formal.authState} onClose={()=>setMutationId("")} onSaved={formal.actions.refreshAll}/>:null}{groupCorrectionId?<Suspense fallback={<p role="status">正在读取整组更正…</p>}><OrderPrintGroupCorrectionDialog orderLineId={groupCorrectionId} authState={formal.authState} onClose={()=>setGroupCorrectionId("")} onSaved={formal.actions.refreshAll} onPendingChange={formal.actions.setOrderEntryWritePending}/></Suspense>:null}
+    <aside className="business-detail-panel order-detail-panel track-detail">
+      <header><strong>{selected ? selected.customer : "订单跟踪"}</strong>
+        {selected && <span>{[selected.productName || selected.product, formatOrderLineText(selected)].filter(Boolean).join(" · ")}</span>}
+        <span>{selected ? `${selected.id} · ${selected.status || "状态未记录"}` : "选中左边一单看进度"}</span>
+      </header>
+      <div className="business-detail-scroll" key={selected?.id}>
+        {selected ? <>
+          <details className="track-more" open={showFacts} onToggle={event => setShowFacts(event.currentTarget.open)}>
+            <summary>订单信息</summary>
+            <dl className="business-facts">
+              <div><dt>完整订单明细号</dt><dd>{selected.id}</dd></div>
+              <div><dt>交付方式</dt><dd>{selected.fulfillment}</dd></div>
+              <div><dt>机台</dt><dd>{selected.machine}</dd></div>
+              <div><dt>库存状态</dt><dd>{selected.inventory}</dd></div>
+              <div><dt>金额</dt><dd>{money(selected.amount)}</dd></div>
+            </dl>
+          </details>
+          {showRecords ? <OrderRelatedRecords line={selected} formal={formal} onNavigate={onNavigate} />
+            : timeline.closed ? <p className="order-route-caption">此单{selected.status}，流程已终止。仍可查阅历史关联记录。</p> : <>
+            <p className="order-route-caption">计划工序 · 按订单状态定位</p>
+            <OrderTimeline timeline={timeline} />
+          </>}
+        </> : <div className="business-empty"><FileTextOutlined /><strong>{rows.length ? emptyText : "暂无可查看的订单明细"}</strong></div>}
+      </div>
+      <footer>
+        {selected && <>
+          <button className="primary" aria-pressed={showRecords} onClick={() => setShowRecords(open => !open)} type="button">{showRecords ? "返回工序进度" : "查关联记录"}</button>
+          <button className="secondary-button" disabled={Boolean(timeline.closed || pending || stale || mutationId || groupCorrectionId || formal.orderEntryWritePending) || !["order.quantity.adjust", "order.void"].some(p => formal.permissionContext?.actionPermissions?.includes(p))}
+            onClick={() => selected.printingPriceGroup?.memberCount > 1 ? setGroupCorrectionId(selected.id) : setMutationId(selected.id)} type="button">
+            {selected.printingPriceGroup?.memberCount > 1 ? "整组印刷更正" : "修改数量 / 作废"}
+          </button>
+        </>}
+        <button className="secondary-button" onClick={() => void formal.actions.refreshAll()} type="button">刷新服务器数据</button>
+      </footer>
+    </aside>{mutationId?<OrderMutationDialog orderLineId={mutationId} authState={formal.authState} onClose={()=>setMutationId("")} onSaved={formal.actions.refreshAll}/>:null}{groupCorrectionId?<Suspense fallback={<p role="status">正在读取整组更正…</p>}><OrderPrintGroupCorrectionDialog orderLineId={groupCorrectionId} authState={formal.authState} onClose={()=>setGroupCorrectionId("")} onSaved={formal.actions.refreshAll} onPendingChange={formal.actions.setOrderEntryWritePending}/></Suspense>:null}
   </div>;
 }
 
@@ -1152,30 +1342,43 @@ export function FocusedProductionWorkspace({ formal, onNavigate, taskId, loadDet
   }
   const focusedFormal = { ...formal, data: { ...formal.data, productionTasks: [detail] } };
   const config = buildWorkspaceConfigs(focusedFormal)["production-tasks"];
-  return <GenericWorkspace key={taskId} config={{ ...config, onRefresh: () => setAttempt(value => value + 1) }} formal={focusedFormal} focusId={taskId} detailExtra={() => <ProductionPhotoReview key={`${taskId}:${detail.productionTask?.revision}:${getAuthWorkspaceIdentity(formal.authState)}:${JSON.stringify(formal.authState?.permissions?.actionPermissions)}`} detail={detail} authState={formal.authState} onSaved={() => refreshAfterProductionPhotoReview({ readTodos: () => formal.actions.readCollection("todos"), refreshDetail: () => setAttempt(value => value + 1) })} />} onNavigate={onNavigate} />;
+  return <GenericWorkspace key={taskId} config={{ ...config, extraAction: row => <OrderSource row={row} formal={formal} onNavigate={onNavigate} />, onRefresh: () => setAttempt(value => value + 1) }} formal={focusedFormal} focusId={taskId} detailExtra={selected => <><ProductionMaterials formal={formal} selected={selected} /><ProductionPhotoReview key={`${taskId}:${detail.productionTask?.revision}:${getAuthWorkspaceIdentity(formal.authState)}:${JSON.stringify(formal.authState?.permissions?.actionPermissions)}`} detail={detail} authState={formal.authState} onSaved={() => refreshAfterProductionPhotoReview({ readTodos: () => formal.actions.readCollection("todos"), refreshDetail: () => setAttempt(value => value + 1) })} /></>} onNavigate={onNavigate} />;
 }
 
 export function BusinessWorkspace({ formal, navId, onNavigate, productionFocusId = "", workspaceFocus = null }) {
   const focus = workspaceFocus?.navId === navId ? workspaceFocus : null;
   if (navId === "production-tasks" && productionFocusId) return <FocusedProductionWorkspace key={`${productionFocusId}:${getAuthWorkspaceIdentity(formal.authState)}`} formal={formal} onNavigate={onNavigate} taskId={productionFocusId} />;
-  if (["customer-statements", "print-devices"].includes(navId)) return <FinanceOperationsWorkspace key={navId} formal={formal} navId={navId} onNavigate={onNavigate} />;
+  if (["customer-statements", "print-devices"].includes(navId)) return <FinanceOperationsWorkspace key={focus?.token || navId} focus={focus} formal={formal} navId={navId} onNavigate={onNavigate} />;
   if (navId === "today") return <TodayWorkspace formal={formal} onNavigate={onNavigate} />;
   if (navId === "shared-todos") return <TodoWorkspace formal={formal} onNavigate={onNavigate} />;
   if (navId === "order-entry") return <OrderPricingEntryWorkspace key={`${getAuthWorkspaceIdentity(formal.authState)}:${formal.entryDraftId || "new"}`} formal={formal} onNavigate={onNavigate} />;
   if (navId === "order-pool") return <OrderPoolWorkspace key={focus?.token || "order-pool"} formal={formal} focus={focus} onNavigate={onNavigate} />;
   if (navId === "outbound-delivery") return <FulfillmentWorkspace key={focus?.token || "outbound-delivery"} focus={focus} formal={formal} onNavigate={onNavigate} />;
   if (navId === "supplier-month-end") return <SupplierSettlementWorkspace formal={formal} />;
-  if (navId === "inventory-query") return <FinishedGoodsInventoryWorkspace category="无纺布袋" formal={formal} onNavigate={onNavigate} title="无纺布袋库存" />;
-  if (navId === "laminated-inventory") return <FinishedGoodsInventoryWorkspace category="覆膜无纺布袋" formal={formal} onNavigate={onNavigate} title="覆膜袋库存" />;
-  if (navId === "sales-prices") return <SalesPriceWorkspace key={getAuthWorkspaceIdentity(formal.authState) || "sales-prices"} formal={formal} />;
-  if (navId === "general-prices" || navId === "spec-inventory") return <FinishedGoodsMasterWorkspace formal={formal} onNavigate={onNavigate} />;
-  if (navId === "payroll-attendance") return <PayrollAttendancePage authState={formal.authState} currentUser={formal.permissionContext?.user} permissionContext={formal.permissionContext} />;
+  if (navId === "inventory-query") return <FinishedGoodsInventoryWorkspace key={focus?.token || navId} focus={focus} category="无纺布袋" formal={formal} onNavigate={onNavigate} title="无纺布袋库存" />;
+  if (navId === "laminated-inventory") return <FinishedGoodsInventoryWorkspace key={focus?.token || navId} focus={focus} category="覆膜无纺布袋" formal={formal} onNavigate={onNavigate} title="覆膜袋库存" />;
+  if (navId === "sales-prices") return <SalesPriceWorkspace key={`${getAuthWorkspaceIdentity(formal.authState)}:${focus?.token || navId}`} focus={focus} formal={formal} />;
+  if (navId === "general-prices" || navId === "spec-inventory") return <FinishedGoodsMasterWorkspace key={focus?.token || navId} focus={focus} formal={formal} onNavigate={onNavigate} />;
+  if (navId === "payroll-attendance") return <PayrollAttendancePage authState={formal.authState} currentUser={formal.permissionContext?.user} permissionContext={formal.permissionContext}
+    key={focus?.token || navId} initialEmployeeId={focus?.recordId} initialMonth={formal.payrollMonth} onMonthChange={formal.setPayrollMonth} />;
   if (navId === "people-machines") return <PeopleMachinesWorkspace formal={formal} onNavigate={onNavigate} />;
   const configs = buildWorkspaceConfigs(formal);
   const config = configs[navId];
   if (!config) return <div className="business-missing"><WarningOutlined /><strong>当前 PC 代码没有这个独立页面</strong><span>{navId}</span></div>;
+  if (navId === "customer-records") {
+    config.onPrimary = row => onNavigate("order-pool", { customerId: row.id });
+    if (canVisit(formal, "customer-statements")) config.extraAction = row =>
+      <button type="button" className="secondary-button" disabled={!row} onClick={() => onNavigate("customer-statements", { customerId: row.id })}>查往来账</button>;
+  }
+  if (["production-tasks", "packing-labels"].includes(navId)) {
+    config.extraAction = row => <>
+      <OrderSource row={row} formal={formal} onNavigate={onNavigate} />
+      {navId === "packing-labels" && row?.orderLineId && canVisit(formal, "outbound-delivery")
+        ? <button className="secondary-button" type="button" onClick={() => onNavigate("outbound-delivery", { orderLineId: row.orderLineId })}>查看发货批次与实包</button> : null}
+    </>;
+  }
   return <GenericWorkspace key={focus?.token || navId} config={{ ...config, onRefresh: formal.actions.refreshAll }} focus={focus} onNavigate={onNavigate}
-    detailExtra={navId === "customer-records" ? selected => selected?.id ? <><CustomerProfilePanel key={`profile:${selected.id}:${getAuthWorkspaceIdentity(formal.authState)}`} authState={formal.authState} customerId={selected.id} onSaved={formal.actions.refreshAll} /><CustomerAddressPanel key={`${selected.id}:${getAuthWorkspaceIdentity(formal.authState)}`} authState={formal.authState} customerId={selected.id} /></> : null : navId === "packing-labels" ? selected => selected?.orderLineId ? <PhysicalPackagesPanel key={`${selected.id}:${getAuthWorkspaceIdentity(formal.authState)}`} formal={formal} orderLineId={selected.orderLineId}/> : null : navId === "production-tasks" ? selected => <><ProductionScheduleControls key={`${selected?.id || "empty"}:${selected?.sourceTask?.productionTask?.revision || 0}`} selected={selected} formal={formal} onSaved={formal.actions.refreshAll} /><EarlyShipmentPanel key={`early:${selected?.id || "empty"}:${selected?.sourceTask?.productionTask?.revision || 0}`} selected={selected} formal={formal} onSaved={formal.actions.refreshAll} />{selected?.sourceTask?.finishedGoodsPhoto?.attachmentId ? <ProductionPhotoReview key={`${selected.id}:${selected.sourceTask.productionTask?.revision}:${getAuthWorkspaceIdentity(formal.authState)}`} detail={selected.sourceTask} authState={formal.authState} onSaved={formal.actions.refreshAll} /> : null}</> : null} />;
+    detailExtra={navId === "customer-records" ? selected => selected?.id ? <><CustomerProfilePanel key={`profile:${selected.id}:${getAuthWorkspaceIdentity(formal.authState)}`} authState={formal.authState} customerId={selected.id} onSaved={formal.actions.refreshAll} /><CustomerAddressPanel key={`${selected.id}:${getAuthWorkspaceIdentity(formal.authState)}`} authState={formal.authState} customerId={selected.id} /></> : null : navId === "packing-labels" ? selected => selected?.orderLineId ? <PhysicalPackagesPanel key={`${selected.id}:${getAuthWorkspaceIdentity(formal.authState)}`} formal={formal} orderLineId={selected.orderLineId}/> : null : navId === "production-tasks" ? selected => <><ProductionMaterials formal={formal} selected={selected} /><ProductionScheduleControls key={`${selected?.id || "empty"}:${selected?.sourceTask?.productionTask?.revision || 0}`} selected={selected} formal={formal} onSaved={formal.actions.refreshAll} /><EarlyShipmentPanel key={`early:${selected?.id || "empty"}:${selected?.sourceTask?.productionTask?.revision || 0}`} selected={selected} formal={formal} onSaved={formal.actions.refreshAll} />{selected?.sourceTask?.finishedGoodsPhoto?.attachmentId ? <ProductionPhotoReview key={`${selected.id}:${selected.sourceTask.productionTask?.revision}:${getAuthWorkspaceIdentity(formal.authState)}`} detail={selected.sourceTask} authState={formal.authState} onSaved={formal.actions.refreshAll} /> : null}</> : null} />;
 }
 
 export { completedBusinessWorkspaceIds };

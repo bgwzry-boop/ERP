@@ -119,7 +119,7 @@ export function pendingSupplierAction(formal, record) {
   return request?.id && request.id === record?.reviewId ? request.kind : null;
 }
 
-export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
+export function SupplierSettlementActionPanel({ record, formal, onNotice, showReviewFacts = true }) {
   const action = nextSupplierSettlementAction(record);
   const totals = supplierPaymentTotals(record);
   const records = supplierPaymentRecords(record);
@@ -220,7 +220,7 @@ export function SupplierSettlementActionPanel({ record, formal, onNotice }) {
       <h3>下一步：{action.label}</h3>
       {periodEditor}
       {action.key === "review" ? <>
-        <SupplierReviewFacts record={record} />
+        {showReviewFacts ? <SupplierReviewFacts record={record} /> : null}
         {unresolvedRows.length ? <p role="status">有 {unresolvedRows.length} 条未匹配明细。请核对入库记录和供应商原单后重新上传，再标记一致。</p> : null}
         {unresolvedAdjustments.map((item) => <fieldset key={item.id}>
           <legend>{item.label || item.typeLabel}待核对</legend>
@@ -274,19 +274,23 @@ function SupplierPeriodFields({ disabled, value, onChange }) {
   </fieldset>;
 }
 
-function SupplierReviewFacts({ record }) {
-  return <details>
+export function SupplierReviewFacts({ record, renderSource, detailsRef }) {
+  return <details ref={detailsRef}>
     <summary>明细和扣项</summary>
+    {!record.rows?.length && !record.adjustments?.length ? <p>本单未保存明细和扣项。</p> : null}
     <ul>{(record.rows ?? []).map((row) => <li key={row.id}>
+      {row.sourceRow > 0 ? `${row.sourceSheet || ""}第 ${row.sourceRow} 行 · ` : ""}
       <strong>{row.documentNo || row.batchNo || row.productName || row.id}</strong>
-      {` ${row.documentDate || "日期待核对"} · ${row.color || ""} ${row.spec || ""} ${row.rollLabel || ""} · ${yuan(row.amount)}`}
+      {" "}{[row.documentDate || "日期待核对", row.color, row.spec, row.rollLabel, yuan(row.amount)].filter(Boolean).join(" · ")}
       {row.matchingStatus !== "matched" && !row.sourceReturnInboundId && row.matchReasons?.length ? ` ${row.matchReasons.join("、")}` : ""}
       {` ${row.sourceReturnInboundId ? `关联退货单 ${row.sourceReturnInboundId}` : row.matchingStatus === "matched" ? `已匹配${row.matchedInboundId ? ` ${row.matchedInboundId}` : ""}` : "待匹配 / 核对"}`}
+      {renderSource?.(row)}
     </li>)}</ul>
     <ul>{(record.adjustments ?? []).map((item) => <li key={item.id}>
       <strong>{item.label || "扣项"}</strong> {formatSupplierStatementAdjustment(item)}
       {item.calculationStatus === "different" ? ` 票面 ${yuan(item.supplierReportedAmount)}，计算 ${yuan(item.calculatedAmount)}` : ""}
       {item.adjustmentType === "statement_control" ? " 合计核对，不计入应付" : ""}
+      {item.sourceReturnInboundId || item.adjustmentType === "return_adjustment" ? renderSource?.(item) : null}
     </li>)}</ul>
     {(record.issues ?? []).length ? <ul>{record.issues.map((item, index) => <li key={item.id || index}>{item.message}</li>)}</ul> : null}
   </details>;

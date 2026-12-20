@@ -13,6 +13,7 @@ import {
   normalizeSalesPriceSizeKey,
 } from "../../../../shared/pricing/factorySalesPriceList.js";
 import { LARGE_MACHINE_PRINT_TIERS, MANUAL_PRINT_UNIT_PRICES } from "../../../../shared/largeMachinePrintPricing.js";
+import { matchesSpecSearch, priceSpecId, specLabel } from "../../../../shared/finishedGoodsSpec.js";
 import { hasEffectivePermission } from "./navigation.js";
 import "./sales-prices.css";
 
@@ -78,7 +79,9 @@ const seedDraft = () => ({
   changeSummary: `按${SALES_PRICE_LIST_SOURCE}建立`,
 });
 
-export function SalesPriceWorkspace({ formal }) {
+export function SalesPriceWorkspace({ formal, focus }) {
+  const [specId, setSpecId] = useState(focus?.specId || "");
+  const [query, setQuery] = useState("");
   const permissionContext = formal.permissionContext || {};
   const authState = formal.authState;
   const operatorId = permissionContext.user?.userId;
@@ -146,6 +149,16 @@ export function SalesPriceWorkspace({ formal }) {
   };
 
   const editing = Boolean(draft);
+  // Filtering affects only the read-only projection. Saving always sends the entire version.
+  const filtering = !editing && Boolean(specId || query.trim());
+  const visibleItems = filtering ? shown?.items.filter(item =>
+    (!specId || priceSpecId(item) === specId) && matchesSpecSearch(query, [item.label, item.styleKey, item.sizeKey])
+  ) : shown?.items;
+  const sections = filtering ? SECTIONS.flatMap(section => {
+    const columns = section.columns.filter(column => visibleItems?.some(item =>
+      item.category === section.key && item.styleKey === column.styleKey));
+    return columns.length ? [{ ...section, columns }] : [];
+  }) : SECTIONS;
   return <div className="sales-price-workbench">
     <section className="sales-price-main" aria-label="销售价格">
       <header className="sales-price-head">
@@ -164,17 +177,24 @@ export function SalesPriceWorkspace({ formal }) {
       {state.error ? <div className="sales-price-error" role="alert">{state.error}</div> : null}
       {data?.conflict ? <div className="sales-price-error" role="alert">库里同时有两个生效的价格表，开单会拒绝自动套价，请联系技术处理。</div> : null}
       {state.loading && !data ? <div className="sales-price-empty"><strong>正在读取销售价格…</strong></div> : null}
-      {!state.loading && !shown ? <div className="sales-price-empty">
+      {!state.loading && !state.error && !shown ? <div className="sales-price-empty">
         <strong>还没有销售价格表</strong>
         <span>开单暂时不能自动套价。{canEdit ? `可以先按「${SALES_PRICE_LIST_SOURCE}」原样建立，核对无误后保存。` : "请负责人先建立价格表。"}</span>
         {canEdit ? <button className="primary" onClick={() => startEdit(true)} type="button"><PlusOutlined />按 2026-10-28 价目表建立</button> : null}
       </div> : null}
+      {shown && !editing ? <div className="price-find">
+        <input type="search" aria-label="销售价格搜索" placeholder="搜索尺寸或品名" value={query} onChange={event => setQuery(event.target.value)} />
+        {specId ? <strong>{specLabel(specId)}</strong> : null}
+        <span>{visibleItems.length} 个价格</span>
+        {filtering ? <button type="button" onClick={() => { setQuery(""); setSpecId(""); }}>查看全部价格</button> : null}
+      </div> : null}
       {shown ? <div className="sales-price-scroll">
         {editing ? <label className="sales-price-summary"><b>改价说明</b><input aria-label="改价说明" maxLength={200} onChange={(event) => setDraft((value) => ({ ...value, changeSummary: event.target.value }))} placeholder="比如：裸布竖中号涨到 0.42" value={draft.changeSummary} /></label> : null}
         {editing ? <div className={`sales-price-changes${changes.length ? "" : " none"}`} aria-live="polite">{changes.length ? <><b>这次改了 {changes.length} 处</b>{changes.slice(0, 8).map((change) => <span key={change.text}>{change.text}</span>)}{changes.length > 8 ? <span>…等 {changes.length} 处</span> : null}</> : "还没有改动"}</div> : null}
+        {filtering && !visibleItems.length ? <p className="sales-price-hint" role="status">{specId && !query.trim() ? "当前价目表未收录此规格。" : "没有符合条件的销售价格。"}</p> : null}
         <div className="sales-price-grid">
-          {SECTIONS.map((section) => <PriceSection key={section.key} editing={editing} items={shown.items} onAddCell={addCell} onAddRow={addRow} onRemove={removeItem} onUpdate={updateItem} original={current?.items ?? []} section={section} />)}
-          <section className="sales-price-card" aria-label="加长提手和加扣子">
+          {sections.map((section) => <PriceSection key={section.key} editing={editing} items={visibleItems} onAddCell={addCell} onAddRow={addRow} onRemove={removeItem} onUpdate={updateItem} original={current?.items ?? []} section={section} />)}
+          {!filtering ? <><section className="sales-price-card" aria-label="加长提手和加扣子">
             <header><h2>加长手提另加</h2><small>元/个 · 没写长度按最短一档</small></header>
             <div className="sales-price-chips">{shown.rules.handleAddons.map((rule, index) => <span className="sales-price-chip" key={index}>
               {editing ? <><input aria-label={`加长提手第 ${index + 1} 档长度`} inputMode="numeric" onChange={(event) => updateRule({ handleAddons: draft.rules.handleAddons.map((item, i) => (i === index ? { ...item, lengthCm: event.target.value } : item)) })} value={rule.lengthCm} />cm +<input aria-label={`${rule.lengthCm}cm 提手加价`} inputMode="decimal" onChange={(event) => updateRule({ handleAddons: draft.rules.handleAddons.map((item, i) => (i === index ? { ...item, addon: event.target.value } : item)) })} value={rule.addon} /><button aria-label={`删除 ${rule.lengthCm}cm 这一档`} onClick={() => updateRule({ handleAddons: draft.rules.handleAddons.filter((_, i) => i !== index) })} type="button">×</button></> : <>{rule.lengthCm}cm <b>+{money(rule.addon)}</b></>}
@@ -189,7 +209,7 @@ export function SalesPriceWorkspace({ formal }) {
             <p className="sales-price-rule">手工：单面 <b>{MANUAL_PRINT_UNIT_PRICES.single}</b>，双面 <b>{MANUAL_PRINT_UNIT_PRICES.double}</b>（版费另收）</p>
             <div className="sales-price-tiers" role="table" aria-label="机印分档">{LARGE_MACHINE_PRINT_TIERS.map((tier) => <div key={tier.label} role="row"><span role="cell">{tier.label}</span><b role="cell">{tier.unitPrice}</b></div>)}</div>
             <p className="sales-price-hint">机印按下单数量定档，单面、双面同价。来料加工只收丝印费，按丝印工报的实际产量收。印刷价改动请找技术。</p>
-          </section>
+          </section></> : null}
         </div>
       </div> : null}
     </section>
@@ -199,7 +219,10 @@ export function SalesPriceWorkspace({ formal }) {
         <div><strong>第 {version.versionNo} 版</strong><span>{version.status === "active" && version.id === current?.id ? "生效中" : "已停用"}</span></div>
         <small>{dateText(version.effectiveFrom)}{version.createdByName ? ` · ${version.createdByName}` : ""}</small>
         {version.changeSummary ? <p>{version.changeSummary}</p> : null}
-        <ul>{version.changes.slice(0, 6).map((change) => <li key={change.text}>{change.text}</li>)}{version.changes.length > 6 ? <li>…共 {version.changes.length} 处</li> : null}</ul>
+        <ul>{version.changes.slice(0, 6).map((change, index) => <li key={index}>{change.text}</li>)}</ul>
+        {version.changes.length > 6 ? <details><summary>其余 {version.changes.length - 6} 处变动</summary>
+          <ul>{version.changes.slice(6).map((change, index) => <li key={index}>{change.text}</li>)}</ul>
+        </details> : null}
       </article>) : <p className="sales-price-hint">还没有改价记录。</p>}</div>
     </aside>
   </div>;

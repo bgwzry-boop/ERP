@@ -68,3 +68,8 @@
   .sales-price-history { max-height: 260px; }
   .sales-price-head { flex-wrap: wrap; }
 }
+
+.price-find { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.price-find input { flex: 1 1 180px; min-width: 0; max-width: 380px; min-height: 36px; padding: 0 10px; border-radius: var(--erp-radius-sm); border: 1px solid var(--erp-control-border); }
+.price-find span { color: var(--erp-text-muted); font-variant-numeric: tabular-nums; }
+.price-find button, .sales-price-history-list summary { min-height: 32px; padding: 6px 0; background: transparent; border: none; color: var(--erp-accent); cursor: pointer; }

@@ -3992,7 +3992,7 @@ Current price/size table:
 | 无纺布袋 | 40×32×10 | 0.37 | extended handle 0.40 |
 | 无纺布袋 | 45×37×10 | 0.47 | extended handle 0.50 |
 | 无纺布袋 | 50×40×12 | 0.60 | extended handle 0.63 |
-| 覆膜无纺布袋 | 30×27×10 | 0.60 | metallic 0.63 |
+| 覆膜无纺布袋 | 30×37×10 | 0.60 | metallic 0.63 |
 | 覆膜无纺布袋 | 32×25×10 | 0.45 | metallic 0.49 |
 | 覆膜无纺布袋 | 40×30×10 | 0.58 | metallic 0.62 |
 | 覆膜无纺布袋 | 45×35×10 | 0.72 | metallic 0.76 |
@@ -4021,7 +4021,8 @@ Category and allowed-size notes:
 - Current 小狗袋 sizes: `25×23×8`, `30×27×10`, `35×32×10`, `40×35×12`, `50×40×12`.
 - Current 喜字袋 sizes: `25×30×10`, `30×37×10`, `35×41×12`.
 - Current 福字袋 sizes: `25×30×10`, `30×37×10`, `35×41×12`, plus `30×30` for 福字袋 only.
-- Current 覆膜无纺布袋 price-table sizes: `30×27×10`, `32×25×10`, `40×30×10`, `45×35×10`, `50×40×12`, with ordinary and metallic prices.
+- On 2026-12-20 the owner confirmed `30×37×10 cm` for both standard and metallic medium portrait laminated bags. The bear/dog range keeps its separate `30×27×10 cm` size. Prices, historical orders and inventory movements stay unchanged.
+- Current 覆膜无纺布袋 price-table sizes include `30×37×10`, `32×25×10`, `40×30×10`, `45×35×10`, `50×40×12`, with ordinary and metallic prices.
 
 ## Bag Cost And Gross-Margin Estimate
 
@@ -4118,8 +4119,8 @@ Current size-to-body-fabric-width table. Actual size is recorded as `width*heigh
 | 小熊35*32*10 | 35*32*10 | 80cm | 47cm |
 | 小熊小狗40*35*12 | 40*35*12 | 88cm | 54cm |
 | 小熊50*40*12 | 50*40*12 | 98cm | 64cm |
-| 覆膜30*27*10 | 30*27*10 | 70cm | 42cm |
-| 覆膜金银30*27*10 | 30*27*10 | 70cm | 42cm |
+| 覆膜30*37*10 | 30*37*10 | 90cm | 42cm |
+| 覆膜金银30*37*10 | 30*37*10 | 90cm | 42cm |
 | 覆膜32*25*10 | 32*25*10 | 66cm | 44cm |
 | 覆膜金银32*25*10 | 32*25*10 | 66cm | 44cm |
 | 覆膜40*30*10 | 40*30*10 | 76cm | 52cm |

@@ -35,7 +35,7 @@ export function resolveTodoWorkspaceLink(todo, permissionContext) {
     navId, label: `打开${item.label}记录`, reason: '', disabled: false,
     fulfillmentId: String(todo.resolvedRefId).trim(),
   };
-  return { navId, label: `打开${item.label}列表`, reason: '', disabled: false };
+  return { navId, label: `打开${item.label}记录`, reason: '', disabled: false, recordId: String(todo.resolvedRefId).trim() };
 }
 
 // 日期、提醒是否已到期由服务端按工厂时区判定。

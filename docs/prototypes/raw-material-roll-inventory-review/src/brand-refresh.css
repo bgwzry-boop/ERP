@@ -92,7 +92,7 @@
 
 /* ---------- 面板与标题 ---------- */
 .app-shell .business-workbench { gap: 16px; padding-top: 8px; grid-template-columns: minmax(0, 1fr) minmax(280px, 372px); }
-.app-shell .business-table { min-width: 0; overflow: auto; }
+.app-shell .business-table { min-width: 0; overflow: auto; grid-template-rows: auto minmax(0, 1fr); }
 .app-shell :is(.business-list-panel, .business-detail-panel, .entry-main-panel, .entry-validation) {
   border-color: var(--erp-border);
   border-radius: var(--erp-radius-lg);
@@ -114,7 +114,7 @@
 .app-shell .business-filter-row > button { min-height: 40px; min-width: 76px; padding: 0 12px; border-radius: var(--erp-radius-md); white-space: nowrap; }
 
 /* ---------- 表格 ---------- */
-.app-shell .business-head { min-height: 44px; padding-inline: 20px; color: var(--erp-text-muted); font-size: 13px; font-weight: 600; }
+.app-shell .business-row.business-head { min-height: 44px; padding-inline: 20px; color: var(--erp-text-muted); font-size: 13px; font-weight: 600; }
 .app-shell .business-row { min-height: 60px; padding-inline: 20px; border-bottom-color: var(--erp-border-subtle); font-size: 14px; font-variant-numeric: tabular-nums; }
 .app-shell button.business-row:hover { background: var(--erp-surface-subtle); }
 .app-shell .business-row.selected,

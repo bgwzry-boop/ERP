@@ -10,6 +10,7 @@ const catalog = createMiniappCatalogPolicy({
   priceItems: [
     { id: "PRICE-PLAIN-3037", size: "30×38×10", handleType: "regular", styleKey: "stock_plain", bagPrice: 0.34 },
     { id: "PRICE-FU-3037", size: "30×37×10", handleType: "regular", styleKey: "fu", bagPrice: 0.42 },
+    { id: "PRICE-LAMINATED-3037", sizeKey: "30*37*10", handleType: "regular", styleKey: "覆膜袋", bagPrice: 0.63 },
     { id: "PRICE-LAMINATED-4030", size: "40×30×10", handleType: "regular", styleKey: "laminated_plain", bagPrice: 0.77 },
   ],
   colors: [],
@@ -48,6 +49,11 @@ assert.equal(vertical3037.price, 0.34, "30×38 ERP alias must project to custome
 assert.equal(vertical3037.priceConfigured, true);
 assert.equal(catalog.regularSizes.find((item) => item.id === "25x32x10").priceConfigured, false);
 assert.equal(catalog.laminatedSizes.find((item) => item.id === "l40x30x10").price, 0.77);
+const laminatedMedium = catalog.laminatedSizes.find((item) => item.id === "l30x37x10");
+assert.equal(laminatedMedium.label, "30×37×10");
+assert.equal(laminatedMedium.price, 0.63);
+assert.ok(!catalog.laminatedSizes.some((item) => item.label === "30×27×10"));
+assert.ok(catalog.printedPatterns.find((item) => item.id === "dog").sizes.some((item) => item.label === "30×27×10"));
 assert.equal(catalog.printedPatterns.find((item) => item.id === "fu").sizes.find((item) => item.id === "fu30x37x10").price, 0.42);
 
 const angola = catalog.colors.fashion.find((item) => item.id === "angola-coffee");

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { canVisit } from "./WorkspaceLinks.jsx";
 import { listOfficeInventoryLedgerEntries } from "../../../../src/services/officeInventoryApiClient.js";
 import { inventoryLedgerQuantityLabel } from "../../../../src/domain/inventoryLedgerQuantityLabel.js";
 
@@ -7,6 +8,28 @@ function displayLedgerTime(value) {
   if (!value || !/(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return "未记录有效时间";
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? ledgerTime.format(date) : "未记录有效时间";
+}
+
+// Only include source types whose writer stores an actual target record id.
+// A production report id, for example, is not the production task id.
+const shipmentSources = new Set([
+  "fulfillment_note_print", "fulfillment_pickup", "fulfillment_pickup_legacy", "warehouse_physical_outbound",
+  "warehouse_physical_outbound_legacy", "fulfillment_complete", "fulfillment_complete_legacy", "fulfillment_cancel",
+  "fulfillment_cancel_note_print_return", "fulfillment_note_correction_return", "fulfillment_note_correction",
+]);
+const orderSources = new Set(["order_confirm", "order_line", "order_line_quantity_adjustment", "order_line_void"]);
+
+function LedgerSource({ entry, onNavigate, permissions, onError }) {
+  if (!entry.sourceId || !onNavigate) return null;
+  let target;
+  if (shipmentSources.has(entry.sourceType)) target = ["outbound-delivery", "查看来源出库记录"];
+  if (orderSources.has(entry.sourceType)) target = ["order-pool", "查看来源订单"];
+  if (entry.sourceType === "packing_complete") target = ["packing-labels", "查看来源打包任务"];
+  if (!target || !canVisit({ permissionContext: permissions }, target[0])) return null;
+  return <button className="secondary-button" type="button" data-return-trigger={`stock-source-${entry.ledgerId}`} onClick={async () => {
+    onError("");
+    if (await onNavigate(target[0], { recordId: entry.sourceId }) === false) onError("当前账号无法打开来源记录，请核对权限。");
+  }}>{target[1]}</button>;
 }
 
 export function FinishedInventoryLedger({ authState, inventoryItemId, onNavigate, initialPage = 1, onPageChange }) {
@@ -49,10 +72,7 @@ function Ledger({ authState, inventoryItemId, onNavigate, initialPage, onPageCha
           <div style={{ gridColumn: "1 / -1" }}><dt>原因</dt><dd>{entry.reason || "未记录"}</dd></div>
           <div style={{ gridColumn: "1 / -1" }}><dt>来源编号</dt><dd>{entry.sourceId || "未记录"}</dd></div>
         </dl>
-        {entry.sourceType === "fulfillment_cancel" && entry.sourceId && onNavigate ? <button className="secondary-button" type="button" onClick={() => {
-          setNavigationError("");
-          if (onNavigate("outbound-delivery", { fulfillmentId: entry.sourceId }) === false) setNavigationError("当前账号无法进入出库交付，请核对页面权限。");
-        }}>查看来源出库记录</button> : null}
+        <LedgerSource entry={entry} onNavigate={onNavigate} permissions={authState?.permissions} onError={setNavigationError} />
       </article>)}
       <p>第 {page} 页 · 共 {current.total} 条</p>
     </>}

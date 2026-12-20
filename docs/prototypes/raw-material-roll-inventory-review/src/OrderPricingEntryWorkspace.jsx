@@ -336,6 +336,27 @@ function OrderPricingEditor({
     setRows((current) => current.map((line) => ({ ...line, [key]: value })));
   };
   const [expandedRows, setExpandedRows] = useState([]);
+  const [reviewCollapsed, setReviewCollapsed] = useState(false);
+  const editor = useRef(null);
+  const focusMissing = (index, field) => {
+    if (index < 0) {
+      editor.current?.querySelector("#pricing-customer-input")?.focus();
+      return;
+    }
+    const lineId = rows[index]?.id;
+    const isArtwork = field.startsWith("稿件");
+    if (isArtwork) setExpandedRows(current => current.includes(lineId) ? current : [...current, lineId]);
+    requestAnimationFrame(() => {
+      const row = editor.current?.querySelectorAll(".pricing-line-row")[index];
+      if (!row || row.dataset.lineId !== String(lineId)) return;
+      const label = isArtwork ? "稿件状态" : ({ "印刷内容/品名": "印刷内容", "印刷颜色": "印色" }[field] || field);
+      const target = field === "人工复核" ? row.querySelector(".pricing-field-review button:enabled")
+        : row.querySelector(`[aria-label="第${index + 1}行${label}"]:enabled`);
+      const control = target || row.querySelector(".pricing-more");
+      control?.focus({ preventScroll: true });
+      control?.scrollIntoView({ block: "center", inline: "nearest" });
+    });
+  };
   const [pickedCustomer, setPickedCustomer] = useState(
     initial?.pickedCustomer ?? null,
   );
@@ -751,6 +772,8 @@ function OrderPricingEditor({
       !/已交付|已完成|已作废|取消/u.test(line.status || ""),
   );
   const missing = rows.some((line) => missingQuoteFields(line, locked).length > 0);
+  const canCollapseReview = !quote && !locked;
+  const reviewHidden = canCollapseReview && reviewCollapsed;
   const multipleCustomers = customerIdsOf(rows.filter(line => !line.excludedFromConfirmation)).length > 1;
   // Lines converted from a hold use the held stock; only the server can judge them, and it
   // answers ORDER_SHORTAGE_DECISION_REQUIRED if the hold no longer covers them.
@@ -808,10 +831,10 @@ function OrderPricingEditor({
 
   return (
     <div
-      className="order-pricing-entry source-grounded-workbench"
+      className={`order-pricing-entry source-grounded-workbench${reviewHidden ? " review-collapsed" : ""}`}
       aria-label="订单录入与正式报价"
     >
-      <section className="pricing-editor" aria-label="订单录入明细">
+      <section className="pricing-editor" ref={editor} aria-label="订单录入明细">
         <header className="pricing-heading">
           <div>
             <h1>开单</h1>
@@ -824,14 +847,15 @@ function OrderPricingEditor({
               ))}
             </ol>
           </div>
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={newOrderBlocked}
-            onClick={() => onNavigate("order-pool")}
-          >
-            查看订单跟踪
-          </button>
+          <div className="pricing-heading-tools">
+            {canCollapseReview && <button type="button" aria-controls="pricing-review" aria-expanded={!reviewHidden}
+              onClick={() => setReviewCollapsed(value => !value)}>
+              {reviewHidden ? "展开报价核对" : "收起报价核对"}
+            </button>}
+            <button type="button" className="secondary-button" disabled={newOrderBlocked} onClick={() => onNavigate("order-pool")}>
+              查看订单跟踪
+            </button>
+          </div>
         </header>
         <section className="pricing-source">
           <div>
@@ -915,7 +939,7 @@ function OrderPricingEditor({
                 <span />
                 <span>分类</span>
                 <span>印刷内容</span>
-                <span>规格（宽×高×侧）</span>
+                <span title="宽×高×侧">规格（cm）</span>
                 <span>袋色</span>
                 <span>印色</span>
                 <span>印刷面</span>
@@ -928,7 +952,7 @@ function OrderPricingEditor({
               const open = expandedRows.includes(line.id);
               const tags = lineStatusTags(line, rows, overrides[line.id], quotedStockChecks.get(line.id));
               return (
-              <fieldset key={line.id} disabled={editingLocked || locked} className={open ? "pricing-line-row open" : "pricing-line-row"}>
+              <fieldset key={line.id} data-line-id={line.id} disabled={editingLocked || locked} className={open ? "pricing-line-row open" : "pricing-line-row"}>
                 <legend className="pricing-sr">第 {index + 1} 行</legend>
                 <div className="pricing-line-main">
                   <span className="pricing-line-no">{index + 1}</span>
@@ -963,6 +987,7 @@ function OrderPricingEditor({
                     <span className="pricing-sr">规格（宽×高×侧）</span>
                     <input
                       aria-label={`第${index + 1}行规格`}
+                      className={!line.size || line.size === "待确认" ? "pricing-missing" : undefined}
                       value={line.size || ""}
                       onChange={(e) => update(index, "size", e.target.value)}
                     />
@@ -971,7 +996,7 @@ function OrderPricingEditor({
                     <span className="pricing-sr">袋身颜色</span>
                     <input
                       aria-label={`第${index + 1}行袋身颜色`}
-                      className={line.color || line.bagColor ? undefined : "pricing-missing"}
+                      className={["", "待确认"].includes(String(line.color || line.bagColor || "").trim()) ? "pricing-missing" : undefined}
                       placeholder="待填"
                       value={line.color || line.bagColor || ""}
                       onChange={(e) => update(index, "color", e.target.value)}
@@ -1064,7 +1089,10 @@ function OrderPricingEditor({
                     </select>
                   </label>
                   <span className="pricing-line-tags">
-                    {tags.map((tag) => <b key={tag.text} className={`pricing-tag ${tag.tone}`}>{tag.text}</b>)}
+                    {tags.map(tag => tag.fields ? <button key="missing" type="button" className="pricing-tag warn"
+                      title={tag.fields.join("、")} aria-label={`第${index + 1}行缺${tag.fields.length}项，定位到${tag.fields[0]}`}
+                      onClick={() => focusMissing(index, tag.fields[0])}>{tag.text}</button>
+                      : <b key={tag.text} className={`pricing-tag ${tag.tone}`}>{tag.text}</b>)}
                   </span>
                   <button
                     type="button"
@@ -1466,7 +1494,7 @@ function OrderPricingEditor({
         busy={!!busy} pending={pendingKind === "拆单确认"} notice={pendingKind === "拆单确认" ? notice : ""}
         canConfirm={canConfirmOrder && !!splitPlan.canConfirm && !missing && (locked || (!!quote && acknowledge))}
         onClose={() => { if (!busy && !pendingKind) { setSplitPlan(null); requestAnimationFrame(() => splitTrigger.current?.focus()); } }} onConfirm={() => void confirmSplit()} /> : null}
-      <aside className="pricing-review">
+      <aside id="pricing-review" className="pricing-review" hidden={reviewHidden}>
         <header>
           <h3>{locked ? "小程序锁价订单" : "正式报价核对"}</h3>
         </header>
@@ -1478,24 +1506,26 @@ function OrderPricingEditor({
               {/* 负责人 2026-11-05：只列还差什么。客户整单一次，不再每行都写「缺少客户」。价格只以服务器正式报价为准，这里不预估金额。 */}
               <h4 className="pricing-precheck-title">还差什么</h4>
               <ul className="pricing-precheck" aria-label="待报价明细">
-                {rows.some((line) => !line.customerId) ? (
-                  <li className="needs-attention"><span><b>客户</b>还没选（整单选一次）</span></li>
-                ) : null}
+                {rows.some(line => missingQuoteFields(line).includes("客户")) && (
+                  <li className="needs-attention">
+                    <button type="button" disabled={editingLocked} onClick={() => focusMissing(-1, "客户")}>选择整单客户</button>
+                  </li>
+                )}
                 {rows.map((line, index) => {
-                  const lacks = missingQuoteFields(line).filter((item) => item !== "客户");
+                  const lacks = missingRowFields(line);
                   return lacks.length ? (
                     <li key={line.id ?? index} className="needs-attention">
                       <span>第 {index + 1} 行 · {[line.size, line.color || line.bagColor].filter(Boolean).join(" ") || "规格待填"}</span>
-                      <strong>缺少{lacks.join("、")}</strong>
+                      <div className="pricing-field-links">
+                        <strong>缺少</strong>
+                        {lacks.map(field => <button key={field} type="button" disabled={editingLocked}
+                          aria-label={`定位第${index + 1}行${field}`} onClick={() => focusMissing(index, field)}>
+                          {field.startsWith("稿件") ? "稿件" : field}
+                        </button>)}
+                      </div>
                     </li>
                   ) : null;
                 })}
-                {rows.map((line, index) => printSideMissing(line) ? (
-                  <li key={`side-${line.id ?? index}`} className="needs-attention">
-                    <span>第 {index + 1} 行 · 印刷面</span>
-                    <strong>请选双面相同还是双面不同（点「更多」）</strong>
-                  </li>
-                ) : null)}
                 {!missing ? <li><span>{rows.length} 行计价明细已齐全</span><strong>待报价</strong></li> : null}
               </ul>
               <p className="pricing-precheck-hint">
@@ -1622,12 +1652,10 @@ function commonValue(rows, key, fallback) {
 // 明细行右边的状态：缺什么、库存、印刷信息、改价、跟整单不同的交付。客户在表头，不在这里提示。
 function lineStatusTags(line, rows, lineOverride, stockCheck) {
   const tags = [];
-  const lacks = missingQuoteFields(line).filter((item) => item !== "客户");
-  if (lacks.length) tags.push({ tone: "warn", text: `${lacks.join("、")}待填` });
+  const lacks = missingRowFields(line);
+  if (lacks.length) tags.push({ tone: "warn", text: `缺${lacks.length}项`, fields: lacks });
   if (stockCheck?.inventory.startsWith("缺货")) tags.push({ tone: "warn", text: `现货 ${stockCheck.stockQty} 个 · 缺 ${stockCheck.shortageQty} 个` });
   else if (stockCheck && !lacks.length) tags.push({ tone: stockCheck.inventory === "可用" ? "ok" : "warn", text: stockCheck.inventory });
-  if (privatePrint(line) && ["", "待确认"].includes(String(line.printColor ?? "").trim())) tags.push({ tone: "info", text: "印刷颜色待填" });
-  if (printSideMissing(line)) tags.push({ tone: "warn", text: "印刷面待选" });
   if (lineOverride?.enabled) tags.push({ tone: "info", text: "本单改价" });
   const fulfillment = commonValue(rows, "fulfillment", "自提");
   const latest = commonValue(rows, "latest", "");
@@ -1912,6 +1940,13 @@ function OrderCustomerHeader({ authState, operatorId, disabled, rows, picked, on
 // 负责人 2026-11-08：印刷面要选单面印刷、双面相同或双面不同；只写了「双面」的要提醒补全。
 function printSideMissing(line) {
   return privatePrint(line) && !["单面", "双面", "双面不同"].includes(String(line.printSide ?? "").trim());
+}
+
+function missingRowFields(line) {
+  const fields = new Set(missingQuoteFields(line).filter(field => field !== "客户"));
+  if (privatePrint(line) && ["", "待确认"].includes(String(line.printColor ?? "").trim())) fields.add("印刷颜色");
+  if (printSideMissing(line)) fields.add("印刷面");
+  return [...fields];
 }
 
 function missingQuoteFields(line, locked = false) {

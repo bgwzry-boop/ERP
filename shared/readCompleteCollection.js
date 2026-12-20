@@ -22,9 +22,11 @@ export async function readCompleteCollection(readPage, { pageSize = 200, maxPage
       expectedTotal = total;
       first ??= result;
       for (const item of batch) {
-        const identity = item.id ?? item.orderLineId ?? item.draftId ?? item.todoId ?? item.inventoryItemId
-          ?? item.fulfillmentId ?? item.statementId ?? item.customerId ?? item.reviewId ?? item.productionTaskId
-          ?? item.packingTaskId ?? item.printJobId ?? item.printDeviceId ?? item.employeeId ?? item.machineId;
+        // A single order line can legitimately have multiple workshop tasks and delivery batches.
+        const identity = item.id ?? item.packingTaskId ?? item.productionTaskId ?? item.fulfillmentId
+          ?? item.orderLineId ?? item.draftId ?? item.todoId ?? item.inventoryItemId
+          ?? item.statementId ?? item.customerId ?? item.reviewId ?? item.printJobId
+          ?? item.printDeviceId ?? item.employeeId ?? item.machineId;
         // Rows without stable identities are still checked by full content;
         // a server ignoring page must fail rather than loop or duplicate rows.
         const key = identity === undefined ? JSON.stringify(item) : String(identity);

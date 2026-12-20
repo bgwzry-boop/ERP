@@ -89,7 +89,12 @@ try {
   assert.equal(await row("黄松").getAttribute("aria-pressed"), "true");
 
   await page.locator('[data-nav-id="general-prices"]').click();
-  await page.getByText("成品规格目录尚未接入").waitFor();
+  const catalog = page.getByRole("table", { name: "成品资料列表" });
+  await catalog.getByRole("row").filter({ hasText: "广告袋" }).first().waitFor();
+  await page.getByLabel("成品资料搜索").fill("福字袋");
+  const spec = catalog.getByRole("row").filter({ hasText: "30×37×10" });
+  await spec.click();
+  assert.equal(await spec.getAttribute("aria-pressed"), "true");
   assert.doesNotMatch(await page.getByRole("main").innerText(), /接口上线后|通货单价|查看价格版本/);
   await page.getByRole("button", { name: "查看销售价格" }).click();
   await page.locator('[data-nav-id="sales-prices"][aria-current="page"]').waitFor();
