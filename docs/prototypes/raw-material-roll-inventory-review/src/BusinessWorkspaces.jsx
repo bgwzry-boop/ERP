@@ -1009,7 +1009,7 @@ function FinishedGoodsInventoryWorkspace({ category, formal, onNavigate, title, 
         <label><SearchOutlined /><input aria-label={`${title}搜索`} onChange={event => { setQuery(event.target.value); setSelectedId(""); }} placeholder="搜索规格、颜色、图案或库位" value={query} /></label>
         <button disabled={!filtered} onClick={reset} type="button"><ReloadOutlined />重置</button>
       </div>
-      {specId ? <div className="finished-spec-filter">当前规格　{specLabel(specId)}<button type="button" onClick={() => setSpecId("")}>取消规格筛选</button></div> : null}
+      {specId ? <div className="finished-spec-filter">当前规格&emsp;{specLabel(specId)}<button type="button" onClick={() => setSpecId("")}>取消规格筛选</button></div> : null}
       {open && !selected ? <div className="finished-spec-filter" role="alert">原库存项已失效或不可见。<button type="button" onClick={close}>关闭提示</button></div> : null}
       <div className="finished-goods-table-scroll">
         <div className="finished-goods-table" role="table" aria-label="成品库存列表">
