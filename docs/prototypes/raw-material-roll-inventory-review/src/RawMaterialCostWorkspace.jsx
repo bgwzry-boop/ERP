@@ -8,6 +8,8 @@ import { DataState, InfoGrid } from "../../../../src/shared/ui/operational.jsx";
 import { hasEffectivePermission } from "./navigation.js";
 import "../../../../src/styles/shared.css";
 import "../../../../src/styles/components.css";
+import { ConsumptionRecords, MaterialSourceDrawer } from "./MaterialSourceDrawer.jsx";
+import { costStage } from "./rawMaterialSourceTrace.js";
 import "./raw-material-cost.css";
 
 function isReviewedDelivery(item) {
@@ -25,6 +27,8 @@ function money(value) {
 
 export function RawMaterialCostWorkspace({ formal }) {
   const [keyword, setKeyword] = useState("");
+  const [stage, setStage] = useState("");
+  const [sourceId, setSourceId] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -34,7 +38,14 @@ export function RawMaterialCostWorkspace({ formal }) {
   const readError = formal.meta.errors.rawMaterialInbounds || "";
   const inbounds = useMemo(() => canViewCost
     ? formal.data.rawMaterialInbounds.filter(isReviewedDelivery) : [], [canViewCost, formal.data.rawMaterialInbounds]);
-  const records = filterRawMaterialInboundsByKeyword(inbounds, keyword);
+  const matches = filterRawMaterialInboundsByKeyword(inbounds, keyword);
+  const stages = new Map();
+  for (const item of matches) {
+    const label = costStage(item);
+    stages.set(label, (stages.get(label) || 0) + 1);
+  }
+  if (stage && !stages.has(stage)) stages.set(stage, 0);
+  const records = matches.filter(item => !stage || costStage(item) === stage);
   const selected = records.find((item) => item.id === selectedId) || records[0] || null;
   const actionState = (surface, action) => getUiActionState(permissionContext, surface, action);
 
@@ -83,13 +94,19 @@ export function RawMaterialCostWorkspace({ formal }) {
     <section className="raw-material-cost-list" aria-label="成本来源单据">
       <header><h1>原料成本</h1><button disabled={formal.meta.loading || saving} onClick={() => void formal.actions.refreshAll()} type="button"><ReloadOutlined />刷新</button></header>
       <label className="raw-material-cost-search"><SearchOutlined aria-hidden="true" /><span className="sr-only">搜索供应商或单号</span><input onChange={(event) => { setKeyword(event.target.value); setSaveError(""); }} placeholder="搜索供应商 / 单号" value={keyword} /></label>
+      <label className="raw-material-cost-stage">处理阶段
+        <select value={stage} disabled={saving} onChange={event => { setStage(event.target.value); setSaveError(""); }}>
+          <option value="">全部阶段</option>
+          {[...stages].map(([value, count]) => <option key={value} value={value}>{value}（{count}）</option>)}
+        </select>
+      </label>
       {readError ? <p className="raw-material-cost-error" role="alert">{readError}</p> : null}
       <div className="raw-material-cost-records">
         {records.length ? records.map((item) => <button aria-pressed={selected?.id === item.id} className={selected?.id === item.id ? "selected" : ""} key={item.id} onClick={() => { setSelectedId(item.id); setSaveError(""); }} type="button">
           <strong>{item.supplierName || "供应商待确认"}</strong>
           <span>{item.deliveryNoteNo || item.id}</span>
-          <small>{item.costAllocationReviewStatus || item.costAllocationStatus || "未生成成本"}</small>
-        </button>) : <DataState title={formal.meta.loading ? "正在读取单据" : keyword ? "未找到单据" : "暂无已复核收货单"} detail={keyword ? "请调整搜索内容。" : "完成收货复核后，可在此查看成本进度。"} compact />}
+          <small>{costStage(item)}</small>
+        </button>) : <DataState title={formal.meta.loading ? "正在读取单据" : keyword || stage ? "未找到单据" : "暂无已复核收货单"} detail={keyword || stage ? "请调整关键词或处理阶段。" : "完成收货复核后，可在此查看成本进度。"} compact />}
       </div>
     </section>
     <section className="raw-material-cost-detail" aria-label="所选单据成本">
@@ -101,7 +118,12 @@ export function RawMaterialCostWorkspace({ formal }) {
             ["送货日期", String(selected.receivedAt || "").slice(0, 10) || "未记录"],
             ["物料", selected.materialType || selected.productName || "未记录"],
             ["消耗确认", `${selected.rawMaterialConsumptionRecords?.length || 0} 条`],
-          ]} /></section>
+          ]} />
+            {formal.permissionContext?.actionPermissions?.includes("raw_material.inbound.read")
+              ? <button className="material-source-link" disabled={Boolean(readError)} type="button" onClick={() => setSourceId(selected.id)}>查送货单及卷料</button>
+              : <p>无权查看原单</p>}
+            <ConsumptionRecords inbound={selected} />
+          </section>
           {saveError ? <p className="raw-material-cost-error" role="alert">{saveError}</p> : null}
           {saving ? <p className="raw-material-cost-saving" role="status">正在保存…</p> : null}
           <RawMaterialCostProcessingSections
@@ -114,6 +136,7 @@ export function RawMaterialCostWorkspace({ formal }) {
         </div>
       </> : <DataState title="暂无成本详情" detail="选择左侧已复核收货单后查看。" />}
     </section>
+    {sourceId ? <MaterialSourceDrawer formal={formal} source={{ inboundId: sourceId }} onClose={() => setSourceId("")} /> : null}
     {state.measurementDialog}
   </div>;
 }

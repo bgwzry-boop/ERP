@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-export function ReviewDialog({ children, className = "", labelledBy, onClose }) {
+export function ReviewDialog({ children, className = "", labelledBy, onClose, inventoryWriteBlocked }) {
   const dialogRef = useRef(null);
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -14,10 +14,22 @@ export function ReviewDialog({ children, className = "", labelledBy, onClose }) 
 
   return <dialog
     aria-labelledby={labelledBy}
+    data-inventory-write-blocked={inventoryWriteBlocked || undefined}
+    closedby={inventoryWriteBlocked ? "none" : undefined}
     className={`review-modal ${className}`}
-    onCancel={(event) => { event.preventDefault(); onClose?.(); }}
+    onCancel={(event) => {
+      // Escape in a nested hold confirmation must not also discard its parent drawer.
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      onClose?.();
+    }}
     onKeyDown={(event) => {
-      if (event.key !== "Tab") return;
+      // Repeated native Escape requests can become non-cancelable in Chromium.
+      if (inventoryWriteBlocked && event.key === "Escape") {
+        event.preventDefault();
+        return;
+      }
+      if (event.key !== "Tab" || event.target.closest("dialog") !== event.currentTarget) return;
       const controls = Array.from(dialogRef.current.querySelectorAll(
         'summary, a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
       )).filter((element) => element.getClientRects().length > 0);

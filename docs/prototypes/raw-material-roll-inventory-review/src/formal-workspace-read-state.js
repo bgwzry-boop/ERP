@@ -22,10 +22,10 @@ export const workspaceReadDependencies = Object.freeze({
   "mold-changes": ["machines", "productionTasks"],
   "customer-records": ["customers", "statements"],
   "people-machines": ["employeeAccountReviews", "machines"],
-  "general-prices": [],
+  "general-prices": ["finishedGoodsSpecs"],
   // 销售价格页自己读 /api/sales-prices，不需要工作台集合。
   "sales-prices": [],
-  "spec-inventory": [],
+  "spec-inventory": ["finishedGoodsSpecs"],
   "payroll-attendance": [],
   "launch-status": [],
 });

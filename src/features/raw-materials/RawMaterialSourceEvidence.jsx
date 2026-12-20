@@ -2,9 +2,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { downloadOfficeAttachmentContent } from "../../services/officeAttachmentApiClient.js";
 import "../../styles/features/raw-material-source-evidence.css";
 
-export function RawMaterialSourceEvidence({ authState, operatorId, selected, sourcePreviewDataUrls = [] }) {
+export function RawMaterialSourceEvidence({ authState, operatorId, selected, sourcePreviewDataUrls = [], initialPageIndex = 0 }) {
   const [open, setOpen] = useState(false);
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useState(initialPageIndex);
   const [preview, setPreview] = useState({ loading: false, url: "", type: "", error: "" });
   const dialogRef = useRef(null);
   const triggerRef = useRef(null);
@@ -13,14 +13,15 @@ export function RawMaterialSourceEvidence({ authState, operatorId, selected, sou
     ? selected.sourceAttachmentIds : [selected.sourceAttachmentId]).map((id) => String(id || "").trim()).filter(Boolean);
   const inlinePages = Array.isArray(sourcePreviewDataUrls) ? sourcePreviewDataUrls : [sourcePreviewDataUrls];
   const pageCount = attachmentIds.length || inlinePages.filter(Boolean).length;
+  const hasInitialPage = Number.isSafeInteger(initialPageIndex) && initialPageIndex >= 0 && initialPageIndex < pageCount;
   const attachmentId = attachmentIds[pageIndex] || "";
   const pdf = selected.sourcePdfDocuments?.find(item => item.pages.some(page => page.sourcePageIndex === pageIndex));
   const inlineUrl = String(inlinePages[pageIndex] || "");
 
   useEffect(() => {
     setOpen(false);
-    setPageIndex(0);
-  }, [selected.id]);
+    setPageIndex(initialPageIndex);
+  }, [selected.id, initialPageIndex]);
 
   useEffect(() => {
     if (!open) return;
@@ -61,13 +62,13 @@ export function RawMaterialSourceEvidence({ authState, operatorId, selected, sou
   }, [open, attachmentId, inlineUrl, authState, operatorId]);
 
   return <div className="raw-material-source-evidence">
-    <button disabled={!pageCount} onClick={() => { setPageIndex(0); setOpen(true); }} ref={triggerRef} type="button">
-      {pageCount ? `查看原单（${pageCount}页）` : "暂无原单照片"}
+    <button disabled={!hasInitialPage} onClick={() => { setPreview({ loading: true, url: "", type: "", error: "" }); setPageIndex(initialPageIndex); setOpen(true); }} ref={triggerRef} type="button">
+      {hasInitialPage ? `查看原单（${pageCount}页）` : pageCount ? "对应页原图缺失" : "暂无原单照片"}
     </button>
     {open ? <dialog aria-labelledby={titleId} className="raw-material-source-dialog" onCancel={() => setOpen(false)} ref={dialogRef}>
       <header><h2 id={titleId}>原单照片</h2><button onClick={() => setOpen(false)} type="button">关闭</button></header>
       {pageCount > 1 ? <nav aria-label="原单页码">
-        {Array.from({ length: pageCount }, (_, index) => <button aria-current={pageIndex === index ? "page" : undefined} key={index} onClick={() => setPageIndex(index)} type="button">第 {index + 1} 页</button>)}
+        {Array.from({ length: pageCount }, (_, index) => <button aria-current={pageIndex === index ? "page" : undefined} key={index} onClick={() => { if (index !== pageIndex) { setPreview({ loading: true, url: "", type: "", error: "" }); setPageIndex(index); } }} type="button">第 {index + 1} 页</button>)}
       </nav> : null}
       {pdf ? <OriginalPdfDownload key={pdf.attachmentId} pdf={pdf} pageIndex={pageIndex} authState={authState} operatorId={operatorId} /> : null}
       {preview.loading ? <p role="status">正在读取原单…</p> : preview.error ? <p role="alert">{preview.error}</p> : preview.url ? (

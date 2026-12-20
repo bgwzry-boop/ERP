@@ -91,6 +91,8 @@ test("the topbar search box submits into the customer archive and order pool", a
   assert.match(searchSource, /onKeyDown/);
   assert.match(searchSource, /role="listbox"/);
   assert.match(searchSource, /value=\{query\}/);
-  assert.match(workspaceSource, /useState\(focus\?\.query \|\| ""\)/);
-  assert.match(workspaceSource, /useState\(focus\?\.recordId \|\| /);
+  assert.match(workspaceSource, /useReturnState\("GenericWorkspace\.query", focus\?\.query \|\| ""\)/);
+  assert.match(workspaceSource, /useReturnState\("order\.query", focus\?\.query \|\| ""\)/);
+  assert.match(workspaceSource, /useReturnState\("GenericWorkspace\.selectedId", focus\?\.recordId \|\| /);
+  assert.match(workspaceSource, /useReturnState\("order\.selected", focus\?\.recordId \|\| /);
 });

@@ -32,7 +32,7 @@ export const pcNavGroups = [
     icon: "orders",
     items: [
       { id: "order-entry", label: "开单", allowedRoleKeys: ["office", "management"], permissionKeys: ["order.create", "order.draft.save"] },
-      { id: "order-pool", label: "订单跟踪", allowedRoleKeys: ["office", "management", "finance"] },
+      { id: "order-pool", label: "订单跟踪", allowedRoleKeys: ["office", "management", "finance"], permissionKeys: ["order.read"] },
       { id: "outbound-delivery", label: "发货安排", allowedRoleKeys: ["office", "management"], permissionKeys: ["fulfillment.read"] },
     ],
   },

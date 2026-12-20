@@ -7,8 +7,8 @@ import { updateOfficeRawMaterialInboundAction } from "../../services/officeRawMa
 import { listOfficeSupplierReturnStock } from "../../services/officeRawMaterialStockApiClient.js";
 import "./raw-material-supplier-return.css";
 
-export function RawMaterialSupplierReturnEntry({ authState, className, onChanged }) {
-  const [open, setOpen] = useState(false);
+export function RawMaterialSupplierReturnEntry({ authState, className, onChanged, initiallyOpen = false }) {
+  const [open, setOpen] = useState(initiallyOpen);
   const access = getSupplierReturnAccess(authState?.permissions);
   const account = authState?.permissions?.user?.userId;
   if (!account || !authState?.session?.accessToken || (!access.canStage && !access.canShip)) return null;

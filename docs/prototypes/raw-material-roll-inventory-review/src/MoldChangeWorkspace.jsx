@@ -11,7 +11,7 @@ import "./mold-change.css";
 
 const OPEN_STATUSES = new Set(["待换模", "换模中"]);
 
-export function MoldChangeWorkspace({ formal }) {
+export function MoldChangeWorkspace({ formal, focusId = "" }) {
   const permissionContext = formal.permissionContext || {};
   const authState = formal.authState;
   const operatorId = permissionContext.user?.userId;
@@ -26,7 +26,7 @@ export function MoldChangeWorkspace({ formal }) {
   const [message, setMessage] = useState("");
   const live = useRef(true);
   const pendingKey = useRef("");
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -80,6 +80,7 @@ export function MoldChangeWorkspace({ formal }) {
     }
   }
 
+  const located = focusId && tasks.find(task => task.id === focusId);
   const open = tasks.filter((task) => OPEN_STATUSES.has(task.status));
   const done = tasks.filter((task) => !OPEN_STATUSES.has(task.status)).slice(0, 30);
 
@@ -92,7 +93,13 @@ export function MoldChangeWorkspace({ formal }) {
       <button type="button" onClick={() => void reload()} disabled={loading}><ReloadOutlined />刷新</button>
     </header>
 
-    {canCreate ? <section className="mold-change-card" aria-label="安排换模">
+    {focusId ? <section className="mold-change-card" aria-label="关联换模工单">
+      <h2>关联工单 · {focusId}</h2>
+      {loading ? <p role="status">正在查找工单…</p> : readError ? null : located
+        ? <ul className="mold-change-list"><MoldChangeRow key={located.id} task={located} authState={authState} /></ul>
+        : <p role="alert">没有找到这张换模工单，请返回待办核对编号。</p>}
+    </section> : null}
+    {canCreate && !focusId ? <section className="mold-change-card" aria-label="安排换模">
       <h2>安排换模</h2>
       <div className="mold-change-form">
         <label><span>机台</span>
@@ -132,7 +139,7 @@ export function MoldChangeWorkspace({ formal }) {
     </section> : null}
 
     {readError ? <p role="alert">{readError}</p> : null}
-    <section className="mold-change-card" aria-label="待换模">
+    {!focusId ? <><section className="mold-change-card" aria-label="待换模">
       <h2>待换模 <small>{open.length} 个</small></h2>
       {open.length ? <ul className="mold-change-list">{open.map((task) => <MoldChangeRow key={task.id} task={task} authState={authState} />)}</ul>
         : <p className="mold-change-empty">{loading ? "正在读取…" : "现在没有待换模的工单。"}</p>}
@@ -141,7 +148,7 @@ export function MoldChangeWorkspace({ formal }) {
       <h2>已完成 <small>最近 {done.length} 个</small></h2>
       {done.length ? <ul className="mold-change-list">{done.map((task) => <MoldChangeRow key={task.id} task={task} authState={authState} />)}</ul>
         : <p className="mold-change-empty">还没有完成的换模。</p>}
-    </section>
+    </section></> : null}
   </section>;
 }
 

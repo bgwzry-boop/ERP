@@ -152,7 +152,7 @@ h1, h2, h3, p, dl, dd, ul { margin: 0; }
 .reset-filter { margin-left: auto; display: inline-flex; gap: 5px; padding: 0; border: 0; background: transparent; color: var(--ink-soft); font-size: 11px; }
 .roll-table { min-height: 0; display: grid; grid-template-rows: 43px minmax(0,1fr); overflow: hidden; }
 .roll-table-body { min-height: 0; overflow: auto; scrollbar-width: thin; }
-.roll-row { min-width: 840px; display: grid; grid-template-columns: 138px 104px 92px 108px 92px minmax(128px,1fr) 132px; align-items: center; gap: 7px; padding: 0 12px; }
+.roll-row { min-width: 840px; display: grid; grid-template-columns: 114px 122px 88px 94px 82px minmax(128px,1fr) 132px; align-items: center; gap: 7px; padding: 0 12px; }
 .roll-head { min-height: 43px; border-bottom: 1px solid var(--line-strong); background: var(--surface-soft); color: var(--ink-soft); font-size: 12px; }
 button.roll-row { width: 100%; min-height: 53px; border: 0; border-bottom: 1px solid var(--line); background: white; color: var(--ink); font-size: 13px; text-align: left; }
 button.roll-row:hover { background: var(--surface-soft); }
@@ -161,7 +161,8 @@ button.roll-row.selected { background: var(--erp-neutral-bg); box-shadow: inset 
 .roll-spec-cell strong { color: var(--ink); font-size: 13px; font-weight: 720; white-space: nowrap; }
 .roll-spec-cell small { overflow: hidden; color: var(--ink-soft); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .roll-id, .weight { overflow: hidden; color: var(--erp-text-muted); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.roll-color { display: flex; align-items: center; gap: 8px; font-weight: 620; }
+.roll-color { min-width: 0; display: flex; align-items: center; gap: 8px; font-weight: 620; }
+.roll-color > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .color-chip { width: 15px; height: 15px; flex: 0 0 auto; border: 1px solid color-mix(in oklch, var(--erp-text) 14%, transparent); border-radius: 1px; box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--erp-surface) 35%, transparent); }
 .factory-color-label { display: inline-flex; min-width: 0; align-items: center; gap: 6px; font-weight: 620; white-space: nowrap; }
 .supplier-cell b { overflow: hidden; font-weight: 540; text-overflow: ellipsis; white-space: nowrap; }
@@ -329,12 +330,6 @@ button.receipt-row:hover, button.statement-row:hover, button.receipt-row.selecte
 .source-actions small { color: var(--ink-soft); font-size: 11px; }
 .dedupe-note { display: flex; gap: 10px; margin: 0 18px 18px; padding: 12px; border-radius: 6px; background: var(--info-soft); color: var(--info); }
 .dedupe-note p { margin-top: 4px; color: var(--erp-text-muted); font-size: 11px; line-height: 1.55; }
-.source-dialog dl { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; padding: 14px 18px; }
-.source-dialog dl > div { min-height: 54px; display: grid; align-content: center; gap: 4px; border-bottom: 1px solid var(--line); }
-.source-dialog dl > div:last-child { grid-column: 1 / -1; }
-.source-dialog dt { color: var(--ink-soft); font-size: 11px; }
-.source-dialog dd { font-size: 12px; font-weight: 650; }
-.source-disclosure { margin: 0 18px 18px; padding: 11px !important; border-radius: 6px; background: var(--surface-soft); }
 .formal-sync-banner { min-height: 34px; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 7px 14px; border-bottom: 1px solid var(--erp-border-subtle); background: var(--erp-success-bg); color: var(--erp-success); font-size: 12px; }
 .formal-sync-banner.error { border-color: var(--erp-accent-border); background: var(--erp-surface-selected); color: var(--erp-accent-strong); }
 .formal-sync-banner button { border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
@@ -349,7 +344,8 @@ button.receipt-row:hover, button.statement-row:hover, button.receipt-row.selecte
   .dock-status-cards { margin-right: 12px; }
   .dock-status-card { padding-inline: 10px; }
   .filter-row { grid-template-columns: minmax(240px,1fr) 124px 100px 112px 100px; gap: 7px; }
-  .roll-row { grid-template-columns: 122px 92px 146px 90px 110px 85px minmax(120px,1fr); }
+  .roll-row { min-width: 690px; grid-template-columns: 110px 112px 72px 77px 66px minmax(106px,1fr) 82px; gap: 6px; }
+  .roll-row > [role="cell"]:nth-child(4) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
  .formal-receiving-workspace {
    display: flex;

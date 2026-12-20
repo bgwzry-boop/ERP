@@ -1,0 +1,26 @@
+.order-pool-workbench .business-list-panel { container-type: inline-size; }
+.order-pool-workbench .order-pool-tools { grid-template-columns: minmax(0, auto) minmax(190px, 1fr); }
+.order-pool-workbench .business-subtabs { min-width: 0; overflow-x: auto; }
+.order-pool-workbench .business-subtabs button { flex-shrink: 0; }
+.order-pool-workbench .order-scope { display: flex; align-items: center; gap: 12px; padding: 6px 14px; border-bottom: 1px solid var(--line); color: var(--erp-text-muted); overflow-wrap: anywhere; }
+.order-pool-workbench .order-scope button, .order-related button { border: none; background: transparent; color: var(--erp-accent); text-align: left; cursor: pointer; min-height: 32px; }
+.order-pool-workbench .order-scope button { flex-shrink: 0; }
+.track-detail > header span { overflow-wrap: anywhere; }
+.track-detail .track-more { margin-bottom: 12px; }
+.order-related { font-size: 13px; line-height: 1.55; }
+.order-related section { margin: 14px 0; }
+.order-related h3 { margin: 0 0 6px; font-size: 14px; }
+.order-related button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 4px 0; font: inherit; overflow-wrap: anywhere; }
+.order-related button:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 1px; }
+.order-related button strong { flex-shrink: 0; font-weight: 500; color: var(--erp-text); }
+.order-related button:hover span, .order-pool-workbench .order-scope button:hover { text-decoration: underline; }
+.order-related p { margin: 2px 0; color: var(--erp-text-muted); overflow-wrap: anywhere; }
+.order-related-row { padding-bottom: 6px; }
+.order-related-row + .order-related-row { border-top: 1px solid var(--line); }
+.order-related-row details { margin-top: 5px; }
+@container (width < 820px) {
+  .order-pool-workbench .order-pool-tools { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px 12px 8px; }
+  .track-ledger.with-risk .track-row { grid-template-columns: 15% minmax(0, 1fr) 84px 80px 15%; column-gap: 8px; padding-inline: 10px; }
+}
+.order-route-caption { margin: 0 0 12px; color: var(--erp-text-muted); font-size: 13px; }
+.order-pool-workbench .business-empty { overflow-wrap: anywhere; }

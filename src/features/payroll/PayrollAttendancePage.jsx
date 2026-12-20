@@ -62,13 +62,17 @@ const seniorityAwardsFromWorkbook = Object.freeze(PAYROLL_SENIORITY_AWARDS.map((
 })));
 
 export function PayrollAttendancePage(props) {
-  const [month, setMonth] = useState(() => currentMonth());
+  const [month, storeMonth] = useState(() => props.initialMonth || currentMonth());
+  function setMonth(value) {
+    storeMonth(value);
+    props.onMonthChange?.(value);
+  }
   const identity = `${props.currentUser?.userId || ""}:${props.authState?.session?.accessToken || ""}`;
   return <PayrollMonthWorkbench key={`${identity}:${month}`} {...props} month={month} setMonth={setMonth} />;
 }
 
-function PayrollMonthWorkbench({ authState, currentUser, permissionContext, month, setMonth }) {
-  const [view, setView] = useState(() => new URLSearchParams(window.location.search).get("payrollView") === "positions" ? "positions" : "employees");
+function PayrollMonthWorkbench({ authState, currentUser, permissionContext, month, setMonth, initialEmployeeId = "" }) {
+  const [view, setView] = useState(() => !initialEmployeeId && new URLSearchParams(window.location.search).get("payrollView") === "positions" ? "positions" : "employees");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("全部状态");
   const [positionQuery, setPositionQuery] = useState("");
@@ -156,10 +160,11 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     }
     const next = result.data;
     setWorkbench(next);
-    const currentSelection = preserveSelection ? selectionRef.current : "";
+    const currentSelection = (preserveSelection && selectionRef.current) || initialEmployeeId;
     const nextSelection = next.employees?.some((employee) => employee.employeeId === currentSelection)
       ? currentSelection
-      : next.employees?.[0]?.employeeId || "";
+      : initialEmployeeId ? "" : next.employees?.[0]?.employeeId || "";
+    if (initialEmployeeId && !nextSelection) setError(`本月未找到员工 ${currentSelection}，请核对月份和员工编号。`);
     setSelectedEmployeeId(nextSelection);
     if (conflictMessage) {
       setError(conflictMessage);
@@ -213,7 +218,6 @@ function PayrollMonthWorkbench({ authState, currentUser, permissionContext, mont
     || null;
   const selected = rows.find((employee) => employee.employeeId === selectedEmployeeId)
     || workbench?.employees?.find((employee) => employee.employeeId === selectedEmployeeId)
-    || rows[0]
     || null;
   const latestRun = workbench?.payrollRuns?.[0] || null;
   const attendanceChanged = workbench?.summary?.latestAttendanceChanged === true;

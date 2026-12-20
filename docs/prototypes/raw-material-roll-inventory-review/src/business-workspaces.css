@@ -946,7 +946,7 @@ button.order-ledger-row.selected { background: var(--erp-neutral-bg); box-shadow
 .today-segs button[aria-selected="true"] b { background: var(--erp-text); color: var(--erp-surface); }
 .today-segs i, .today-group-head i { width: 8px; height: 8px; border-radius: 50%; background: var(--erp-warning); }
 .today-segs [data-tone="danger"] i, .today-group-head[data-tone="danger"] i { background: var(--erp-danger); }
-.today-list { overflow: hidden; border: 1px solid var(--erp-border); border-radius: var(--erp-radius-lg); background: var(--erp-surface); }
+.today-list { min-height: 0; overflow: auto; border: 1px solid var(--erp-border); border-radius: var(--erp-radius-lg); background: var(--erp-surface); }
 .today-group-head { display: flex; align-items: center; gap: 8px; padding: 12px 20px 8px; border-top: 1px solid var(--erp-border-subtle); background: var(--erp-canvas); color: var(--erp-text-muted); font-size: 13px; font-weight: 600; }
 .today-group:first-child .today-group-head { border-top: 0; }
 .today-group-head b { color: var(--erp-text-faint); font-weight: 600; }
@@ -999,3 +999,67 @@ button.track-row.selected { background: var(--erp-accent-wash); box-shadow: inse
 .ship-group-head span { font-size: 12px; color: var(--erp-text-muted); overflow: hidden; text-overflow: ellipsis; }
 .ship-row > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ship-row .business-primary-cell small { margin-left: 8px; }
+
+/* Finished stock uses the full query width until a particular item is opened. */
+.app-shell .business-workbench.finished-inventory-wide { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.app-shell .finished-inventory-wide .finished-inventory-row {
+  grid-template-columns: minmax(88px, .85fr) minmax(90px, .85fr) minmax(160px, 1.6fr) minmax(65px, .75fr) minmax(72px, .68fr) minmax(258px, 2.85fr);
+  min-height: 56px; gap: 10px; padding-inline: 16px; font-size: 13px;
+}
+.app-shell .finished-inventory-wide .finished-inventory-row.head { min-height: 40px; font-size: 12px; }
+.finished-inventory-wide .finished-inventory-row > :nth-child(5) { text-align: right; padding-right: 4px; }
+.finished-inventory-wide .finished-inventory-row .inventory-allocation-legend { color: var(--erp-text-muted); font-variant-numeric: tabular-nums; }
+.finished-inventory-wide .finished-inventory-row .inventory-allocation-legend > * + * { margin-left: 6px; padding-left: 6px; }
+.finished-goods-workbench .finished-goods-search label:focus-within { outline: 2px solid var(--erp-focus); outline-offset: 1px; }
+.app-shell .finished-goods-workbench :is(.finished-goods-classification button, .finished-goods-search input) { font-size: 13px; }
+.app-shell .finished-goods-workbench button[role="row"].selected {
+  background: var(--erp-accent-wash); box-shadow: inset 3px 0 var(--erp-accent);
+}
+.app-shell .finished-master-workbench .finished-master-row {
+  min-width: 0; grid-template-columns: minmax(86px, .92fr) minmax(74px, .8fr) minmax(116px, 1.3fr) minmax(98px, 1fr) minmax(96px, 1fr);
+  font-size: 13px; padding-inline: 14px; overflow-wrap: anywhere;
+}
+.app-shell .finished-master-workbench .finished-master-row.head { font-size: 12px; }
+.app-shell .finished-master-workbench button.finished-master-row { min-height: 50px; }
+.app-shell .finished-master-workbench .finished-master-detail > header h2 { padding: 0; }
+.app-shell .finished-master-workbench .finished-master-detail > header { min-height: 78px; }
+.finished-spec-filter {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 6px 14px;
+  border-bottom: 1px solid var(--erp-border); font-size: 13px; color: var(--erp-text);
+}
+.finished-spec-filter button { padding: 0 8px; min-height: 32px; color: var(--erp-accent); border: 0; background: transparent; }
+.review-modal.finished-stock-drawer {
+  margin: 0 0 0 auto; padding: 0; border: none; color: var(--erp-text); background: var(--erp-surface);
+  width: min(520px, calc(100vw - 24px)); height: 100dvh; max-height: 100dvh; max-width: 100vw;
+  box-shadow: -8px 4px 28px color-mix(in srgb, var(--erp-text) 12%, transparent);
+}
+.review-modal.finished-stock-drawer::backdrop { background: color-mix(in srgb, var(--erp-overlay) 60%, transparent); }
+.app-shell .finished-stock-drawer .finished-inventory-detail { height: 100%; border: none; border-radius: 0; box-shadow: none; }
+.finished-stock-drawer .stock-drawer-close { position: absolute; right: 16px; top: 16px; padding: 0 14px; }
+.finished-stock-drawer .finished-inventory-detail > footer { grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); }
+.app-shell .finished-stock-drawer .finished-inventory-detail > footer button { padding-inline: 6px; min-width: 0; font-size: 13px; }
+.finished-stock-drawer .business-detail-scroll { overscroll-behavior: contain; }
+@media (max-width: 1240px) {
+  .app-shell .finished-master-workbench .finished-goods-classification { grid-template-columns: 1fr; padding-block: 8px; gap: 6px; }
+  .finished-master-workbench .finished-goods-classification > div { grid-template-columns: 64px 1fr; align-items: center; }
+  .app-shell .finished-master-workbench .finished-master-row { gap: 5px; padding-inline: 8px; font-size: 12px; }
+}
+
+.finished-inventory-wide .finished-goods-table-scroll > .finished-goods-table { min-width: 820px; }
+.finished-inventory-wide .finished-inventory-row > span:first-child { justify-items: start; }
+@media (min-width: 1050px) and (max-width: 1180px) {
+  .app-shell .business-workbench.finished-master-workbench {
+    grid-template-columns: minmax(0, 1fr) 288px; grid-template-rows: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1049px) {
+  .app-shell .finished-master-workbench .finished-master-detail > header {
+    display: flex; align-items: center; min-height: 50px; gap: 12px; padding: 8px 14px;
+  }
+  .app-shell .finished-master-workbench .finished-master-detail > header h2 { font-size: 16px; }
+  .app-shell .finished-master-workbench .finished-master-detail > footer {
+    grid-template-columns: repeat(auto-fit, minmax(142px, 1fr)); padding: 8px 14px;
+  }
+  .finished-master-workbench .business-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .app-shell .finished-master-workbench .business-detail-scroll { padding: 8px 14px; }
+}

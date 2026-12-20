@@ -148,7 +148,9 @@ test("desktop workbenches consume formal APIs without fixture fallbacks", async 
   assert.match(adapterSource, /recognizeOfficeRawMaterialDeliveryNote/, "desktop OCR upload should call the formal server action");
   assert.match(adapterSource, /updateOfficeRawMaterialInboundAction/, "raw-material review actions should persist through the formal API");
   assert.match(appSource, /function RollInventory\(\{[^}]*sourceRolls = \[\][^}]*\}\)/, "roll inventory must render safely while formal data is still loading");
-  assert.match(appSource, /sourceRolls\[0\]\?\.id \|\| ""/, "roll selection must not dereference an undefined legacy fixture");
+  assert.match(appSource, /sourceRolls\[0\] \? inventoryRowKey\(sourceRolls\[0\]\) : ""/, "roll selection must stay empty until formal data arrives");
+  assert.match(appSource, /inventoryRowKey = roll => JSON\.stringify\(\[roll\.source, roll\.id\]\)/, "selection must distinguish identical historical roll codes from different receipts");
+  assert.match(appSource, /inventoryRowKey\(roll\) === selectedKey/, "the detail rail must use the two-part inventory key");
   assert.doesNotMatch(appSource, /sourceRolls = rolls/, "roll inventory must not reference the removed fixture variable");
   assert.match(appSource, /selectedRoll \? <><dl>/, "the source rail must render an explicit empty state before formal rolls arrive");
   assert.match(appSource, /formatInventoryRollAmount\(roll\)/, "confirmed inventory amounts should use the shared weight formatter");
@@ -355,6 +357,6 @@ test("narrow desktop (P2-06): no 1180px floor, stacked workbenches and a closabl
   assert.match(narrowSource, /@media \(max-width: 760px\)[\s\S]*\.sidebar\.open/);
   assert.match(appSource, /aria-controls="erp-main-sidebar" aria-expanded=\{navOpen\}/);
   assert.match(appSource, /event\.key === "Escape"\) setNavOpen\(false\)/, "Escape closes the drawer");
-  assert.match(appSource, /if \(formal\.orderEntryWritePending\) return;\s*setNavOpen\(false\);/, "choosing a page closes the drawer");
+  assert.match(appSource, /if \(formal\.inventoryWriteBlocked \|\| formal\.orderEntryWritePending\) return false;\s*setNavOpen\(false\);/, "choosing a page closes the drawer");
   assert.match(appSource, /className="nav-drawer-backdrop" onClick=\{\(\) => setNavOpen\(false\)\}/, "clicking outside closes the drawer");
 });
