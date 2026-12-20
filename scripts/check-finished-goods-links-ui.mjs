@@ -12,6 +12,11 @@ const stock = [
   { ...base, id: "XI", pattern: "喜字袋" }, { ...base, id: "PLAIN", goodsType: "纯色通货", pattern: "—", style: "空白袋" },
   { ...base, id: "OTHER", size: "25×30×10" }, { ...base, id: "FILM", category: "覆膜无纺布袋" },
 ];
+stock.push(
+  { ...base, id: "FILM-37", category: "覆膜无纺布袋", goodsType: "纯色通货", pattern: "—", size: "30*37*10cm" },
+  { ...base, id: "FILM-27", category: "覆膜无纺布袋", goodsType: "纯色通货", pattern: "—", size: "30*27*10" },
+);
+let priceItems = list.items;
 const browser = await chromium.launch();
 const errors = [];
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -38,7 +43,7 @@ try {
       return paged([{ ledgerId: "CHANGE-" + id, inventoryItemId: id, sourceType: "order_confirm", sourceId: "LINE-" + id, qtyBefore: 12, qtyChange: 4, qtyAfter: 16 }]);
     }
     if (path === "/api/inventory/correction-drafts") return paged([]);
-    if (path === "/api/sales-prices") return route.fulfill({ json: { salesPrices: { current: { ...list, versionNo: 1 }, history: [] } } });
+    if (path === "/api/sales-prices") return route.fulfill({ json: { salesPrices: { current: { ...list, items: priceItems, versionNo: 1 }, history: [] } } });
     return route.continue();
   });
   await page.goto(`${origin}?erpViewport=desktop&catalog=${Date.now()}#general-prices`);
@@ -90,12 +95,33 @@ try {
   assert.equal(await prices.locator(".sales-price-row:not(.head)").count(), 2);
   await button("返回成品资料").click();
   await query.fill("30*27*10");
-  await catalog.getByRole("row").filter({ hasText: "覆膜无纺布袋" }).click();
+  await catalog.getByRole("row").filter({ hasText: "小狗袋" }).waitFor();
+  const film = catalog.getByRole("row").filter({ hasText: "覆膜无纺布袋" });
+  assert.equal(await film.count(), 0, "小狗袋尺寸不得混入覆膜目录");
+  await query.fill("30*37*10cm");
+  await film.click();
+  await button("查看对应库存").click();
+  await stockRows.first().waitFor();
+  assert.equal(await stockRows.count(), 1);
+  await stockRows.first().click();
+  await page.getByRole("dialog").getByText("FILM-37", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await button("返回成品资料").click();
+  assert.equal(await film.getAttribute("aria-pressed"), "true");
+  await button("查看销售价格").click();
+  const filmTable = prices.getByRole("table", { name: "覆膜款价格" });
+  await filmTable.waitFor();
+  assert.equal(await filmTable.getByRole("row").count(), 2);
+  assert.deepEqual(await filmTable.getByRole("cell").allTextContents(), ["覆膜-竖中号", "30×37×10", "0.63", "0.66"]);
+  await page.screenshot({ path: `${output}/laminated-303710.png` });
+  await button("返回成品资料").click();
+  // Remove only the two prices for this size. A similar product must never fill the gap.
+  priceItems = list.items.filter(item => item.category !== "laminated" || item.sizeKey !== "30*37*10");
   await button("查看销售价格").click();
   await prices.getByText("当前价目表未收录此规格。").waitFor();
   assert.equal(await prices.getByRole("table").count(), 0, "不能用相似规格替补");
   assert.deepEqual(errors, []);
-  console.log("成品资料、库存抽屉与销售价格联动通过，核对了同尺寸多系列、两个库存项的流水、权限入口、返回选中和缺价。");
+  console.log("成品资料、库存抽屉与销售价格联动通过，核对了同尺寸多系列、两个库存项的流水、权限入口、返回选中、覆膜竖中号的普通和金银两档价格及缺价。");
 } catch (error) {
   await page.screenshot({ path: `${output}/error.png` });
   console.error(errors, (await page.locator("body").innerText()).slice(-500));

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { resolvePublishedRow } from "../server/orderDraftPublishedPricing.mjs";
+import { recognizeOrderConversation } from "../src/lib/orderConversationRecognition.js";
 import { listFinishedGoodsSpecs } from "../server/services/finishedGoodsCatalog.mjs";
 import { inventorySpecId, matchesSpecSearch, priceSpecId } from "../shared/finishedGoodsSpec.js";
 import { handleMasterDataReadRoutes } from "../server/routes/masterDataReadRoutes.mjs";
 import { paginate } from "../server/seedData.mjs";
+import { calculateRawMaterialOrderRequirement } from "../shared/rawMaterialInventorySupport.js";
+import { FACTORY_SALES_PRICE_LIST_20261028 } from "../shared/pricing/factorySalesPriceList.js";
 import { listOfficeFinishedGoodsSpecs } from "../src/services/officeMasterDataImportApiClient.js";
 import { readCompleteCollection } from "../shared/readCompleteCollection.js";
 
@@ -21,7 +25,34 @@ assert.equal(inventorySpecId({ ...printed, pattern: "喜" }), "xi:30*37*10");
 assert.equal(inventorySpecId({ ...printed, pattern: "幸福喜字袋" }), "");
 assert.equal(inventorySpecId({ ...printed, category: "覆膜无纺布袋" }), "");
 assert.equal(priceSpecId({ styleKey: "覆膜金银", sizeKey: "40*30*10" }), "laminated:40*30*10");
-assert.notEqual(priceSpecId({ styleKey: "覆膜袋", sizeKey: "30*37*10" }), "laminated:30*27*10");
+const film = catalog.find(row => row.id === "laminated:30*37*10");
+assert.equal(film.size, "30×37×10");
+assert.ok(!ids.has("laminated:30*27*10") && ids.has("dog:30*27*10"));
+assert.equal(inventorySpecId({ category: film.category, goodsType: film.goodsType, size: "30*37*10cm" }), film.id);
+assert.notEqual(inventorySpecId({ category: film.category, goodsType: film.goodsType, size: "30*27*10" }), film.id);
+assert.deepEqual(FACTORY_SALES_PRICE_LIST_20261028.items.filter(item => priceSpecId(item) === film.id)
+  .map(item => [item.styleKey, item.bagPrice]), [["覆膜袋", 0.63], ["覆膜金银", 0.66]]);
+const fabric = calculateRawMaterialOrderRequirement({ size: film.size, qty: 1 });
+assert.deepEqual([fabric.requiredWidthCm, fabric.materialLengthCm], [90, 42]);
+const priceSource = {
+  priceTable: { id: "spec-test", versionNo: 1, priceVersion: "spec-test", rules: FACTORY_SALES_PRICE_LIST_20261028.rules },
+  priceItems: FACTORY_SALES_PRICE_LIST_20261028.items.map((item, i) =>
+    ({ ...item, id: "price-" + i, handleType: "普通提", printPrice: 0, otherFee: 0 })),
+};
+for (const [message, style, expected] of [
+  ["覆膜袋 30*37*10cm 红 500个", "覆膜袋", 315],
+  ["覆膜-竖中号 红 500个", "覆膜袋", 315],
+  ["覆膜金银-竖中号 红 500个", "覆膜金银", 330],
+]) {
+  const { orderRows } = recognizeOrderConversation(message);
+  assert.equal(orderRows.length, 1, message);
+  const [row] = orderRows;
+  assert.deepEqual([row.size, row.style, resolvePublishedRow(priceSource, row).amount], ["30*37*10", style, expected], message);
+}
+const [explicitOther] = recognizeOrderConversation("覆膜袋 30*27*10 红 500个").orderRows;
+assert.equal(explicitOther.size, "30*27*10");
+assert.throws(() => resolvePublishedRow(priceSource, explicitOther), { code: "ORDER_PRICE_SOURCE_REQUIRED" });
+
 assert.equal(priceSpecId({ styleKey: "福", sizeKey: "30*37*10" }), inventorySpecId(printed));
 
 async function dispatch(url, permitted = true) {

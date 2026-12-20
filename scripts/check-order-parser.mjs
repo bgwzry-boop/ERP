@@ -5,6 +5,35 @@ import { parseOrderText } from "../src/lib/orderParser.js";
 
 assert.deepEqual(parseOrderText(""), [], "empty order input must not inject demo fixture rows");
 
+for (const [text, style, size, amount] of [
+  ["覆膜袋竖中号 红 500 个", "覆膜袋", "30*37*10", 300],
+  ["覆膜袋 竖款中号 红500个", "覆膜袋", "30*37*10", 300],
+  ["覆膜-竖中号 红 500个", "覆膜袋", "30*37*10", 300],
+  ["覆膜无纺布袋 竖中号 红 500个", "覆膜袋", "30*37*10", 300],
+  ["覆膜 3037 红500个", "覆膜袋", "30*37*10", 300],
+  ["覆膜金银-竖中号 红 500个", "覆膜金银", "30*37*10", 315],
+  ["覆膜金银袋 竖款中号 红 500个", "覆膜金银", "30*37*10", 315],
+  ["覆膜袋 金银款 3037 红500个", "覆膜金银", "30*37*10", 315],
+  ["覆膜袋 竖中号 43×31×12 红500个", "覆膜袋", "43*31*12", 0],
+  ["覆膜金银 竖中号 3027 红500个", "覆膜金银", "30*27*10", 0],
+  ["小熊小狗 3027 红500个", "小熊袋", "30*27*10", 255],
+  ["空白袋 竖中号 红500个", "空白袋", "30*38*10", 170],
+]) {
+  const [row] = parseOrderText(text);
+  assert.deepEqual([row.style, row.size, row.amount], [style, size, amount], text);
+  assert.equal(row.source, text);
+}
+for (const text of ["不覆膜袋 3037 红500个", "无需覆膜 3037 红500个", "非覆膜袋 3037 红500个", "金银色 3037 红500个"]) {
+  assert.equal(parseOrderText(text)[0].style, "空白袋", text);
+}
+const filmCustomers = [{ id: "METAL", name: "金银商行" }, { id: "FILM", name: "金银覆膜袋厂" }];
+for (const text of ["覆膜金银-竖中号 红500个", "覆膜袋 3037 红500个"]) {
+  for (const customer of filmCustomers) assert.equal(parseOrderText(text, { customers: [customer] })[0].customerId, "", text);
+}
+assert.deepEqual(parseOrderText("覆膜袋竖中号 红500个\n小狗 3027 黑200个").map(row => [row.style, row.size]), [
+  ["覆膜袋", "30*37*10"], ["小熊袋", "30*27*10"],
+]);
+
 const namedCustomers = [...customers, { id: "TEST-HUANG", name: "黄松" }, { id: "TEST-LAN", name: "蓝天" }];
 for (const name of ["黄松", "蓝天"]) {
   const [row] = parseOrderText(`3037 500 个 ${name} 自提`, { customers: namedCustomers });

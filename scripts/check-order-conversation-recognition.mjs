@@ -5,6 +5,41 @@ import { editableColors } from "../src/domain/officeRules.js";
 import { recognizeOrderConversation } from "../src/lib/orderConversationRecognition.js";
 
 const shorthandOptions = { customers: [...customers, { id: "TEST-HUANG", name: "黄松" }], inventories: initialInventories };
+for (const [text, style] of [
+  ["覆膜-竖中号 红 500个", "覆膜袋"],
+  ["覆膜金银-竖中号 红 500个", "覆膜金银"],
+  ["覆膜无纺布袋 竖中号 红 500个", "覆膜袋"],
+  ["覆膜袋金银款 3037 红500个", "覆膜金银"],
+  ["覆膜袋 3037 金银色 500个", "覆膜袋"],
+  ["覆膜袋 3037 红500个 金银商行", "覆膜袋"],
+  ["覆膜金银 3037 红500个 金银商行", "覆膜金银"],
+  ["3037 红500个 金银覆膜袋厂", "空白袋"],
+]) {
+  const customer = text.endsWith("金银商行") ? "金银商行" : text.endsWith("金银覆膜袋厂") ? "金银覆膜袋厂" : "";
+  const options = customer ? { customers: [{ id: "LAM-CUSTOMER", name: customer }] } : shorthandOptions;
+  const [row] = recognizeOrderConversation(text, options).orderRows;
+  assert.deepEqual([row.style, row.size, row.qty, row.print], [style, "30*37*10", 500, "否"], text);
+  if (customer) assert.equal(row.customerId, "LAM-CUSTOMER");
+}
+for (const separator of ["；", "\n"]) {
+  const text = `覆膜金银 竖款中号 红500个${separator}小狗 3027 黑200个`;
+  const result = recognizeOrderConversation(text, shorthandOptions);
+  assert.deepEqual(result.orderRows.map(row => [row.style, row.size, row.qty]), [
+    ["覆膜金银", "30*37*10", 500], ["小熊袋", "30*27*10", 200],
+  ], text);
+}
+const laminatedColors = recognizeOrderConversation("覆膜金银 竖中号 红500 黑400 黄松", shorthandOptions).orderRows;
+assert.deepEqual(laminatedColors.map(row => [row.style, row.size, row.color, row.qty]), [
+  ["覆膜金银", "30*37*10", "红色", 500], ["覆膜金银", "30*37*10", "黑色", 400],
+]);
+for (const [text, style] of [
+  ["【覆膜袋】 竖中号 红印白 双面满版印5000个 腾腾", "空白袋"],
+  ["【洗衣店】 覆膜金银 竖中号 红印白 双面满版印5000个 腾腾", "覆膜金银"],
+]) {
+  const [row] = recognizeOrderConversation(text, shorthandOptions).orderRows;
+  assert.deepEqual([row.style, row.size, row.print], [style, "30*37*10", "是"], text);
+}
+
 for (const text of ["3037 红 500 个", "3037 红 500 个 黄松"]) {
   const result = recognizeOrderConversation(text, shorthandOptions);
   assert.equal(result.sourceMessages[0].intentType, "explicit_order", text);

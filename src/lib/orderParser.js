@@ -47,7 +47,7 @@ export function parseOrderText(text, { customers = [], inventories = [], now = n
   if (rawLines.length && rawLines.every(looksLikePrintOrderLine)) {
     return rawLines.flatMap((line, index) => printOrderRows(line, index, { customers, inventories, now }));
   }
-  const chunks = normalized
+  const chunks = (rawLines.length > 1 && hasSeparateLaminatedSpecs(text) ? rawLines.join("；") : normalized)
     .split(/[；;\n]+/)
     .map((item) => item.trim())
     .filter(Boolean);
@@ -60,10 +60,11 @@ export function parseOrderText(text, { customers = [], inventories = [], now = n
     const customer = detectCustomer(chunk, customers, lastCustomer);
     if (customer) lastCustomer = customer;
 
-    const size = detectSize(chunk);
     const colorText = withoutCustomerColors(chunk, customer, customers);
+    const laminated = detectLaminatedBag(chunk, customer, customers);
+    const size = detectSize(chunk, laminated?.verticalMedium);
     const quantities = detectQuantities(colorText);
-    const product = detectProduct(chunk);
+    const product = laminated?.product ?? detectProduct(chunk);
     const fulfillment = detectFulfillment(chunk);
     const printSideText = chunk.replace(negatedPrintSide, " ");
     const printText = printSideText.replace(noPrinting, " ");
@@ -94,7 +95,7 @@ export function parseOrderText(text, { customers = [], inventories = [], now = n
         size,
         color,
         handle,
-        style: product === "小熊袋" ? "小熊袋" : product.includes("喜") ? "喜" : product.includes("福") ? "福" : "空白袋",
+        style: laminated?.style ?? (product === "小熊袋" ? "小熊袋" : product.includes("喜") ? "喜" : product.includes("福") ? "福" : "空白袋"),
         print,
         qty,
         fulfillment,
@@ -115,6 +116,8 @@ export function parseOrderText(text, { customers = [], inventories = [], now = n
 
 export function detectCustomer(chunk, customers, fallback) {
   customers = customers.filter(isActiveMessageCustomer);
+  // A stock designation must not match a customer's name or two-character alias.
+  chunk = chunk.replace(/覆膜(?:无纺布袋|袋)?(?:金银(?:款|袋)?|\s+金银款)?(?:[-\s]*竖(?:款|版)?中号)?(?=[\d\s，,。-]|$)/gu, " ");
   const hint = detectMessageCustomer(chunk, customers);
   if (hint?.ambiguous) return undefined;
   if (hint?.customerId) return customers.find(customer => customer.id === hint.customerId);
@@ -127,9 +130,13 @@ export function detectCustomer(chunk, customers, fallback) {
 }
 
 export function withoutCustomerColors(text, customer, customers = []) {
+  return withoutCustomerNames(text, customer, customers, customerAliases[customer?.id] ?? [customer?.name?.slice(0, 2)]);
+}
+
+function withoutCustomerNames(text, customer, customers, aliases = []) {
   const hint = customer ? null : detectMessageCustomer(text, customers);
   const knownName = hint && customers.some(item => [item.name, item.shortName].includes(hint.name)) ? hint.name : "";
-  for (const name of [customer?.name, customer?.shortName, knownName, ...(customerAliases[customer?.id] ?? [customer?.name?.slice(0, 2)])]) {
+  for (const name of [customer?.name, customer?.shortName, knownName, ...aliases]) {
     if (name?.length > 1) text = text.split(name).join(" ".repeat(name.length));
   }
   return text;
@@ -140,17 +147,24 @@ export function findCompactOrderSize(text) {
     .find(match => !isOrderReferencePrefix(text.slice(0, match.index)));
 }
 
+export function hasSeparateLaminatedSpecs(text) {
+  return text.includes("覆膜") && text.split(/[；;\n]/u)
+    .filter(part => /\d{2}\s*[*xX×]\s*\d{2}|竖(?:款|版)?\s*中号/u.test(part) || findCompactOrderSize(part)).length > 1;
+}
+
 export function isOrderReferencePrefix(text) {
   return orderNumberPrefix.test(text.replace(/[A-Za-z_-]+$/u, "")) || /(?:电话|手机号?)\s*[:：]?\s*$/u.test(text);
 }
 
-function detectSize(chunk) {
+function detectSize(chunk, laminatedVerticalMedium) {
   const explicit = chunk.match(/(\d{2})\s*[*xX×]\s*(\d{2})(?:\s*[*xX×]\s*(\d{1,2}))?/);
   if (explicit) return `${explicit[1]}*${explicit[2]}*${explicit[3] ?? "10"}`;
 
   const compact = findCompactOrderSize(chunk);
   if (compact) return `${compact[1]}*${compact[2]}*10`;
 
+  // Only infer the named size. Never rewrite an explicit dimension such as 30×27×10.
+  if (laminatedVerticalMedium) return "30*37*10";
   const alias = sizeAliases.find((item) => item.words.some((word) => chunk.includes(word)));
   return alias?.size ?? "待确认";
 }
@@ -184,6 +198,21 @@ function detectColor(chunk) {
 
 function normalizeColor(color) {
   return color.endsWith("色") ? color : `${color}色`;
+}
+
+function detectLaminatedBag(text, customer, customers) {
+  if (!text.includes("覆膜")) return null;
+  // Strip actual customer names, not arbitrary two-character prefixes such as 金银.
+  const description = withoutCustomerNames(text, customer, customers)
+    .replace(/(?:不(?:需要?|用|要|做)?|无需|非|免|无)\s*覆膜/gu, " ");
+  if (/同行|来料|小熊|小狗|喜字袋|福字袋/u.test(description)) return null;
+  if (!/覆膜(?:无纺布袋|袋|金银|(?=[竖横\s\d，,。-]|$))/u.test(description)) return null;
+  const metallic = /覆膜袋?金银(?=[款袋竖横\s\d，,。-]|$)|金银款/u.test(description);
+  return {
+    product: metallic ? "覆膜金银袋" : "覆膜袋",
+    style: metallic ? "覆膜金银" : "覆膜袋",
+    verticalMedium: /竖(?:款|版)?\s*中号|中号\s*竖(?:款|版)?/u.test(description),
+  };
 }
 
 function detectProduct(chunk) {
@@ -276,6 +305,8 @@ function findPrintOrderCustomer(name, customers) {
 function printOrderRows(line, index, { customers, inventories, now }) {
   const parsed = parsePrintOrderLine(line, { now });
   const customer = findPrintOrderCustomer(parsed.customerName, customers);
+  const description = line.replace(/^【(?:[^】]*】|[^\s\d]+)/u, " ");
+  const laminated = parsed.external ? null : detectLaminatedBag(description, customer, customers);
   const fulfillment = detectFulfillment(line);
   return parsed.rows.map((item, rowIndex) => {
     const notes = [...parsed.notes];
@@ -285,12 +316,12 @@ function printOrderRows(line, index, { customers, inventories, now }) {
       id: `DRAFT-${index + 1}-${rowIndex + 1}`,
       customer: customer?.name ?? "待确认客户",
       customerId: customer?.id ?? "",
-      product: parsed.external ? "同行来料印刷" : "空白袋",
+      product: parsed.external ? "同行来料印刷" : laminated?.product ?? "空白袋",
       ...(parsed.external ? { orderType: "external_print" } : {}),
       size: item.size,
       color: item.bagColor || "待确认",
       handle: parsed.handle,
-      style: "空白袋",
+      style: laminated?.style ?? "空白袋",
       print: "是",
       qty: item.qty,
       fulfillment,

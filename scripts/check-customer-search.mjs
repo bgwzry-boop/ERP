@@ -92,6 +92,12 @@ console.log("customer search ok: name, short name, contact and phone; disabled c
 // 消息开头或结尾写的客户名字。
 {
   const { detectMessageCustomer } = await import("../shared/orderMessageCustomer.js");
+  const filmCustomers = [{ id: "A", name: "金银覆膜袋厂" }, { id: "B", name: "金银商行" }];
+  for (const text of ["覆膜袋 3037 红500个", "覆膜金银 3037 红500个", "覆膜-竖中号 红 500个", "覆膜无纺布袋 3037 红500个"]) {
+    assert.equal(detectMessageCustomer(text, filmCustomers), null, text);
+  }
+  assert.equal(detectMessageCustomer("覆膜袋 3037 红500个 金银商行", filmCustomers).customerId, "B");
+  assert.equal(detectMessageCustomer("金银覆膜袋厂 3037 红500个", filmCustomers).customerId, "A");
   const customers = [{ id: "C1", name: "宁晋华强超市", shortName: "华强" }, { id: "C3", name: "王五包装" }];
   assert.deepEqual(detectMessageCustomer("王五包装 30*38红5000个 明天自提", customers), { name: "王五包装", customerId: "C3", matchedText: "王五包装" });
   assert.equal(detectMessageCustomer("你好老板\n30*38红5000个\n35*27黄2000个\n华强", customers).customerId, "C1", "name on the last line");

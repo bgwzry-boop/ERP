@@ -98,9 +98,9 @@ const initialRecords = [
     status: "active",
   },
   {
-    id: "lm-302710",
+    id: "lm-303710",
     categoryId: "laminated",
-    size: "30×27×10",
+    size: "30×37×10",
     price: "0.60",
     rule: "金银膜 ¥0.63",
     description: "覆膜竖款中号",

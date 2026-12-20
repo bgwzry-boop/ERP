@@ -1,5 +1,5 @@
 import { looksLikePrintOrderLine } from "../../shared/printOrderLineParser.js";
-import { detectCustomer, enrichDraftRow, findCompactOrderSize, isOrderReferencePrefix, orderQuantityDigitsPattern, parseOrderText, withoutCustomerColors } from "./orderParser.js";
+import { detectCustomer, enrichDraftRow, findCompactOrderSize, hasSeparateLaminatedSpecs, isOrderReferencePrefix, orderQuantityDigitsPattern, parseOrderText, withoutCustomerColors } from "./orderParser.js";
 import { createDraftFieldReview } from "../../shared/orderDraftFieldReview.mjs";
 
 const unconfirmedDraftStatuses = new Set(["", "待录入", "识别中", "已识别待确认", "已调整待确认", "待审核", "待补充信息"]);
@@ -360,7 +360,9 @@ function parseMessageRows(message, colorLexicon, options) {
   let rows = [];
   // 负责人 2026-11-08：车间单写法（【印刷内容】… 客户简称）整行交给专门的识别，袋色/字色/提手色在那里分开。
   const printOrderLine = looksLikePrintOrderLine(message.text);
-  if (printOrderLine) {
+  // Explicitly separated products have their own dimensions and styles. Sharing
+  // a single colour template would copy the first product onto every line.
+  if (printOrderLine || hasSeparateLaminatedSpecs(colorText)) {
     rows = parser(message.text, {
       customers: options.customers ?? [],
       inventories: options.inventories ?? [],
@@ -436,16 +438,8 @@ function parseMessageRows(message, colorLexicon, options) {
       next.handleColor = compoundAlias.handleColor;
       next.handle = next.handle || "普通提";
     }
-    const laminatedBag = /覆膜袋/.test(message.text);
-    if (laminatedBag) {
-      next.product = "覆膜袋";
-      next.style = "覆膜袋";
-      next.print = "否";
-      next.printColor = "非印刷";
-      next.printSide = "非印刷";
-      next.artworkStatus = "非印刷";
-    }
-    const enriched = bagColors.length > 1 || color !== row.color || compoundAlias || dimension.corrected || laminatedBag
+    // The parser resolves each line's product, including ordinary and metallic laminated bags.
+    const enriched = bagColors.length > 1 || color !== row.color || compoundAlias || dimension.corrected
       ? enrichDraftRow(next, options.inventories ?? [])
       : next;
     if (dimension.corrected) {

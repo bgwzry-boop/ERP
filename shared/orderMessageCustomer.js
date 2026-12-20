@@ -25,6 +25,9 @@ function candidateName(text) {
   const name = stripFillers(text);
   if (!name || /\d/u.test(name) || /袋子|颜色|色$|号$|提手|个$/u.test(name)) return "";
   const compact = name.replace(/\s+/gu, "");
+  // A product before the first number must not select a similarly named customer.
+  // Keep full names such as 金银覆膜袋厂 eligible for the usual exact match.
+  if (/^(?:不(?:用|做|需)?|无需|非|免|无)?(?:金银款?)?覆膜(?:无纺布袋|袋)?(?:金银款?袋?)?(?:[竖横](?:版|款)?[大中小]号)?(?:红|黄|白|黑|蓝|绿|粉)?$/u.test(compact)) return "";
   return compact.length >= 2 && compact.length <= 20 ? compact : "";
 }
 
